@@ -51,29 +51,32 @@ print(json.dumps({
 """
 
 
+# The target brings its loopback up, as pasta does a hut's: a kernel may
+# refuse 127.0.0.1 on a loopback that is down. SIOCSIFFLAGS, IFF_UP.
+_TARGET = """import fcntl, socket, struct, time
+fcntl.ioctl(socket.socket(), 0x8914, struct.pack("16sH22x", b"lo", 1))
+print("up", flush=True)
+time.sleep(60)
+"""
+
+
 def _target(test):
-    """A process in a user and network namespace of its own, or skip."""
+    """A process in a user and network namespace of its own, its
+    loopback up, or skip."""
     if shutil.which("unshare") is None:
         test.skipTest("unshare is not installed")
     proc = subprocess.Popen(
-        ["unshare", "--user", "--map-root-user", "--net", "sleep", "60"],
-        stderr=subprocess.PIPE)
+        ["unshare", "--user", "--map-root-user", "--net",
+         sys.executable, "-c", _TARGET],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     test.addCleanup(proc.stderr.close)
+    test.addCleanup(proc.stdout.close)
     test.addCleanup(proc.wait)
     test.addCleanup(proc.kill)
-    own = os.readlink("/proc/self/ns/net")
-    for _ in range(100):
-        try:
-            if os.readlink(f"/proc/{proc.pid}/ns/net") != own:
-                break
-        except OSError:
-            pass
-        if proc.poll() is not None:
-            test.skipTest("no unprivileged user namespaces: "
-                          + proc.stderr.read().decode().strip())
-        time.sleep(0.02)
-    else:
-        test.skipTest("unshare never entered its namespaces")
+    if proc.stdout.readline() != b"up\n":
+        proc.kill()
+        test.skipTest("no unprivileged user namespaces: "
+                      + proc.stderr.read().decode().strip())
     return proc.pid
 
 

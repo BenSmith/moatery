@@ -21,6 +21,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import tomllib
 import unittest
 from functools import partial
@@ -440,7 +441,10 @@ class TestUnits(unittest.TestCase):
             ["bash", "--norc", "--noprofile", "-i", "-c",
              f'PS1="$ "; {reads}printf %s "$PS1"'],
             env={"PATH": "/usr/bin:/bin"}, capture_output=True,
-            text=True, check=True, stdin=subprocess.DEVNULL)
+            text=True, check=True, stdin=subprocess.DEVNULL,
+            # With a controlling terminal it does not hold the foreground
+            # of (a microVM's console), bash -i stops on job control.
+            start_new_session=True)
         return done.stderr, done.stdout
 
     def test_a_shell_in_the_rules_namespace_is_not_warned(self):
@@ -3204,6 +3208,13 @@ with mock.patch.object(cli, "unit_netns", held):
         src = self._host_files()
 
         def spawn(argv, **kwargs):
+            # A guest kernel can stamp a file a little past its own clock,
+            # and tar warns of a time stamp in the future; an hour back,
+            # no clock is that far off.
+            past = time.time() - 3600
+            for root in (src, self.home):
+                for path in (root, *root.rglob("*")):
+                    os.utime(path, (past, past), follow_symlinks=False)
             return subprocess.Popen(argv[argv.index("tar"):], **kwargs)
 
         self._cp([str(src / "dir")], "agent:", tar=spawn)
