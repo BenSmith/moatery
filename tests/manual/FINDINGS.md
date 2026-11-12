@@ -570,6 +570,25 @@ PUT read a connection reset on six of six and the POST on four of six;
 explain's two rows that send a PUT read the reset where they expect the
 403, its printed verdicts unchanged.
 
+## copilot_rig.py — Copilot CLI in a hut, against GitHub
+
+**First run, 2026-11-12.** Commit 030246e with this section's scan fix,
+its RPM (0.11.0) installed on a Fedora 45 host with a real Copilot
+login, in a stopped hut on fedora-toolbox:45 made by the guide's steps 1
+to 3, its policy equal to the recipe's. 9/9 green: the placeholder is
+`gho_` shaped and not the host's token; the account check answers
+through the broker and names the backend
+`https://api.enterprise.githubcopilot.com`; the model list and
+`get_me` answer; `GET /copilot_internal/v2/token`, `POST /mcp` and
+`POST /agents/sessions` each get a 403 and a new `drop`; an inference
+request returns the marker; the host token is in no regular file of the
+hut's home. No route the CLI needed was missing from the policy.
+`--plant` and `--probe-permitted` were not run.
+
+The scan's first form passed a directory it could not list: `os.walk`
+skips one silently, so a token under it would have read as absent. The
+scan now fails on it, as on a file it cannot open.
+
 ## Every rig, before a release
 
 **0.11.0, 2026-11-10.** Commit e85536d, its RPM installed on the proving

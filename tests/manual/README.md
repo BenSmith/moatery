@@ -561,8 +561,7 @@ rigs it has no stub: the provider is GitHub's real API, through the
 host's own Copilot login, and one row is a real inference request,
 which Copilot counts as usage.
 
-**Provisional: no run yet.** The rows have not been seen green or red;
-the first run's results go in [FINDINGS.md](FINDINGS.md).
+Its runs are in [FINDINGS.md](FINDINGS.md).
 
 ```bash
 python3 tests/manual/copilot_rig.py copilot-hut            # every row green

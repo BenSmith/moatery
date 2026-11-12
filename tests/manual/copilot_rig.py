@@ -101,8 +101,11 @@ def get_me(provider, token):
 
 def scan_home(home, length, fingerprint):
     """Whether a regular file under home holds a gho_ string of the given
-    length and fingerprint. Symlinks are not followed."""
-    for directory, _, filenames in os.walk(home, followlinks=False):
+    length and fingerprint. Symlinks are not followed, and a directory
+    that cannot be listed fails the scan rather than being skipped."""
+    unlisted = []
+    for directory, _, filenames in os.walk(home, onerror=unlisted.append,
+                                           followlinks=False):
         for filename in filenames:
             path = Path(directory) / filename
             try:
@@ -123,6 +126,8 @@ def scan_home(home, length, fingerprint):
                         if hashlib.sha256(value).hexdigest() == fingerprint:
                             return f"found: {path}"
                     carry = block[-length:]
+    if unlisted:
+        return f"unreadable: {unlisted[0].filename}"
     return "absent"
 
 

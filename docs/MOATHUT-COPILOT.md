@@ -8,8 +8,7 @@ the CLI. Run the commands below from the checkout's root or
 `/usr/share/doc/moatery`. [MOATHUT-GUIDE.md](MOATHUT-GUIDE.md) covers
 huts in general.
 
-**Provisional.** This policy, and the rig that checks it, have not yet
-been run against GitHub. A route Copilot needs may be missing from it;
+If a later Copilot CLI needs a route this policy lacks,
 `moathut log copilot-hut --refused` shows it.
 
 ## 1. Your host's login, sealed (once, on the host)
