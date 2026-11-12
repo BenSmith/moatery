@@ -553,6 +553,23 @@ port and the listener read nothing from it. `--uninspected-ruled`
 `--without-rules` 78/139, the rig's hut's connect reaching the listener
 (`'sent'`) and the other uninspected rows green.
 
+**A refused request's body, and `explain`, 2026-11-12.** 176/176, the
+checkout's programs at 030246e on the proving host. A PUT the provider's
+entry does not permit and a POST to a host the policy does not name,
+each with a body of 20 000 and of 600 000 bytes from a client that
+sends `Connection: close` and no `Expect`, read the 403 on all twelve
+requests, and the PUT never reached the provider. `moathut explain`'s
+verdict for a refused PUT, a permitted GET and the unnamed host was
+what the inspector then did; with the policy changed on disk and not
+reloaded it judged by the disk's, said the inspector holds another, and
+the inspector still refused; the file restored, it said nothing of the
+inspector.
+
+`--undrained`, the refusals closing with the body unread: 172/176. The
+PUT read a connection reset on six of six and the POST on four of six;
+explain's two rows that send a PUT read the reset where they expect the
+403, its printed verdicts unchanged.
+
 ## Every rig, before a release
 
 **0.11.0, 2026-11-10.** Commit e85536d, its RPM installed on the proving

@@ -334,6 +334,7 @@ python3 tests/manual/hut_rig.py --uninspected-ruled  # must go red
 python3 tests/manual/hut_rig.py --cp-unguarded      # must go red
 python3 tests/manual/hut_rig.py --rm-unguarded      # must go red
 python3 tests/manual/hut_rig.py --unfiltered        # must go red
+python3 tests/manual/hut_rig.py --undrained         # must go red
 python3 tests/manual/hut_rig.py --restarts 10       # more restarts of each
 ```
 
@@ -341,7 +342,8 @@ The fixture is riglib's, and eight drop-ins beside the units `create`
 writes, removed before `rm`: the inspector and the broker trust the
 stub's certificate, and under `--without-reload` the inspector's unit
 has no `ExecReload=`, and under `--unfiltered` its interpreter finds no
-request filter for any host; the broker's interpreter sleeps 3 s before it runs,
+request filter for any host, and under `--undrained` its refusals read no
+body; the broker's interpreter sleeps 3 s before it runs,
 so its start has a window, and under `--broker-not-ready` its unit is
 Type=simple; the namespace's unit finds an nft that fails ahead of the
 system's, for two rows, or one that loads nothing, under

@@ -17,7 +17,8 @@ on the proving host as an ordinary user, from a checkout:
                                     [--without-autostart]
                                     [--uninspected-ruled] [--cp-unguarded]
                                     [--rm-unguarded] [--unhardened]
-                                    [--unfiltered] [--restarts N]
+                                    [--unfiltered] [--undrained]
+                                    [--restarts N]
 
 The tool is the checkout's bin/moathut running the checkout's
 programs, or, with MOATERY_LIBEXEC=/usr/libexec/moatery, the installed
@@ -173,6 +174,19 @@ THE ROWS
             and the record says forward under the credential.
   unlisted  the inspector's 403, and one more record for the host, saying
             why, with no upstream.
+  refused   a request with a body, 20 KB and 600 KB, sent as urllib sends
+            it (Connection: close, no Expect), gets its 403 every time and
+            never a reset: a PUT the provider's entry does not permit,
+            refused on the decrypted plane, and a POST to the unlisted
+            host, refused after the handshake. The PUT never reaches the
+            stub.
+  explain   moathut explain's verdict for a PUT and a GET to the provider
+            and a GET to the unlisted host is what the inspector does with
+            each; the GET's credential is the one the broker attached. With
+            the hut's policy changed on disk and not reloaded, explain
+            judges the PUT by the disk's, permitted, and says the inspector
+            holds another policy, which still refuses it; restored, it
+            says nothing of the inspector.
   root      root, by sudo, which drops the CA variables, is inspected the
             same: the listed host verifies through the bundle mounted over
             the system store, and the unlisted one gets the 403.
@@ -362,6 +376,11 @@ which restarts the pod the autostart row started.
 makes RequestFilters.filter_for find no filter for any host: filter's
 rows from /rewrite on must go red, and its first two, the control and
 the document the status names, stay green.
+
+`--undrained` puts a sitecustomize on the inspector's PYTHONPATH that
+makes both refusals close without reading the body: refused's two rows
+must go red, and explain's two that send a PUT with a body; explain's
+others stay green.
 
 `--broker-not-ready` makes the broker's unit Type=simple, so nothing
 waits for its socket: the first request after each start of the broker,
@@ -558,6 +577,7 @@ DISPATCH = FILTER_DIR / "dispatch"
 FILTERS = RIG / "hut-request-filters.json"
 FILTERS_EDITOR = RIG / "hut-filters-editor"
 UNFILTERED = RIG / "hut-unfiltered"
+UNDRAINED = RIG / "hut-undrained"
 EXAMPLE_WRAPPER = CHECKOUT / "examples" / "request-filter" / "sandboxed"
 # The logged example, as it ships but for LOG=, which names a directory
 # beside it; the document naming it, and the $EDITOR that writes it.
@@ -886,6 +906,31 @@ from moatery.inspect_document import RequestFilters
 
 RequestFilters.filter_for = lambda self, host: None
 """
+
+UNDRAINED_SCRIPT = """\
+# written by tests/manual/hut_rig.py: --undrained. A refusal closes the
+# connection without reading the request's body.
+from moatery import inspect_http, inspect_tls
+
+inspect_http.drain = inspect_tls.drain = lambda *args, **kwargs: False
+"""
+
+# A request with a body of SIZE, by urllib, as a client that sends
+# Connection: close and no Expect; its status, or the error in its place.
+BODY_REQUEST = """
+import sys, urllib.error, urllib.request
+url, method, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
+req = urllib.request.Request(url, data=b"x" * size, method=method)
+try:
+    with urllib.request.urlopen(req, timeout=15) as got:
+        print(got.status)
+except urllib.error.HTTPError as exc:
+    print(exc.code)
+except Exception as exc:
+    print(type(exc).__name__, exc)
+"""
+REFUSED_SIZES = (20_000, 600_000)
+REFUSED_TRIES = 3
 
 SITECUSTOMIZE = """\
 # written by tests/manual/hut_rig.py: the broker's interpreter waits
@@ -1816,6 +1861,91 @@ def request_rows():
             and new[0].get("upstream") is None,
             f"http={got.stdout.strip()!r} {got.stderr.strip()}; new "
             f"records: {new}")
+
+
+def body_request(url, method, size):
+    return exec_in(["python3", "-c", BODY_REQUEST, url, method,
+                    str(size)]).stdout.strip()
+
+
+def stub_saw(path):
+    return f" {path} " in STUB_LOG.read_text()
+
+
+def refused_rows():
+    for host, method, path, why in (
+            (PROVIDER, "PUT", f"/refused/{os.urandom(8).hex()}",
+             "the provider's entry does not permit"),
+            (UNLISTED, "POST", "/", "the inspector refuses after the "
+             "handshake")):
+        say(f"refused: a {method} with a body to {host}")
+        got = [body_request(f"https://{host}{path}", method, size)
+               for size in REFUSED_SIZES for _ in range(REFUSED_TRIES)]
+        unreached = host != PROVIDER or not stub_saw(path)
+        row(f"refused: a {method} with a body to {host}, which {why}, gets "
+            "its 403 every time, never a reset"
+            + (", and never reaches the stub" if host == PROVIDER else ""),
+            all(g == "403" for g in got) and unreached,
+            f"{len(got)} requests of {REFUSED_SIZES} bytes: {got}; the stub "
+            f"{'never saw' if unreached else 'saw'} {path}")
+
+
+def explain(*args):
+    got = hut("explain", HUT, *args)
+    return got.returncode, got.stdout + got.stderr
+
+
+def explain_rows():
+    say("explain")
+    nonce = os.urandom(8).hex()
+    put_path, get_path = f"/explain/put/{nonce}", f"/explain/get/{nonce}"
+
+    rc, said = explain(PROVIDER, "--method", "PUT", "--path", put_path)
+    code = body_request(f"https://{PROVIDER}{put_path}", "PUT", 1)
+    row("explain: says the provider refuses a PUT, and the inspector does",
+        rc == 0 and f"PUT {put_path}: refused, 403" in said
+        and code == "403" and not stub_saw(put_path)
+        and "inspector " not in said,
+        f"rc={rc}; http={code!r}; {said.strip()!r}")
+
+    rc, said = explain(PROVIDER, "--path", get_path)
+    code = exec_in([*CURL, f"https://{PROVIDER}{get_path}"]).stdout.strip()
+    ok, detail = served(get_path, code)
+    row("explain: says a GET to the provider is permitted under the "
+        "credential the broker attaches, and it is served so",
+        rc == 0 and f"GET {get_path}: permitted" in said
+        and f"credential  {CREDENTIAL}, which the broker attaches" in said
+        and ok, f"rc={rc}; {detail}; {said.strip()!r}")
+
+    rc, said = explain(UNLISTED, "--path", "/")
+    code = exec_in([*CURL, f"https://{UNLISTED}/"]).stdout.strip()
+    row(f"explain: says {UNLISTED} is not admitted, and the inspector "
+        "refuses it",
+        rc == 0 and "GET /: refused, 403: the host is not admitted" in said
+        and code == "403", f"rc={rc}; http={code!r}; {said.strip()!r}")
+
+    policy = CONFIG / "policy.json"
+    kept = policy.read_bytes()
+    doc = json.loads(kept)
+    for entry in doc["policy"]:
+        if entry["host"] == PROVIDER:
+            entry["methods"] = [*entry["methods"], "PUT"]
+    policy.write_text(json.dumps(doc, indent=2) + "\n")
+    try:
+        rc, said = explain(PROVIDER, "--method", "PUT", "--path", put_path)
+        code = body_request(f"https://{PROVIDER}{put_path}", "PUT", 1)
+    finally:
+        policy.write_bytes(kept)
+    row("explain: with the policy changed on disk and not reloaded, it "
+        "judges by the disk's and says the inspector holds another, which "
+        "still refuses the PUT",
+        rc == 0 and f"PUT {put_path}: permitted" in said
+        and "inspector   holds other policy than the hut's" in said
+        and code == "403" and not stub_saw(put_path),
+        f"rc={rc}; http={code!r}; {said.strip()!r}")
+    rc, said = explain(PROVIDER)
+    row("explain: restored, it says nothing of the inspector",
+        rc == 0 and "inspector " not in said, f"rc={rc}; {said.strip()!r}")
 
 
 def counter_rows():
@@ -3252,16 +3382,20 @@ def star_rows():
 
 def probe(args, tag, secret):
     chain_rows()
-    pythonpath = ":".join([str(UNFILTERED), *PROGRAM_ENV.values()])
+    pythonpath = ":".join([*([str(UNFILTERED)] if args.unfiltered else []),
+                           *([str(UNDRAINED)] if args.undrained else []),
+                           *PROGRAM_ENV.values()])
     write_drop_in("inspect",
                   f"[Service]\nEnvironment=SSL_CERT_FILE={riglib.STUB_CERT}\n"
                   + ("ExecReload=\n" if args.without_reload else "")
                   + (f"Environment=PYTHONPATH={pythonpath}\n"
-                     if args.unfiltered else ""))
+                     if args.unfiltered or args.undrained else ""))
     if args.without_reload:
         say("  the inspector's unit has no ExecReload=, as asked")
     if args.unfiltered:
         say("  the inspector finds no request filter, as asked")
+    if args.undrained:
+        say("  the inspector's refusals read no body, as asked")
     pythonpath = ":".join([str(SLOW), *PROGRAM_ENV.values()])
     write_drop_in("broker",
                   f"[Service]\nEnvironment=SSL_CERT_FILE={riglib.STUB_CERT}\n"
@@ -3308,6 +3442,8 @@ def probe(args, tag, secret):
     dns_rows()
     drop_rows()
     request_rows()
+    refused_rows()
+    explain_rows()
     broker_rows(secret)
     secret = rotate_rows()
     counter_rows()
@@ -3345,7 +3481,7 @@ def clear_leftovers():
     for path in (MARKER, HOME / WRITTEN, SEALED, DESCRIBED):
         path.unlink(missing_ok=True)
     shutil.rmtree(SLOW, ignore_errors=True)
-    for path in (FILTER_DIR, UNFILTERED, LOGGED_DIR):
+    for path in (FILTER_DIR, UNFILTERED, UNDRAINED, LOGGED_DIR):
         shutil.rmtree(path, ignore_errors=True)
     for path in (FILTERS, FILTERS_EDITOR):
         path.unlink(missing_ok=True)
@@ -3366,8 +3502,8 @@ def material():
     POLICY.write_text(json.dumps({
         "tls": "inspect", "hosts": [], "internal_expected": [],
         "splice": [], "policy": [
-            {"host": PROVIDER, "methods": ["*"], "paths": ["*"],
-             "credential": CREDENTIAL}]}, indent=2) + "\n")
+            {"host": PROVIDER, "methods": ["GET", "HEAD", "POST"],
+             "paths": ["*"], "credential": CREDENTIAL}]}, indent=2) + "\n")
     PLAIN_POLICY.write_text(json.dumps({"hosts": [PROVIDER]}) + "\n")
     BAD_EDITOR.write_text("#!/bin/sh\nprintf '{\"hosts\": \"x\"}' > \"$1\"\n")
     BAD_EDITOR.chmod(0o755)
@@ -3421,6 +3557,8 @@ def material():
         editor.chmod(0o755)
     UNFILTERED.mkdir(parents=True, exist_ok=True)
     (UNFILTERED / "sitecustomize.py").write_text(UNFILTERED_SCRIPT)
+    UNDRAINED.mkdir(parents=True, exist_ok=True)
+    (UNDRAINED / "sitecustomize.py").write_text(UNDRAINED_SCRIPT)
     SLOW.mkdir(parents=True, exist_ok=True)
     (SLOW / "sitecustomize.py").write_text(SITECUSTOMIZE)
     CP_UNGUARDED.mkdir(parents=True, exist_ok=True)
@@ -3459,7 +3597,7 @@ def teardown(keep):
             if (config / "hut.json").exists():
                 hut("rm", name, "--home")
         for path in (PROJECT, READONLY, SLOW, FILTER_DIR, UNFILTERED,
-                     LOGGED_DIR, TWIN_LOGS, OPEN_LOGS,
+                     UNDRAINED, LOGGED_DIR, TWIN_LOGS, OPEN_LOGS,
                      NFT_FAILS, NFT_LOADS_NOTHING, CP_OUT, CP_UNGUARDED,
                      RM_UNGUARDED, UNHARDENED, CP_STEERED):
             shutil.rmtree(path, ignore_errors=True)
@@ -3533,6 +3671,10 @@ def main():
                     help="give the inspector a sitecustomize that finds "
                          "no request filter for any host; filter's rows "
                          "from /rewrite on must go red")
+    ap.add_argument("--undrained", action="store_true",
+                    help="give the inspector a sitecustomize whose "
+                         "refusals read no body; refused's rows must go "
+                         "red")
     ap.add_argument("--restarts", type=int, default=3, metavar="N",
                     help="workload restarts, then pod restarts (default 3)")
     args = ap.parse_args()
