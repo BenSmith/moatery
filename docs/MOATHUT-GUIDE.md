@@ -14,23 +14,14 @@ command does exactly, the files and units, and what is refused and why.
 
 You need, on the host:
 
-- Python 3.14 or later and OpenSSL 3.5 or later;
+- the moatery RPM, which carries `moathut` and the programs it runs,
+  and brings in the Python and OpenSSL they need; with bash-completion
+  installed, it also gives tab completion of commands and hut names;
 - podman 5.3 or later, with pasta, and nftables;
-- systemd 256 or later;
-- the moatery RPM, which carries `moathut` and the programs it
-  runs, and with bash-completion installed, tab completion of its
-  commands and hut names.
+- systemd 256 or later.
 
-To run it from a checkout of this repository instead, point it at the
-checkout's programs:
-
-```
-export PYTHONPATH=~/src/moatery MOATERY_LIBEXEC=~/src/moatery/libexec
-alias moathut='python3 ~/src/moatery/bin/moathut'
-```
-
-A hut's units remember these paths when it is created, so they keep
-working in a shell that doesn't have them set.
+To run moathut from a checkout instead, see "Running from a checkout"
+at the end.
 
 For a hut to keep running after you log out, turn on lingering once:
 `sudo loginctl enable-linger $USER`.
@@ -51,36 +42,23 @@ Save it anywhere, say `~/policy.json`. `create` takes a copy, so later
 edits to this file don't reach the hut. [POLICY.md](POLICY.md) explains
 every key; the ones you need most are shown in this guide.
 
-**2. Create the hut.**
+**2. Create the hut.** Give it a clone of your project, not the
+project itself:
 
 ```
-moathut create work --network-policy ~/policy.json --mount ~/src/project
+git clone ~/src/project ~/huts/project
+moathut create work --network-policy ~/policy.json --mount ~/huts/project
 ```
+
+Whatever runs in a hut can write anything in a directory you mount,
+including files your own tools run on the host, such as a repository's
+`.git/config`. So don't mount a directory you also work in on the host.
+"Working on a repository in a hut", below, shows how to bring the
+hut's commits back from the clone.
 
 Hut names use lowercase letters, digits and `-`. `create` pulls the
 image if it has to, mints the hut's certificate authority and writes
 its units. Nothing starts yet.
-
-The default image is Fedora's toolbox image (`fedora-toolbox:44`),
-which has git, Python, an ssh client and manual pages. Use `--image` to
-choose another.
-
-`--autostart` starts the hut whenever you log in, and, with lingering
-on, when the host boots. Without it, a hut starts at its first `enter`.
-
-`--dry-run` prints the files `create` would write, and writes nothing.
-
-`--like` makes a hut like one you already have: the same policy, image
-and mounts, and a new home. The two share the mounts.
-
-```
-moathut create work2 --like work
-```
-
-`--mount` shares a host directory with the hut. Repeat it for more
-directories. `SRC:DST` puts it at a different path inside, and a
-trailing `:ro` makes it read-only. Your home directory itself can't be
-mounted, but a directory inside it can.
 
 **3. Enter it.**
 
@@ -103,10 +81,46 @@ moathut enter work -- git clone https://github.com/example/repo
 password. Root in a hut is filtered the same way you are.
 
 In bash, the prompt starts with `⬢ work`, so you can tell which hut a
-terminal is in: magenta for you, red for root. If the ⬢ shows as a
-hut, your terminal's font lacks it; Fedora's
+terminal is in: magenta for you, red for root. If the ⬢ shows as an
+empty box, your terminal's font lacks it; Fedora's
 `google-noto-sans-symbols-2-fonts` has it, and a terminal started after
 it is installed falls back to it. The hut keeps your host's time zone.
+
+**4. When a host is refused.** Sooner or later something in the hut
+gets a `403 Forbidden`, because its host isn't in the policy. See what
+was refused, and allow the host if the hut should reach it:
+
+```
+moathut log work --refused
+moathut allow work example.org
+```
+
+The change applies straight away; nothing needs restarting. "When
+something is refused", below, goes through this in full.
+
+### Other ways to create a hut
+
+`--mount` shares a host directory with the hut. Repeat it for more
+directories. `SRC:DST` puts it at a different path inside, and a
+trailing `:ro` makes it read-only. Your home directory itself can't be
+mounted, but a directory inside it can.
+
+The default image is Fedora's toolbox image (`fedora-toolbox:45`),
+which has git, Python, an ssh client and manual pages. Use `--image` to
+choose another.
+
+`--autostart` starts the hut whenever you log in, and, with lingering
+on, when the host boots. Without it, a hut starts at its first `enter`.
+
+`--dry-run` prints the files `create` would write, and writes nothing.
+It still pulls the image, to find its certificate store.
+
+`--like` makes a hut like one you already have: the same policy, image,
+mounts and seccomp profile, and a new home. The two share the mounts.
+
+```
+moathut create work2 --like work
+```
 
 ## What the hut keeps
 
@@ -129,6 +143,15 @@ has it and pass it with `--image`. Installing packages in a hut is also
 awkward for a second reason: mirrors spread across many hosts, and each
 has to be allowed.
 
+To update the image, pull it on the host, then stop the hut and enter
+it again; the next start uses the new image:
+
+```
+podman pull registry.fedoraproject.org/fedora-toolbox:45
+moathut stop work
+moathut enter work
+```
+
 The trust settings are already done for you. A bundle of the hut's
 certificate authority and your host's root certificates replaces the
 image's system bundle, and `SSL_CERT_FILE`,
@@ -149,8 +172,9 @@ moathut cp work:build/report.pdf ~/Downloads/
 ```
 
 The hut's side is `NAME:PATH`, from the hut's home. Out of a hut, links
-come as the files they point to, and `cp` never replaces a file: copy
-to a new name, or move the old one aside first. The image needs `tar`;
+come as the files they point to, and `cp` never replaces a file on
+the host: copy to a new name, or move the old one aside first. Into a
+hut, it does replace one. The image needs `tar`;
 Fedora's toolbox images have it.
 
 `cp` won't copy to or from a directory a hut can write, such as a
@@ -171,22 +195,16 @@ No environment variable or `~/.gitconfig` setting turns all of these
 off, because the repository's own config wins.
 
 So don't run git, or any tool that reads the project, in a directory a
-hut can write. Give the hut a clone of its own, and bring its work back
-by fetching from it, which is the one thing git is built to do safely
-with a repository it doesn't trust:
+hut can write. Give the hut a clone of its own, as "Your first hut"
+does with `~/huts/project`, and bring its work back by fetching from
+it, which is the one thing git is built to do safely with a repository
+it doesn't trust. The clone is at the same path inside the hut, and
+read-write, since the hut commits to it.
+
+In your own repository (`~/src/project`), once:
 
 ```
-git clone ~/src/proj ~/huts/proj
-moathut create work --mount ~/huts/proj:rw
-```
-
-The clone is at the same path inside the hut, and read-write, the
-default, written out because the hut commits to it.
-
-In your own repository, once:
-
-```
-git remote add --no-tags hut ~/huts/proj
+git remote add --no-tags hut ~/huts/project
 git config transfer.fsckObjects true
 ```
 
@@ -211,149 +229,6 @@ editor and agent settings, and the files git itself reads:
 address in `.lfsconfig`), `.gitmodules` (don't recurse into a hut's
 submodules) and any new symbolic link.
 
-## Coming from toolbx or distrobox
-
-The commands will look familiar, and the default image is the one
-toolbx uses, but the aim is the opposite. toolbx and distrobox make a
-container part of your desktop: your home, the host's network, its
-devices, its D-Bus and its root filesystem are all inside. A hut is
-kept apart from your desktop, and what it sends out is checked.
-
-| toolbx / distrobox | moathut |
-|---|---|
-| `toolbox create` / `distrobox create` | `moathut create NAME --network-policy FILE` |
-| `distrobox create --clone` | `moathut create NAME --like HUT` (not its home) |
-| `toolbox enter` / `distrobox enter` | `moathut enter NAME` |
-| `toolbox run CMD` / `distrobox enter -- CMD` | `moathut enter NAME -- CMD` |
-| `toolbox list` / `distrobox list` | `moathut ls` |
-| `distrobox stop` | `moathut stop NAME` |
-| `toolbox rm` / `distrobox rm` | `moathut rm NAME` |
-
-What you will notice first:
-
-- **Your home isn't there.** The hut has a home of its own, at the same
-  path as yours, so your dotfiles, ssh keys and tokens are out of its
-  reach. Mount the project directories you work in with `--mount`, and
-  copy in any configuration the hut should have, at
-  `~/.local/share/moatery/hut/NAME/home/` on the host.
-- **`dnf install` doesn't last.** Every start is a fresh container, so
-  build the tools into an image (below), or install them under the
-  home.
-- **The network isn't the host's.** The hut reaches only the hosts its
-  policy lists, over HTTPS and HTTP. Nothing on your host or your LAN
-  answers it unless the policy lists it, and a server started in the
-  hut can't be reached from outside it. Use HTTPS git remotes.
-- **No display, audio, GPU or devices,** and none of `/run/host`,
-  `distrobox-export`, `distrobox-host-exec` or `flatpak-spawn --host`.
-  These would let the hut reach the host.
-- **sudo works,** but root in a hut has no more network access than
-  you do, and can't change the rules.
-- **Enter it with moathut,** not with a terminal's container menu. See
-  "When the moat doesn't cover you", below.
-
-To build an image with your tools:
-
-```
-cat > Containerfile <<'EOF'
-FROM registry.fedoraproject.org/fedora-toolbox:44
-RUN dnf -y install ripgrep nodejs && dnf clean all
-EOF
-podman build -t localhost/work .
-moathut create work --network-policy ~/policy.json \
-    --image localhost/work
-```
-
-The build runs on the host, so it doesn't need the hut's policy.
-
-## Debuggers, nested containers and sandboxes
-
-A hut also limits which kernel calls run in it. Nothing in it can make
-a namespace or mount a filesystem, so podman, buildah, bubblewrap
-(Flatpak, Claude Code's sandbox) and Chromium's sandbox don't work in a
-hut, and `unshare` fails with "Operation not permitted". Debuggers are
-refused too: gdb says "During startup program exited with code 127",
-and strace "Operation not permitted".
-
-For a hut you debug in, allow them:
-
-```
-moathut create dbg --like work --seccomp debug
-```
-
-`debug` allows gdb, strace and profilers, and still no namespace. For
-anything else, pass a seccomp profile of your own, which is copied in;
-`--seccomp /usr/share/containers/seccomp.json` is podman's default,
-which allows the namespaces nested containers need. A hut made `--like`
-another gets its profile. `moathut ls` names a hut's profile if it isn't
-the default.
-[MOATHUT.md](MOATHUT.md), "Seccomp", lists what is refused.
-
-## A hut without the moat
-
-Sometimes you want a hut's home, mounts and seccomp profile, but not
-its network rules: a toolchain that needs ssh, or hosts you can't list
-ahead of time. Make it with no network policy:
-
-```
-moathut create scratch --network-policy none --mount ~/src/project
-```
-
-It still sees only its home and what you mount, at its own SELinux
-level, under its seccomp profile. Its network is open: it reaches any
-address and port the host does, your local network included, and
-nothing is recorded. It has no broker, so an API key you give it is the
-real one. Its prompt reads `⬢ scratch uninspected`, and `moathut ls`
-marks it `network-policy:none`. `log`, `allow` and `network-policy`
-don't apply to it; for a hut with the moat again, make another
-`--like` it with `--network-policy FILE` (it gets a home of its own).
-
-## When the moat doesn't cover you
-
-The hut's network belongs to moathut, not to the hut, so nothing in
-the hut can change its rules: not root, and not a shell opened with
-`podman exec --privileged`, as Ptyxis opens every container's tabs. A
-hut restarted with `podman pod restart` keeps its network and its rules,
-and a hut moathut stopped can't be started by podman at all.
-
-**Ptyxis.** It lists your huts in its container menu, and a tab
-opened from there is a privileged shell. The shell is you, but `sudo`
-in it gets every capability inside the hut, where `sudo` in a moathut
-shell gets fewer. It still can't change the rules, but prefer `moathut
-enter work`. Text printed in a tab can also make Ptyxis open the next
-new tab this way, and a program in the hut can print it.
-
-To open the hut from Ptyxis the moathut way, give it a profile:
-
-```
-moathut ptyxis work
-```
-
-This adds a profile, `moathut work`, to Ptyxis. Its tabs run `moathut
-enter work`, which starts the hut if it is stopped, and a new tab from
-one of them enters the hut again, whatever the hut has printed.
-`moathut ptyxis work --remove` removes it, and so does `moathut rm
-work`. Open Ptyxis once before the first, so it has a default profile
-of its own; a Ptyxis from Flatpak isn't reached.
-
-**A container you run yourself** from the hut's image isn't the hut:
-podman gives it a network of its own, with none of the rules. If it
-mounts the hut's files, its shells print
-
-```
-moathut: hut work is not protected by the moat.
-```
-
-and its prompt reads `⬢ work UNPROTECTED`. Close it, and use `moathut
-enter work`.
-
-**Rules removed from the host.** You are root over the hut's network
-from the host (`podman unshare`), so you can remove its rules. `moathut
-ls` then marks the hut `unprotected`, and `enter` refuses it. Run
-`moathut stop work`, then `moathut enter work`.
-
-Only interactive shells warn: a command run with `podman exec work CMD`
-gets no warning.
-
 ## When something is refused
 
 A host that isn't allowed gets a `403 Forbidden` from the inspector.
@@ -372,6 +247,12 @@ moathut log work
 2026-09-30T14:02:11.482Z  forward 200  GET     pypi.org/simple/requests/
 2026-09-30T14:02:15.907Z  drop    403  terminate example.org  (not allowlisted)
 ```
+
+The word after the time says what the inspector did: `forward`
+relayed a request, and `drop` refused a request or a connection. In a
+refusal, `terminate` means the inspector had opened the HTTPS
+connection to read its requests, and the reason is in parentheses at
+the end.
 
 It starts from the last twenty lines and keeps following. Press Ctrl-C
 to stop. A line ending `suspect` is a refusal no ordinary client
@@ -398,6 +279,14 @@ to allow one: moathut allow work HOST [--method M]... [--path P]...
 
 Some names in that last list are just lookups a tool made and didn't
 need. Allow the hosts you want the hut to use, not every name listed.
+
+**Ask what the policy does.** `explain` says what the hut's policy
+does with a host, and which part of it decides, without sending
+anything. Give a method or a path to have one request judged:
+
+```
+moathut explain work api.example.org --method POST --path /v2/items
+```
 
 **Allow a host.**
 
@@ -439,12 +328,12 @@ prints what it did:
   changing `tls`. Connections open at that moment are cut.
 - `it applies from the hut's next start`: the hut wasn't running.
 
-## API keys
+A hut can also pass request bodies through a program of your own
+before they go out: `create --request-filters FILE`, and `moathut
+request-filters NAME` to edit them. [MOATHUT.md](MOATHUT.md), "Request
+filters", explains.
 
-[MOATHUT-CLAUDE-CODE.md](MOATHUT-CLAUDE-CODE.md) walks through Claude
-Code in a hut, with a subscription's token sealed this way, and
-[MOATHUT-COPILOT.md](MOATHUT-COPILOT.md) GitHub Copilot CLI, with the
-host's GitHub login.
+## API keys
 
 A hut can use an API key without ever holding it. You seal the key on
 the host once. The hut gets a placeholder in an environment variable,
@@ -465,7 +354,9 @@ if you pipe it in. The key is encrypted to your user on this host with
 `--host` is the most the key will ever be sent to; repeat it for more
 hosts. By default the key goes in an `x-api-key` header. For a provider
 that wants `Authorization: Bearer KEY`, add
-`--auth-header Authorization --auth-format 'Bearer {secret}'`.
+`--auth-header Authorization --auth-format 'Bearer {secret}'`. If a
+client checks a key's shape before sending it, `--placeholder-prefix`
+starts the placeholder the way the real key does, such as `gho_`.
 
 **2. Name it in the hut's policy.** Use `moathut network-policy work`
 and add an entry:
@@ -513,6 +404,11 @@ hut's policy still names it.
 A key is sealed once and can serve many huts. Each hut has its own
 broker, so two huts can use different keys for the same provider.
 
+[MOATHUT-CLAUDE-CODE.md](MOATHUT-CLAUDE-CODE.md) walks through Claude
+Code in a hut, with a subscription's token sealed this way, and
+[MOATHUT-COPILOT.md](MOATHUT-COPILOT.md) GitHub Copilot CLI, with the
+host's GitHub login.
+
 ## Stopping and removing
 
 ```
@@ -523,9 +419,164 @@ moathut rm work         # remove it; keeps its home and its record
 moathut rm work --home  # remove its home too
 ```
 
+`ls` prints a line for each hut:
+
+```
+work  active  registry.fedoraproject.org/fedora-toolbox:45
+dbg  inactive  registry.fedoraproject.org/fedora-toolbox:45  seccomp:debug
+scratch  active  localhost/work  autostart  network-policy:none
+```
+
+After the image come the hut's seccomp profile if it isn't the
+default, `autostart`, `network-policy:none` for a hut without the moat,
+and `unprotected` if its rules are gone.
+
 `rm` prints the paths it kept. A hut created again with the same name
 finds its old home and record. `moathut rm work --home` after a plain
 `rm` removes the home it kept.
+
+## Coming from toolbx or distrobox
+
+The commands will look familiar, and the default image is the one
+toolbx uses, but the aim is the opposite. toolbx and distrobox make a
+container part of your desktop: your home, the host's network, its
+devices, its D-Bus and its root filesystem are all inside. A hut is
+kept apart from your desktop, and what it sends out is checked.
+
+| toolbx / distrobox | moathut |
+|---|---|
+| `toolbox create` / `distrobox create` | `moathut create NAME --network-policy FILE` |
+| `distrobox create --clone` | `moathut create NAME --like HUT` (not its home) |
+| `toolbox enter` / `distrobox enter` | `moathut enter NAME` |
+| `toolbox run CMD` / `distrobox enter -- CMD` | `moathut enter NAME -- CMD` |
+| `toolbox list` / `distrobox list` | `moathut ls` |
+| `distrobox stop` | `moathut stop NAME` |
+| `toolbox rm` / `distrobox rm` | `moathut rm NAME` |
+
+What you will notice first:
+
+- **Your home isn't there.** The hut has a home of its own, at the same
+  path as yours, so your dotfiles, ssh keys and tokens are out of its
+  reach. Mount a clone of the project you work on with `--mount`, and
+  copy in any configuration the hut should have with `moathut cp FILE
+  NAME:`.
+- **`dnf install` doesn't last.** Every start is a fresh container, so
+  build the tools into an image (below), or install them under the
+  home.
+- **The network isn't the host's.** The hut reaches only the hosts its
+  policy lists, over HTTPS and HTTP. Nothing on your host or your LAN
+  answers it unless the policy lists it, and a server started in the
+  hut can't be reached from outside it. Use HTTPS git remotes.
+- **No display, audio, GPU or devices,** and none of `/run/host`,
+  `distrobox-export`, `distrobox-host-exec` or `flatpak-spawn --host`.
+  These would let the hut reach the host.
+- **sudo works,** but root in a hut has no more network access than
+  you do, and can't change the rules.
+- **Enter it with moathut,** not with a terminal's container menu. See
+  "When the moat doesn't cover you", below.
+
+To build an image with your tools:
+
+```
+cat > Containerfile <<'EOF'
+FROM registry.fedoraproject.org/fedora-toolbox:45
+RUN dnf -y install ripgrep nodejs && dnf clean all
+EOF
+podman build -t localhost/work .
+moathut create work --network-policy ~/policy.json \
+    --image localhost/work
+```
+
+The build runs on the host, so it doesn't need the hut's policy.
+
+## Debuggers, nested containers and sandboxes
+
+A hut also limits which kernel calls run in it. Nothing in it can make
+a namespace or mount a filesystem, so podman, buildah, bubblewrap
+(Flatpak, Claude Code's sandbox) and Chromium's sandbox don't work in a
+hut, and `unshare` fails with "Operation not permitted". Debuggers are
+refused too: gdb says "During startup program exited with code 127",
+and strace "Operation not permitted".
+
+For a hut you debug in, allow them:
+
+```
+moathut create dbg --like work --seccomp debug
+```
+
+`debug` allows gdb, strace and profilers, and still no namespace. For
+anything else, pass a seccomp profile of your own, which is copied in;
+`--seccomp /usr/share/containers/seccomp.json` is podman's default,
+which allows the namespaces nested containers need. A hut made `--like`
+another gets its profile. `moathut ls` names a hut's profile if it isn't
+the default.
+[MOATHUT.md](MOATHUT.md), "Seccomp", lists what is refused.
+
+## A hut without the moat
+
+Sometimes you want a hut's home, mounts and seccomp profile, but not
+its network rules: a toolchain that needs ssh, or hosts you can't list
+ahead of time. Make it with no network policy:
+
+```
+moathut create scratch --network-policy none --mount ~/huts/scratch
+```
+
+It still sees only its home and what you mount, at its own SELinux
+level, under its seccomp profile. Its network is open: it reaches any
+address and port the host does, your local network included, and
+nothing is recorded. It has no broker, so an API key you give it is the
+real one. Its prompt reads `⬢ scratch uninspected`, and `moathut ls`
+marks it `network-policy:none`. `log`, `allow` and `network-policy`
+don't apply to it; for a hut with the moat again, make another
+`--like` it with `--network-policy FILE` (it gets a home of its own).
+
+## When the moat doesn't cover you
+
+The hut's network belongs to moathut, not to the hut, so nothing in
+the hut can change its rules: not root, and not a shell opened with
+`podman exec --privileged`, as Ptyxis opens every container's tabs. A
+hut restarted with `podman pod restart` keeps its network and its rules,
+and a hut moathut stopped can't be started by podman at all.
+
+**Ptyxis.** It lists your huts in its container menu, and a tab
+opened from there is a privileged shell. The shell is you, but `sudo`
+in it gets every capability inside the hut, where `sudo` in a moathut
+shell gets fewer. It still can't change the rules, but prefer `moathut
+enter work`. A program in the hut can also make your next new tab open
+this way, just by printing to the terminal.
+
+To open the hut from Ptyxis the moathut way, give it a profile:
+
+```
+moathut ptyxis work
+```
+
+This adds a profile, `moathut work`, to Ptyxis. Its tabs run `moathut
+enter work`, which starts the hut if it is stopped, and a new tab from
+one of them enters the hut again, whatever the hut has printed.
+`moathut ptyxis work --remove` removes it, and so does `moathut rm
+work`. Open Ptyxis once before the first, so it has a default profile
+of its own; a Ptyxis from Flatpak isn't reached.
+
+**A container you run yourself** from the hut's image isn't the hut:
+podman gives it a network of its own, with none of the rules. If it
+mounts the hut's files, its shells print
+
+```
+moathut: hut work is not protected by the moat.
+```
+
+and its prompt reads `⬢ work UNPROTECTED`. Close it, and use `moathut
+enter work`.
+
+**Rules removed from the host.** You are root over the hut's network
+from the host (`podman unshare`), so you can remove its rules. `moathut
+ls` then marks the hut `unprotected`, and `enter` refuses it. Run
+`moathut stop work`, then `moathut enter work`.
+
+Only interactive shells warn: a command run with `podman exec work CMD`
+gets no warning.
 
 ## When things go wrong
 
@@ -596,3 +647,17 @@ For a hut named `work`:
 Edit the policy with `moathut network-policy`, not in place: the
 command checks it first and applies it. [MOATHUT.md](MOATHUT.md),
 "Files", lists the rest.
+
+## Running from a checkout
+
+To run moathut from a checkout of this repository instead of the RPM,
+point it at the checkout's programs:
+
+```
+export PYTHONPATH=~/src/moatery MOATERY_LIBEXEC=~/src/moatery/libexec
+alias moathut='python3 ~/src/moatery/bin/moathut'
+```
+
+A hut's units remember these paths when it is created, so they keep
+working in a shell that doesn't have them set. The checkout needs
+Python 3.14 or later and OpenSSL 3.5 or later on the host.

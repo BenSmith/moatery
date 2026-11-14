@@ -39,8 +39,7 @@ finds none. The token is the host's own, so revoking it logs out both.
 
 ```
 python3 "$recipe" policy > ~/copilot-policy.json
-moathut create copilot-hut --network-policy ~/copilot-policy.json \
-    --image registry.fedoraproject.org/fedora-toolbox:45
+moathut create copilot-hut --network-policy ~/copilot-policy.json
 ```
 
 - `api.github.com` is brokered, for `GET` on the account and policy

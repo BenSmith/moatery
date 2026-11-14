@@ -79,14 +79,18 @@ END
 ## 3. Create the hut and install Claude Code
 
 ```
+git clone ~/src/project ~/huts/project
 moathut create claude --network-policy ~/claude-policy.json \
-    --mount ~/src/project
+    --mount ~/huts/project
 moathut enter claude -- \
     bash -lc 'curl -fsSL https://claude.ai/install.sh | bash'
 ```
 
-`--mount` names a project directory of yours, which must exist; leave
-it out for a hut with only its own home. Claude Code installs into the
+`--mount` gives the hut a clone of your project, not the project
+itself: Claude Code can write anything in it, including files your own
+tools run on the host. The guide's "Working on a repository in a hut"
+shows how to bring its commits back. Leave `--mount` out for a hut
+with only its own home. Claude Code installs into the
 hut's home (`~/.local/bin/claude`), so it survives stops, and updates
 itself from `downloads.claude.ai`.
 
