@@ -932,25 +932,15 @@ class TestPolicyLoading(unittest.TestCase):
         self.assertTrue(any_.permits("DELETE", "/anything"))
         self.assertFalse(none.permits("GET", "/"))
 
-    def test_an_http2_list_naming_a_host_is_refused(self):
-        """Ignored, it would leave that host's h2-only client failing with
-        nothing here saying why. The refusal names where such a host goes."""
-        path = self._write(json.dumps(
-            {"hosts": ["grpc.example.com"], "http2": ["grpc.example.com"]}))
-        with self.assertRaises(ValueError) as cm:
-            load_policy(path)
-        self.assertIn("'grpc.example.com'", str(cm.exception))
-        self.assertIn("'splice'", str(cm.exception))
-
-    def test_an_empty_http2_list_loads(self):
-        """What a writer that always emits the key sends."""
-        path = self._write(json.dumps({"hosts": ["a.example"], "http2": []}))
-        self.assertEqual(load_policy(path).hosts, ("a.example",))
-
-    def test_a_malformed_http2_list_is_an_error(self):
-        path = self._write(json.dumps({"hosts": [], "http2": "grpc.example"}))
-        with self.assertRaises(ValueError):
-            load_policy(path)
+    def test_an_http2_list_is_an_unknown_key(self):
+        """HTTP/2 is not relayed, so there is no list of its hosts; an
+        empty one is refused as any other unknown key is."""
+        for value in ([], ["grpc.example.com"]):
+            with self.subTest(value=value):
+                path = self._write(json.dumps({"hosts": [], "http2": value}))
+                with self.assertRaises(ValueError) as cm:
+                    load_policy(path)
+                self.assertIn("'http2'", str(cm.exception))
 
     def test_a_malformed_policy_entry_is_an_error(self):
         with self.assertRaises(ValueError):
@@ -1097,7 +1087,7 @@ class TestPolicyRefusals(unittest.TestCase):
         self.assertEqual(self._load({"hosts": []}).tls, TLS_DEFAULT)
 
     def test_a_name_list_holding_a_non_string_is_refused(self):
-        for key in ("hosts", "internal_expected", "splice", "http2"):
+        for key in ("hosts", "internal_expected", "splice"):
             for bad in (443, None, "", "  ", ["a.example"]):
                 with self.subTest(key=key, bad=bad):
                     self._refused({"tls": "splice", key: [bad]},
@@ -1105,8 +1095,7 @@ class TestPolicyRefusals(unittest.TestCase):
 
     def test_a_list_key_of_the_wrong_type_is_refused_even_when_falsy(self):
         """`{}`, `""`, `0` and `false` were read as an empty list."""
-        for key in ("hosts", "internal_expected", "splice", "http2",
-                    "policy"):
+        for key in ("hosts", "internal_expected", "splice", "policy"):
             for bad in ({}, "", 0, False):
                 with self.subTest(key=key, bad=bad):
                     self._refused({"tls": "inspect", key: bad}, repr(key))
@@ -1146,7 +1135,6 @@ class TestPolicyRefusals(unittest.TestCase):
         policy = self._load(
             {"tls": "inspect", "hosts": ["a.example"],
              "internal_expected": ["a.example"], "splice": ["c.example"],
-             "http2": [],
              "policy": [{"host": "b.example", "methods": ["GET"],
                          "paths": ["/"], "credential": "k"}]})
         self.assertEqual(policy.credential_for("b.example"), "k")
@@ -1994,9 +1982,9 @@ class TestTlsPlane(unittest.TestCase):
         self.assertEqual(port, 443)
 
     def test_an_unreachable_upstream_is_its_own_reason(self):
-        """The name does not resolve, for the reason's lookup as well:
-        2026-10-07, in a hut, whose responder answers every name with a
-        reserved address, the real lookup made it an internal one."""
+        """The name does not resolve, for the reason's lookup as well: in
+        a hut, whose responder answers every name with a reserved
+        address, a real lookup would make it an internal one."""
         _, listener, out = self._listener(["example.com"])
         conn, _ = self._client(_hello_bytes())
         unresolved = OSError("Name or service not known")
@@ -2152,9 +2140,8 @@ class TestPerHostSplice(unittest.TestCase):
         self.assertIn(b"Allowed.Example.", far.recv(65536))
 
     def test_a_name_with_two_trailing_dots_is_refused_not_matched(self):
-        """Found 2026-10-07 writing the test above: one root dot was
-        stripped at the hello and another at every match, so
-        `allowed.example..` was admitted, then dialled and logged as
+        """One root dot stripped at the hello and another at every match
+        would admit `allowed.example..`, then dial and log it as
         `allowed.example.`."""
         _, listener, out = self._listener(
             ["allowed.example"], ["allowed.example"], tls="splice")
@@ -2774,9 +2761,9 @@ class TestCleartextAuthorisation(unittest.TestCase):
         self.assertIn("forward", log)
 
     def test_what_the_guest_wrote_cannot_forge_a_field(self):
-        """A refusal repeats what it could not read, and that text used to
-        sit in a single-quoted field: a quote in it closed the field, and
-        the rest read as fields of the line's own."""
+        """A refusal repeats what it could not read: in a single-quoted
+        field a quote in it would close the field, and the rest would read
+        as fields of the line's own."""
         import shlex
         log, _, _ = self._run(
             ["good.example"],
@@ -3320,10 +3307,10 @@ class TestCleartextPerRequest(unittest.TestCase):
 
         RFC 9112 §9.6 requires the origin to echo `close`, and when it does
         _relay_response ends the whole client connection. An origin that
-        omits it -- 1.0 origins do -- used to leave the entry cached and dead,
-        and the guest's next request for the same name died as `relay failed`
-        instead of being redialled. Two dials for two requests is the whole
-        assertion.
+        omits it -- 1.0 origins do -- must not leave the entry cached and
+        dead, so that the guest's next request for the same name is
+        redialled, not `relay failed`. Two dials for two requests is the
+        whole assertion.
         """
         _, got, ups = self._run(
             ["a.example"],
@@ -3858,9 +3845,9 @@ class TestCleartextTimeouts(unittest.TestCase):
         self.assertIn("close id=", log)
 
     def test_a_reset_between_requests_is_a_close_not_a_drop(self):
-        """2026-10-07, pi in a hut: its HTTP client reset every connection
-        once it had the answer, and each reset was recorded as an
-        `unreadable request` drop on the request that never came."""
+        """Some HTTP clients reset every connection once they have the
+        answer; the reset is no `unreadable request` drop on a request
+        that never came."""
         log, snap, elapsed = self._serve(
             ["a.example"], b"GET / HTTP/1.1\r\nHost: a.example\r\n\r\n",
             responses=[_OK], reset=_OK)
@@ -4158,8 +4145,8 @@ class TestEchTripwire(unittest.TestCase):
 
     def _serve(self, listener, payload):
         """The figures move before any dial, so a spliced hello dials
-        nothing real: 2026-10-07, the suite run in a hut, whose responder
-        answers every name, reached the hut's own inspector."""
+        nothing real: the suite run in a hut, whose responder answers
+        every name, would reach the hut's own inspector."""
         guest, ours = socket.socketpair()
         self.addCleanup(guest.close)
         self.addCleanup(ours.close)
@@ -4991,8 +4978,8 @@ class TestTargetNormalisation(unittest.TestCase):
 
     def test_an_encoded_slash_stays_encoded_in_uppercase(self):
         """npm asks for every scoped package this way. Refused, an install
-        went on without an optional dependency it could not fetch and failed
-        only when the missing binary was run (2026-10-22)."""
+        goes on without an optional dependency it cannot fetch and fails
+        only when the missing binary is run."""
         self.assertEqual(self.norm("/@types%2fnode"), "/@types%2Fnode")
         self.assertEqual(self.norm("/a%2Fb/c"), "/a%2Fb/c")
         self.assertEqual(self.norm("/a%2F"), "/a%2F")

@@ -108,8 +108,7 @@ class Policy(NamedTuple):
         return None
 
 
-DOCUMENT_KEYS = ("tls", "hosts", "internal_expected", "splice", "http2",
-                 "policy")
+DOCUMENT_KEYS = ("tls", "hosts", "internal_expected", "splice", "policy")
 ENTRY_KEYS = ("host", "methods", "paths", "credential")
 
 
@@ -144,7 +143,6 @@ def load_policy(path):
     hosts = _names(doc, "hosts", path)
     internal_expected = _names(doc, "internal_expected", path)
     splice = _names(doc, "splice", path)
-    _refuse_http2(doc, path)
     entries = doc.get("policy")
     if entries is None:
         entries = []
@@ -222,24 +220,6 @@ def _names(doc, key, path):
                 f"{path}: {key!r} holds {item!r}, which is not a host name "
                 f"or pattern")
     return value
-
-
-def _refuse_http2(doc, path):
-    """Refuse an `http2` list that names a host.
-
-    Every terminated host is offered HTTP/1.1 alone. Ignored, the list would
-    leave a client that speaks only h2 failing against its host with nothing
-    here saying why. An empty one is what a writer that always emits the key
-    sends, and says nothing.
-    """
-    names = _names(doc, "http2", path)
-    if names:
-        raise ValueError(
-            f"{path}: 'http2' names {', '.join(map(repr, names))}: HTTP/2 is "
-            f"not relayed, and every terminated host is offered HTTP/1.1 "
-            f"alone. A host whose client speaks only h2 (gRPC) goes in "
-            f"'splice', where its h2 runs end to end and the host is checked "
-            f"by name alone")
 
 
 def _refuse_inert_entries(path, tls, entries, splice):

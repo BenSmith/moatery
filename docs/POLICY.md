@@ -183,8 +183,7 @@ host is checked by name alone, with everything `splice` says above. Many
 gRPC libraries also have a REST transport, which is read like any other
 request and keeps the host's rules.
 
-An `http2` list that names a host fails the start, saying so; an empty
-one is ignored. HTTP/2 without TLS is not relayed either: an
+HTTP/2 without TLS is not relayed either: an
 `Upgrade: h2c` offer is withheld from the origin, and a connection that
 opens with the HTTP/2 preface is answered 400.
 
@@ -324,7 +323,7 @@ without `methods` or `paths`, a key of the wrong type (a list that is not
 a list, a name that is empty or not a string, an entry with no `host`,
 `methods` or `paths` given as a string), a `credential` that is not a
 non-empty string, `null` included (an entry without one leaves the key
-out), and an `http2` list that names a host (see [HTTP/2](#http2)).
+out).
 
 ## Request filters
 
