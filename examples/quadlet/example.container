@@ -10,7 +10,7 @@ After=moat-inspect-example.service moat-resolve-example.service
 [Container]
 ContainerName=example
 Pod=example.pod
-Image=registry.fedoraproject.org/fedora:44
+Image=registry.fedoraproject.org/fedora:45
 Exec=sleep infinity
 RunInit=true
 Volume=%E/moatery/bundle.pem:/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem:ro,Z

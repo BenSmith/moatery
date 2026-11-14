@@ -28,7 +28,7 @@ jobs:
   unit:
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-24.04
-    container: registry.fedoraproject.org/fedora:44
+    container: registry.fedoraproject.org/fedora:45
     timeout-minutes: 20
     steps:
       - name: Tooling

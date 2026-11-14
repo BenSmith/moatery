@@ -27,9 +27,9 @@ so git over ssh cannot leave a hut, and git over https can.
 `create NAME --network-policy none` makes a hut whose network is not
 inspected. It keeps its own home, only the mounts it was given, its
 SELinux level and its seccomp profile, and has no rules, inspector,
-responder, broker, CA, record or request filters. The namespace's unit connects the
-namespace with pasta and loads nothing into it; the pod and the
-workload join it as in any hut. What runs in the hut reaches any
+responder, broker, CA, record or request filters. The namespace's
+unit connects the namespace with pasta and loads nothing into it; the
+pod and the workload join it as in any hut. What runs in the hut reaches any
 address and port the host's network reaches, the local network
 included, and resolves names with the host's resolver, through pasta.
 A provider's key in it is the real one: there is no broker to hold it.
@@ -73,8 +73,8 @@ moathut --version
 **create** writes the hut's files (below), mints its CA with
 `moat-mint-ca`, builds its bundle, and runs `systemctl --user
 daemon-reload`. Nothing starts. The image defaults to
-`registry.fedoraproject.org/fedora-toolbox:44`, Fedora's own, which has
-the git, Python, ssh client and manual pages `fedora:44` leaves out.
+`registry.fedoraproject.org/fedora-toolbox:45`, Fedora's own, which has
+the git, Python, ssh client and manual pages `fedora:45` leaves out.
 
 - `--autostart`: the workload's unit is wanted by `default.target`, so
   the user's manager starts the hut when it starts: at login, or at boot
@@ -107,7 +107,7 @@ the git, Python, ssh client and manual pages `fedora:44` leaves out.
 **enter** starts the workload's unit if it is inactive, which starts, in
 order, the namespace's unit, which loads the rules, the pod, the broker
 and the listeners, and the workload. A stopped hut whose files this
-moathut would write otherwise has them written again first (The units,
+moathut would write otherwise has them written again first ("The units",
 below). It then checks that the namespace holds both moatery tables,
 and refuses if it does not, unless the hut has no network policy,
 before `podman exec -it` as the user (or uid 0 with `--root`). A
@@ -360,7 +360,8 @@ For hut NAME, credential ID:
 | credential | `~/.config/moatery/credentials/ID.{cred,json}` |
 
 A hut with no network policy has no policy, bundle, CA, status file,
-record or request filters, and no inspector, responder, broker or rotation units.
+record or request filters, and no inspector, responder, broker or
+rotation units.
 
 The container is named NAME, and so is its pod, so `podman` commands
 take the hut's name; `create` refuses a name podman already uses. The
@@ -390,8 +391,9 @@ units differ from the example's in these ways:
   network policy), writes the namespace's name (below), then forks a
   holder and names it the unit's main process (`MAINPID=`), so that
   podman exits and the holder, the manager's child then, is one whose
-  end the manager sees: the unit fails, and the pod with it. Stopped, the holder unmounts the namespace
-  and removes the file, at which pasta exits. A holder killed leaves
+  end the manager sees: the unit fails, and the pod with it. Stopped,
+  the holder unmounts the namespace and removes the file, at which
+  pasta exits. A holder killed leaves
   them, and the next start lets them go first.
 - The pod joins that namespace (`Network=ns:%t/moathut-netns/NAME`),
   and is `BindsTo=` and `After=` its unit. The pod's user namespace

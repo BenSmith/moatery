@@ -10,7 +10,7 @@
 # broker's. The numbers are fixed so that `--secret ...,uid=201` and the
 # pod's `meta skuid` rules can name them.
 
-FROM registry.fedoraproject.org/fedora-minimal:44
+FROM registry.fedoraproject.org/fedora-minimal:45
 
 RUN dnf -y --setopt=install_weak_deps=False install \
         python3 openssl shadow-utils \

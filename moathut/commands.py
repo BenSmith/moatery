@@ -42,7 +42,7 @@ from .process import CommandFailed, run
 from .units import (CA_VARIABLES, MARK_PATH, PROMPT_PATH, Settings,
                     containers_conf, interpreter, prompt, render)
 
-DEFAULT_IMAGE = "registry.fedoraproject.org/fedora-toolbox:44"
+DEFAULT_IMAGE = "registry.fedoraproject.org/fedora-toolbox:45"
 DEFAULT_LIBEXEC = "/usr/libexec/moatery"
 
 # What `--network-policy` takes for a hut whose network is not inspected.

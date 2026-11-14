@@ -127,7 +127,14 @@ And three pieces of configuration:
   `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` and
   `PIP_CERT`. These variables replace the trust store, so the bundle
   carries the system CAs too, and it must exist before the workload is
-  created.
+  created. It is mounted over the image's own system bundle, so a
+  client that reads none of the variables, as one under sudo, which
+  drops them, trusts it as well. That path is Fedora's
+  (`/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem`) in the recipes
+  below, and `/etc/ssl/certs/ca-certificates.crt` on Debian-family
+  images. A package that rebuilds the system bundle, such as
+  `ca-certificates`, cannot replace it there ([MOATHUT.md](MOATHUT.md),
+  "The units").
 - The credential, sealed to the user on the host with `systemd-creds
   --user encrypt` and handed to the broker by `LoadCredentialEncrypted=`
   in its unit, which a user unit takes from systemd 256. The workload
@@ -443,8 +450,8 @@ ExecStart=moat-resolve --name x --address 169.254.1.3 --policy … \
 # 4. the container, created but not started
 podman create --name NAME \
   --network pasta:--map-host-loopback=169.254.1.3 --hosts-file image \
-  -v bundle.pem:/usr/local/share/ca-certificates/egress-ca.crt:ro,Z \
-  -e SSL_CERT_FILE=/usr/local/share/ca-certificates/egress-ca.crt \
+  -v bundle.pem:/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem:ro,Z \
+  -e SSL_CERT_FILE=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
   -e NODE_EXTRA_CA_CERTS=… -e REQUESTS_CA_BUNDLE=… \
   -e EXAMPLE_API_KEY=sk-placeholder  IMAGE COMMAND
 podman init NAME          # the namespace exists, the workload does not
@@ -544,8 +551,8 @@ them all unnamed.
 #      and the broker's user unit
 # 3. the container, created but not started; plain pasta, no map
 podman create --name NAME --network pasta --hosts-file image \
-  -v bundle.pem:/usr/local/share/ca-certificates/egress-ca.crt:ro,Z \
-  -e SSL_CERT_FILE=/usr/local/share/ca-certificates/egress-ca.crt \
+  -v bundle.pem:/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem:ro,Z \
+  -e SSL_CERT_FILE=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
   -e NODE_EXTRA_CA_CERTS=… -e REQUESTS_CA_BUNDLE=… \
   -e EXAMPLE_API_KEY=sk-placeholder  IMAGE COMMAND
 podman init NAME
@@ -720,8 +727,8 @@ table netdev moatery {
 }
 RULES
 podman run -d --pod POD --name workload --user 1000:1000 --cap-drop all \
-    -v bundle.pem:/usr/local/share/ca-certificates/egress-ca.crt:ro,Z \
-    -e SSL_CERT_FILE=/usr/local/share/ca-certificates/egress-ca.crt … \
+    -v bundle.pem:/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem:ro,Z \
+    -e SSL_CERT_FILE=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem … \
     IMAGE COMMAND
 ```
 

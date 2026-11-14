@@ -44,9 +44,15 @@ INSPECT_TLS, INSPECT_CLEARTEXT = 8443, 8080
 from moathut.units import ANSWER  # noqa: E402, F401
 RESOLVE_PORT = 8053
 PROVIDER_PORT = 443
-IMAGE = "registry.fedoraproject.org/fedora:44"
+IMAGE = "registry.fedoraproject.org/fedora:45"
 SYSCTL = "net.ipv4.ip_unprivileged_port_start"
-CA_BUNDLE_IN_CONTAINER = "/usr/local/share/ca-certificates/egress-ca.crt"
+# The trust bundle goes over the image's own system bundle, as the
+# examples and moathut mount it, so a client that reads no CA variable
+# trusts the inspector too. Another of the image's bundles, which lacks
+# the CA, is the control that such a client verifies at all.
+CA_BUNDLE_IN_CONTAINER = "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"
+OTHER_BUNDLE_IN_CONTAINER = (
+    "/etc/pki/ca-trust/extracted/pem/email-ca-bundle.pem")
 # Where the host keeps its own trust store, first one found.
 SYSTEM_BUNDLES = ("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
                   "/etc/pki/tls/certs/ca-bundle.crt",
@@ -349,6 +355,30 @@ def first_request_row(exec_in, secret):
     row("first: the workload's first request got 200 with the real key",
         code == "200" and arrived == f"Bearer {secret}",
         f"curl {code!r}, the stub saw {arrived!r}")
+
+
+def system_store_rows(exec_in):
+    """A client that reads none of the CA variables, as one under sudo,
+    trusts the inspector, and the brokered request gets 200. The
+    control verifies the same request against a store without the CA,
+    which must fail verification (curl's 60), so the first row's 200
+    is a verified handshake. `exec_in(argv)` runs argv in the workload
+    container."""
+    say("system store")
+    curl = ["env", "-u", "SSL_CERT_FILE", "-u", "CURL_CA_BUNDLE", "curl"]
+    rest = ["-s", "-S", "--max-time", "15", "-o", "/dev/null",
+            "-w", "%{http_code}",
+            "-H", f"Authorization: Bearer {PLACEHOLDER}",
+            f"https://{PROVIDER}/v1/probe"]
+    r = exec_in([*curl, *rest])
+    row("system store: a client without the CA variables gets 200",
+        r.returncode == 0 and r.stdout.strip() == "200",
+        f"curl rc={r.returncode} http={r.stdout.strip()!r} "
+        f"{r.stderr.strip()}")
+    r = exec_in([*curl, "--cacert", OTHER_BUNDLE_IN_CONTAINER, *rest])
+    row("system store (control): a store without the CA fails to verify",
+        r.returncode == 60,
+        f"curl rc={r.returncode} {r.stderr.strip()}")
 
 
 def origin_rows(secret):

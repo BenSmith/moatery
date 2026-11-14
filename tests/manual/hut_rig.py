@@ -443,7 +443,7 @@ SERVICES = (NETNS_SERVICE, POD_SERVICE, INSPECT_SERVICE, RESOLVE_SERVICE,
             BROKER_SERVICE, SERVICE, ROTATE_SERVICE, ROTATE_TIMER)
 LISTENERS = {INSPECT_SERVICE, RESOLVE_SERVICE}
 # docs/MOATHUT.md's default.
-IMAGE = "registry.fedoraproject.org/fedora-toolbox:44"
+IMAGE = "registry.fedoraproject.org/fedora-toolbox:45"
 
 # docs/MOATHUT.md's table of a hut's files.
 CONFIG = HOME / ".config" / "moatery" / "hut" / HUT

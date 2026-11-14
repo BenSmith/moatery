@@ -643,6 +643,7 @@ def probe(sidecar_pid, workload_pid, secret, dns):
     row("request: the record says forwarded under the credential",
         hit is not None,
         f"{hit}" if hit else f"records for {PROVIDER}: {forwarded}")
+    riglib.system_store_rows(lambda argv: exec_in(WORKLOAD, argv))
 
     say("neighbour")
     dev = default_route_device(sidecar_pid)

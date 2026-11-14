@@ -8,7 +8,7 @@
 # a warning. It is run with no --skip, so nothing the dnf layer leaves
 # under /var or /run may survive it.
 
-ARG BASE=quay.io/fedora/fedora-bootc:44
+ARG BASE=quay.io/fedora/fedora-bootc:45
 FROM $BASE
 COPY moatery.rpm /tmp/moatery.rpm
 RUN dnf -y install --setopt=install_weak_deps=True /tmp/moatery.rpm \

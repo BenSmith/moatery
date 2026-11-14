@@ -7,7 +7,7 @@
 # The unit suite runs first, as a user: run as root, the tests that
 # expect a permission to be refused would find it granted.
 
-ARG FEDORA_VERSION=44
+ARG FEDORA_VERSION=45
 FROM registry.fedoraproject.org/fedora:${FEDORA_VERSION} AS build
 RUN dnf -y install python3 python3-rpm-macros openssl rpm-build just git \
         bash-completion \

@@ -105,7 +105,7 @@ podman create --name example \
     -v "$HOME/.config/moatery/bundle.pem:$T:ro,Z" \
     -e SSL_CERT_FILE=$T -e NODE_EXTRA_CA_CERTS=$T -e REQUESTS_CA_BUNDLE=$T \
     -e EXAMPLE_API_KEY=sk-placeholder \
-    registry.fedoraproject.org/fedora:44 sleep infinity
+    registry.fedoraproject.org/fedora:45 sleep infinity
 podman init example
 DEV=$(ip route show default | awk '{print $5; exit}')
 podman unshare nsenter -t "$(podman inspect -f '{{.State.Pid}}' example)" \
@@ -165,8 +165,9 @@ example ([quadlet/](quadlet/)), which loads them at every start.
   connection's line carries the protocols its client offered (`alpn=`),
   and a `note` line reports what refuses nothing by itself: a hello
   carrying ECH, a client offering h2 alone, one opening with HTTP/2's
-  preface, and an `Upgrade: h2c` withheld. The status file counts notes by kind under
-  `notes`, and offered protocols under `alpn_offered`.
+  preface, and an `Upgrade: h2c` withheld. The status file counts
+  notes by kind under `notes`, and offered protocols under
+  `alpn_offered`.
   [LOGGING.md](../docs/LOGGING.md) has every line and key.
 
 ## Rotation
@@ -199,10 +200,15 @@ leaves nothing behind.
 
 ## Sandboxing
 
-The units carry no sandboxing directives. In a user unit most of them
-(`ProtectSystem=`, `PrivateTmp=` and the like) imply `PrivateUsers=`,
-and the broker refuses to start in a user namespace that cannot map its
-caller's uid.
+The units carry no filesystem sandboxing (`ProtectSystem=`,
+`PrivateTmp=` and the like): in a user unit those imply
+`PrivateUsers=`, and the broker refuses to start in a user namespace
+that cannot map its caller's uid. They carry what needs no namespace:
+`NoNewPrivileges=`, `MemoryDenyWriteExecute=`, a restriction of address
+families, and the `@system-service` system-call filter without
+`process_vm_readv` and `process_vm_writev`; the broker and the
+responder also `RestrictNamespaces=yes`, which the inspector does
+without ("A request filter", below).
 
 ## A request filter
 
@@ -243,8 +249,7 @@ The second pair keeps a log of what went out:
   bytes. Past 16 MiB the file is moved to `excerpts.1`. A line it
   cannot write fails the request, 502, so no body leaves unlogged;
 - `logged`, its wrapper: `sandboxed`'s sandbox, with the one directory
-  on its `LOG=` line bound writable as the filter's working directory.
-
+  on its `LOG=` line bound writable as the filter's working directory;
 - `request-filters-logged.json`, the document naming `logged`, with
   `HOME` replaced.
 
@@ -300,3 +305,5 @@ of the body, change how it sets `head`, and keep each field bounded.
 - [quadlet/](quadlet/): a quadlet pod, the listeners in the pod's
   namespace.
 - [bootc/](bootc/): a bootc image with moatery and what it recommends.
+- [copilot/](copilot/): the recipe for Copilot CLI in a hut.
+- [request-filter/](request-filter/): the request filters above.

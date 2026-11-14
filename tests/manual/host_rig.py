@@ -530,6 +530,7 @@ def probe(pid, dns, secret, over_tcp):
         "table inet moatery" in listed,
         listed.strip() or "no tables")
     riglib.first_request_row(exec_in, secret)
+    riglib.system_store_rows(exec_in)
 
     riglib.dns_rows(
         lambda argv: in_netns(pid, ["python3", "-c", riglib.DNS_LOOKUP,
