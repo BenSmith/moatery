@@ -3,9 +3,9 @@
 evaluating the rules as the kernel's filter would; and the shapes
 libseccomp misreads.
 
-Measured on the proving host (2026-10-04; podman 5.8.7, crun 1.28,
-libseccomp 2.6.1, kernel 7.2.5), each call made with an argument the
-kernel itself rejects, so the errno tells which refused it:
+Measured with libseccomp 2.6.1 (podman 5.8.7, crun 1.28, kernel 7.2.5),
+each call made with an argument the kernel itself rejects, so the errno
+tells which refused it:
 
 - A rule naming one argument twice (family > 16 and != 40) let every
   family through, vsock with it.

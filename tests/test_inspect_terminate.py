@@ -394,13 +394,10 @@ class TestAClientThatRefusesTheLeafIsToldBothRemedies(TerminationCase):
          A JVM is the common one; anything on rustls with webpki-roots is the
          same shape. There is no CA route to repair.
 
-    THIS SENTENCE NAMED ONLY (1) AND WAS THEREFORE WRONG HALF THE TIME.
-    Measured on hardware 2026-09-06 with container_egress_rig.py's R9 row: a
-    JDK image under `ca_delivery = "env"` had all five variables delivered and
-    readable, refused the leaf anyway, and the operator was told to re-seed a
-    guest that does not exist. The listener cannot tell the two apart -- it
-    sees a handshake that did not complete and nothing about how the client was
-    built -- so it must name both rather than guess.
+    A JDK image with all five variables delivered and readable still
+    refuses the leaf. The listener cannot tell the two apart -- it sees a
+    handshake that did not complete and nothing about how the client was
+    built -- so it names both rather than guess.
 
     Driven end to end rather than asserted against the source, because a
     grep would pass on the sentence sitting in a branch nothing reaches.
@@ -583,10 +580,9 @@ class TestAnUnverifiableUpstreamIsBumpedWithA502(TerminationCase):
         The guest gets a readable 502 and nothing more: the reason names this
         host's trust anchors, which is a fact about the sandbox. It goes to
         the journal, and it has to point at the HOST's anchors, because that
-        is where the operator's one-line fix lives.
-
-        The body used to carry the sentence, which handed a guest the words
-        "THIS HOST's trust anchors" on its first unverifiable request.
+        is where the operator's one-line fix lives. In the body, the
+        sentence would hand a guest the words "THIS HOST's trust anchors" on
+        its first unverifiable request.
         """
         mod = _mod()
         origin = _Origin(self.origin_pem)
@@ -637,14 +633,11 @@ class TestTheClientCertificateCase(TerminationCase):
         to read the reason from. Which one happens is decided inside the
         peer's stack; the two alerts are one reason and the reset the other.
 
-        Asserting only the first is what this test used to do, and it failed
-        about one run in thirty as a result. That read as flakiness; it was not.
-        On the losing branch the guest received an EMPTY response, because the
-        relay's handler closed the connection instead of refusing it -- so the
-        race was hiding a real defect, and the fix was to make BOTH branches
-        deliver a legible 502 rather than to make the race go away, which
-        nothing here can do. The alert on the first read was a third branch
-        with the same defect, and this test reported it as the same flake.
+        Nothing here can make the race go away, so every branch must
+        deliver a legible 502: a handler that closes the connection instead
+        of refusing it gives the guest an EMPTY response on the losing
+        branch, which a test of the first branch alone reads as a flake
+        about one run in thirty.
 
         What must hold either way: the guest is given a 502, the journal's
         sentence points at splice, and the request never reaches an origin
@@ -1175,10 +1168,9 @@ class TestARedirectOffTheAllowlistIsNamedWhereBothNamesAreKnown(
 
 
 class TestARefusedBodyIsReadBeforeTheClose(TerminationCase):
-    """The Copilot rig on 0.11.0 (2026-11-11): urllib's POST to a refused
-    path, sent with `Connection: close`, got a reset where the 403 was due,
-    as the record logged the drop. The body was left unread and the close
-    reset the connection; at 20 KB the reset overtakes the answer."""
+    """urllib's POST to a refused path, sent with `Connection: close`,
+    must read the 403. Left unread, the body makes the close a reset,
+    and at 20 KB the reset overtakes the answer."""
 
     def test_a_refused_post_that_closes_gets_its_403(self):
         mod = _mod()

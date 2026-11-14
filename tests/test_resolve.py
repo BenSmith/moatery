@@ -466,8 +466,7 @@ class TestMalformed(unittest.TestCase):
             resolve_wire.build_answer(raw, self.policy)
 
     def test_a_name_ending_exactly_at_the_message_boundary_is_refused(self):
-        """Found by the fuzz in workloadctl, pinned here. Without read_name's
-        end-of-message guard it is an IndexError, which the loop does not
+        """Without read_name's end-of-message guard it is an IndexError, which the loop does not
         catch, and the workload's only nameserver exits on one packet."""
         raw = bytes.fromhex("00010100000100000000b9000100")
         with self.assertRaises(resolve_wire.Malformed):

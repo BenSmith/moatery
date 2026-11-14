@@ -9,3 +9,4 @@ examples/bootc/moatery.rpm
 coverage.xml
 htmlcov/
 .devcontainer/
+CLAUDE.md

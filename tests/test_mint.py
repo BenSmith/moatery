@@ -734,11 +734,11 @@ class TestWhatTheMinterReports(_MinterCase):
 class TestAnUnwritableCacheIsAMintFailure(unittest.TestCase):
     """The shape of this failure is why it gets a test of its own.
 
-    Measured on a KVM host 2026-08-26: ProtectSystem=strict made the leaf cache
-    read-only, TemporaryDirectory raised OSError from outside the minter's own
-    handler, and the inspector's per-connection handler swallows OSError by
-    design. The guest saw a reset; the journal, the counters and the status file
-    saw nothing at all. MintFailed is logged, counted and named -- so the rule
+    Under ProtectSystem=strict the leaf cache is read-only,
+    TemporaryDirectory raises OSError from outside the minter's own handler,
+    and the inspector's per-connection handler swallows OSError by design.
+    The guest sees a reset; the journal, the counters and the status file
+    see nothing at all. MintFailed is logged, counted and named -- so the rule
     is that no OSError leaves this function.
 
     TWO BREAKAGES, and the reason is the RPM builder. A mode-0o500 directory is

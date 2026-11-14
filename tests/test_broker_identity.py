@@ -501,18 +501,12 @@ class TestNamespaceUids(unittest.TestCase):
 class TestIdentifyRefusals(unittest.TestCase):
     """Nothing rescues a caller the table does not name.
 
-    There used to be something: `allow_unknown_callers` produced a fallback
-    profile, and these cases pinned that it did NOT cover the two failures
-    meaning the mechanism itself is broken -- no peer socket, and a uid this
-    namespace cannot map -- because both make every caller look alike, which is
-    the failure the port exists to remove.
-
-    The flag is gone (an instance serves one workload, whose uid it is
-    told on its command line), so the distinction
-    those tests drew has collapsed into "every unlisted caller is refused". They
-    are kept, with the labels asserted, because the labels are what a log reader
-    uses to tell the three refusals apart -- and "unidentified" logged for all
-    three would be the same erasure by another route.
+    An instance serves one workload, whose uid it is told on its command
+    line, so every unlisted caller is refused. Two of the refusals mean the
+    mechanism itself is broken -- no peer socket, and a uid this namespace
+    cannot map -- and make every caller look alike. The labels are asserted
+    because they are what a log reader uses to tell the three refusals apart;
+    "unidentified" logged for all three would erase that.
     """
 
     def _handler(self, uid, workload_uid=10001):
@@ -520,7 +514,7 @@ class TestIdentifyRefusals(unittest.TestCase):
         in an instance started for `workload_uid`.
 
         caller_uid is what Server.process_request resolved when it granted this
-        connection a slot; the handler no longer looks it up itself, so the
+        connection a slot; the handler does not look it up itself, so the
         fixture is the uid rather than a patched lookup. workload_uid is the
         --caller-uid the instance was started with.
         """

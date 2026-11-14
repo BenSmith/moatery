@@ -386,9 +386,9 @@ class TestUnits(unittest.TestCase):
         self.assertEqual(_keys(work, "Timezone"), ["local"])
 
     def test_a_host_without_a_zone_gives_the_workload_utc(self):
-        """2026-10-07: a host with no /etc/localtime, which is UTC, could
-        not start a hut: podman's Timezone=local found no file to read.
-        A link to a zone the host lacks is the same."""
+        """A host with no /etc/localtime is UTC, and podman's
+        Timezone=local finds no file to read there, so the hut would not
+        start. A link to a zone the host lacks is the same."""
         gone = Path(self.enterContext(tempfile.TemporaryDirectory()))
         dangling = gone / "dangling"
         dangling.symlink_to(gone / "nowhere")

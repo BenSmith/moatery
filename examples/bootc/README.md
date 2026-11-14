@@ -1,7 +1,7 @@
 # Example: a bootc image
 
 moatery from the RPM, over a stock bootc base, with the packages the
-RPM recommends (podman, passt, nftables; fedora-bootc has them already,
+RPM recommends (podman, passt, nftables, shadow-utils; fedora-bootc has them already,
 and the image keeps them on a base that does not). Nothing is
 configured in the
 image: the units and the one-time setup are the user's, as in
@@ -21,7 +21,7 @@ sudo podman build -t localhost/moatery-bootc examples/bootc
 The image is built into root's storage, where bootc-image-builder
 reads it.
 
-`BASE` is the base image, `quay.io/fedora/fedora-bootc:44` unless given
+`BASE` is the base image, `quay.io/fedora/fedora-bootc:45` unless given
 with `--build-arg`.
 
 A disk for a VM, with `config.toml`'s `USER` replaced by a login and
@@ -43,27 +43,3 @@ USER@` the VM, and is in wheel.
 
 The user needs lingering for the units to start at boot rather than at
 the first login: `sudo loginctl enable-linger USER`.
-
-## The rigs in the VM
-
-`Containerfile.rig` gives wheel sudo without a password, and installs
-`ip` and sudo where the base lacks them; the rigs use them for the
-container's rules. It is for a test VM only.
-
-```
-sudo podman build -t localhost/moatery-bootc:rig \
-    --build-arg IMAGE=localhost/moatery-bootc \
-    -f examples/bootc/Containerfile.rig examples/bootc
-```
-
-Its disk is the command above with `localhost/moatery-bootc:rig` as
-the last word.
-
-With the checkout copied into the VM, the rigs run against the
-installed programs:
-
-```
-export MOATERY_LIBEXEC=/usr/libexec/moatery
-python3 tests/manual/host_rig.py
-python3 tests/manual/netns_rig.py
-```

@@ -3,12 +3,28 @@
 Checks that need a real host and cannot run under `just test`. Each is
 invoked by hand, as an ordinary user, from a checkout on the proving host.
 Nothing here is a unit gate; these are the gate the unit suites cannot be.
-What each run found, dated, is in [FINDINGS.md](FINDINGS.md); a run worth
-keeping is written up there.
+A run's result, and what each break flag showed, goes in the commit
+message of the change it proved.
 
 The host and netns rigs run the checkout's programs, or with
 `MOATERY_LIBEXEC=/usr/libexec/moatery` the installed RPM's, with no
 `PYTHONPATH`; the premise line names which.
+
+**In a bootc VM.** `bootc-rig.Containerfile` layers wheel sudo without
+a password, and `ip` and sudo where the base lacks them, over
+`examples/bootc`'s image; the rigs use them for the container's rules.
+It is for a test VM only.
+
+```
+sudo podman build -t localhost/moatery-bootc:rig \
+    --build-arg IMAGE=localhost/moatery-bootc \
+    -f tests/manual/bootc-rig.Containerfile tests/manual
+```
+
+Its disk is `examples/bootc/README.md`'s command with
+`localhost/moatery-bootc:rig` as the last word. With the checkout
+copied into the VM, set `MOATERY_LIBEXEC=/usr/libexec/moatery` and run
+the host and netns rigs as above.
 
 ## Writing a row here
 
@@ -74,7 +90,8 @@ carrying the sealed key.
 ```bash
 python3 tests/manual/host_rig.py                  # every row green
 python3 tests/manual/host_rig.py --without-rules  # must go red
-python3 tests/manual/host_rig.py --without-dns-redirect  # dns red
+python3 tests/manual/host_rig.py --without-dns-redirect  # dns, filters red
+python3 tests/manual/host_rig.py --without-neighbour-discovery  # neighbour red
 python3 tests/manual/host_rig.py --broker-over-tcp  # the broker rows red
 python3 tests/manual/host_rig.py --rules-after-start  # first red
 ```
@@ -106,7 +123,13 @@ refused with 400 and noted once; an HTTPS query gets no records, a
 responder line and a count under `https`. The request (200;
 the real key arrived; the container's environment holds
 the placeholder only; the broker's journal grew by one; the record says
-`forward` under the credential). The broker's address is unreachable
+`forward` under the credential). A client with no CA variable, as one
+under sudo, gets 200 through the system store the bundle is mounted
+over, and the same request verified against another of the image's
+bundles fails curl's 60. Encoded slashes: `/@types%2fnode` reaches the
+provider as `/@types%2Fnode`, answered 200, and `/..%2Fadmin` is
+answered 400 and never reaches the stub. With the neighbour table
+flushed, the provider still answers. The broker's address is unreachable
 from inside both ways it can be spelled, and its journal did not grow.
 An unlisted host gets the inspector's own 403 and a record saying
 `not allowlisted` with no upstream. The origin gives the placeholder 401
@@ -134,19 +157,6 @@ and the request gets 502, never arrives, and is recorded and journalled
 `filter failed`. Each filter row also holds that the audit log gained
 no AVC in its window.
 
-**2026-11-03, on the proving host (Fedora 44, enforcing), 38/38.** The
-example unit's lines run the wrapped filter on the TLS plane with no
-AVC. With `RestrictNamespaces=yes` the filter fails closed: bwrap exits
-1 and the journal says `exit=1`, so the restriction has to stay out of
-the unit while the filter runs under bwrap.
-
-**2026-11-07, on the proving host (Fedora 44, enforcing), 42/42.** The
-slash rows: `/@types%2fnode` reached the stub as `/@types%2Fnode` and
-was answered 200, and `/..%2Fadmin` was answered 400 by the inspector
-and never reached the stub; no AVC. Under `--without-rules`, 9/40, both
-slash rows red with the rest: the requests are refused, never reaching
-an inspector.
-
 ## netns_rig.py — the listeners in the container's netns
 
 `docs/DESIGN.md`, "Netns": host_rig's container under plain pasta, with
@@ -165,7 +175,8 @@ python3 tests/manual/netns_rig.py --rules-after-start    # first red
 ```
 
 **Rows.** host_rig's premise, DNS, silent-drop, quic, request, broker,
-unlisted, origin and counter rows, and four of its own. The inspector is
+unlisted, origin, counter and system-store rows, and four of its
+own. The inspector is
 up on the listeners it was handed, and their inodes are rows in the
 container's socket table and in none of the host's. Nothing listens on
 the host's `127.0.0.1` at either plane, for the user or another uid;
@@ -201,6 +212,8 @@ python3 tests/manual/sidecar_rig.py                  # builds the image first
 python3 tests/manual/sidecar_rig.py --without-rules  # must go red
 python3 tests/manual/sidecar_rig.py --without-private-drop  # private red
 python3 tests/manual/sidecar_rig.py --without-dns-redirect  # dns red
+python3 tests/manual/sidecar_rig.py --without-neighbour-discovery  # neighbour red
+python3 tests/manual/sidecar_rig.py --shared-label   # label red
 python3 tests/manual/sidecar_rig.py --no-build       # reuse the last image
 ```
 
@@ -209,7 +222,11 @@ the secret are removed at teardown, so the CA is the sidecar's and is
 minted afresh each run. `--keep` leaves the pod, the volume and the
 secret.
 
-**Rows.** Premise (the workload holds neither `CAP_NET_ADMIN` nor
+**Rows.** Labels: the sidecar runs at an SELinux level of its own,
+not the workload's, with its policy, secret and CA key labelled at it,
+and a container at the workload's level, as the inspector's uid, is
+refused the CA key that one at the sidecar's reads. Premise (the
+workload holds neither `CAP_NET_ADMIN` nor
 `CAP_SETUID`; the table is in the pod's netns; `podman top` shows the
 broker and the inspector as the two image users and the responder as the
 inspector's, and the supervising pid 1 holds no capability). host_rig's
@@ -219,7 +236,9 @@ in the pod's hosts file, which the sidecar's dials need. host_rig's
 silent-drop and quic rows. The request (200; the real key arrived; the
 workload's environment holds the placeholder only; the broker's log grew
 by one; the record says `forward` under the credential with `upstream`
-naming the socket path). The broker's path is ENOENT from the workload
+naming the socket path), and host_rig's system-store rows, as the
+workload's uid. With the neighbour table flushed, the sidecar still
+serves the workload. The broker's path is ENOENT from the workload
 -- `stat` says "No such file or directory", which curl alone cannot
 distinguish from a refusal -- and nothing but the two planes and the
 responder's port listens on TCP in the pod, so there is no address to
@@ -255,6 +274,7 @@ python3 tests/manual/vm_rig.py --without-neighbour-discovery  # dns red
 python3 tests/manual/vm_rig.py --rules-after-boot  # boot red
 python3 tests/manual/vm_rig.py --no-build       # reuse the last image
 python3 tests/manual/vm_rig.py --keep           # leave the container
+python3 tests/manual/vm_rig.py --image PATH --guest-timeout 600
 ```
 
 Runs as the user, on a KVM host with `/dev/kvm` readable and writable.
@@ -293,11 +313,13 @@ python3 tests/manual/vm_placement_rig.py --placement netns --rules-after-boot
 python3 tests/manual/vm_placement_rig.py --placement netns \
     --loopback-answer                                       # must go red
 python3 tests/manual/vm_placement_rig.py --placement netns --no-build
+python3 tests/manual/vm_placement_rig.py --placement netns --keep
 ```
 
-It needs what vm_rig needs. The guest reads the address the responder
-answers with from the seed (`/etc/moatery-rig/answer`) and dials whatever
-it is given, so a wrong answer is a failed request and not a skipped one.
+It needs what vm_rig needs, and takes its `--guest-timeout`. The guest
+reads the address the responder answers with from the seed
+(`/etc/moatery-rig/answer`) and dials whatever it is given, so a wrong
+answer is a failed request and not a skipped one.
 The sidecar's qemu runs as a subordinate uid, so the serial and probe
 files are made first, writable by anyone, and its `/proc` is read through
 `podman unshare`.
@@ -335,223 +357,251 @@ python3 tests/manual/hut_rig.py --cp-unguarded      # must go red
 python3 tests/manual/hut_rig.py --rm-unguarded      # must go red
 python3 tests/manual/hut_rig.py --unfiltered        # must go red
 python3 tests/manual/hut_rig.py --undrained         # must go red
+python3 tests/manual/hut_rig.py --unhardened        # must go red
+python3 tests/manual/hut_rig.py --keep              # leave the hut
 python3 tests/manual/hut_rig.py --restarts 10       # more restarts of each
 ```
 
-The fixture is riglib's, and eight drop-ins beside the units `create`
-writes, removed before `rm`: the inspector and the broker trust the
-stub's certificate, and under `--without-reload` the inspector's unit
-has no `ExecReload=`, and under `--unfiltered` its interpreter finds no
-request filter for any host, and under `--undrained` its refusals read no
-body; the broker's interpreter sleeps 3 s before it runs,
-so its start has a window, and under `--broker-not-ready` its unit is
-Type=simple; the namespace's unit finds an nft that fails ahead of the
-system's, for two rows, or one that loads nothing, under
-`--without-rules`; the pod's unit keeps the pod at its stop, for one
-row; under `--without-held-netns` the pod makes its own namespace, and
-loads the rules into it at its start, and under `--uninspected-ruled`
-the pod of a hut made `--network-policy none` loads them into its
-namespace; under `--cp-unguarded` moathut runs a naive `cp` that
-copies on the host side; under `--rm-unguarded`, `rm` and the enter
-that races it run without `rm`'s lock, second stop and letting go;
-and the workload's `Exec=` is a
-script whose
-first act at every start is a request to the provider, with a nonce in
-its path, recorded in the hut's home, and under `--listeners-required`
-its unit `Requires=` both listeners, as it did before the policy loop;
-and under `--without-reopen`, for the record's row alone, the
-rotation's `ExecStart=` is an `mv` of the record and signals nothing.
-That request is the window: the row for each start is the stub's log and
-the record naming its nonce.
+The fixture is riglib's, with drop-ins beside the units `create`
+writes, removed before `rm`:
+
+- the inspector and the broker trust the stub's certificate;
+- the broker's interpreter sleeps 3 s before it runs, so its start has
+  a window;
+- the namespace's unit finds an nft that fails ahead of the system's,
+  for two rows;
+- the pod's unit keeps the pod at its stop, for one row;
+- the workload's `Exec=` is a script whose first act at every start is
+  a request to the provider, with a nonce in its path, recorded in the
+  hut's home. That request is the window: the row for each start is the
+  stub's log and the record naming its nonce.
+
+The break flags change the fixture so:
+
+- `--without-rules`: the namespace's nft loads nothing;
+- `--without-held-netns`: the pod makes its own namespace, and loads the
+  rules into it at its start;
+- `--podman-seccomp`: the workload runs under podman's default profile;
+- `--broker-not-ready`: the broker's unit is `Type=simple`;
+- `--listeners-required`: the workload's unit `Requires=` both
+  listeners, as it did before the policy loop;
+- `--without-reload`: the inspector's unit has no `ExecReload=`;
+- `--without-reopen`: for the record's row alone, the rotation's
+  `ExecStart=` is an `mv` of the record and signals nothing;
+- `--without-autostart`: the hut is made without `--autostart`;
+- `--uninspected-ruled`: the pod of a hut made `--network-policy none`
+  loads the rules into its namespace;
+- `--cp-unguarded`: moathut runs a naive `cp` that copies on the host
+  side;
+- `--rm-unguarded`: `rm` and the `enter` that races it run without
+  `rm`'s lock, second stop and letting go;
+- `--unhardened`: the listeners' and the broker's units are written
+  with none of their hardening;
+- `--unfiltered`: the inspector's interpreter finds no request filter
+  for any host;
+- `--undrained`: the inspector's refusals read no body.
+
 The provider is brokered: the rig seals a key with `credential add`, the
 hut holds a placeholder, and the stub answers 200 only to the sealed
 key, which only the broker has, and 401 to anything else. Its
 `/slow/N/` path, with the key, is a download of N 64 KiB chunks 0.1 s
 apart, long enough for an `allow` to land in it.
 
-**Rows.** `credential add` seals the key, and neither file holds it. The
-files `create` lays out, and nothing started; the hut is made with
-`--autostart`, and `ls` says so. The chain as the manager
-loaded it: the workload wants the listeners and requires neither, the
-broker is Type=notify and bound to nothing, the pod is bound to the
-namespace's unit, which is Type=notify and bound to nothing of the
-hut's, and the pod pulls in the record's rotation timer, which is
-`PartOf=` it. A failing rules
-load starts nothing: `enter` refuses, the workload's first act never
-happened, and `stop` leaves nothing active. The first request, brokered,
-at the first start, at every workload restart and pod restart, and
-after `stop` and `enter`. Root in the hut holds no `CAP_NET_ADMIN` and
-the user no capability; the rules are in the pod's namespace, which is
-the one the netns unit holds; the pod has no cgroup. Root in a shell
-`podman exec --privileged` opens is refused `ip link add` and `ip link
-set lo down`, and the host's nft with those credentials is refused
-`nft flush ruleset`, the rules staying; that shell does not warn; the
-hut's pasta has the arguments podman gives a stock pod's. Each pod
-restart keeps the held namespace. `enter`'s user, home, working directory and `--root`.
-The hut's home is not the user's, and the directories between it and a
-mount in it are the user's. A `:ro` mount. The host's hosts file is not
-the hut's. riglib's DNS rows, the silent drop, quic, and TCP 22 dropped.
-The brokered host and the unlisted one, as the user and as root by sudo.
-The hut's placeholder, by exec and by `enter`, and never the key; the
-broker's socket on the host and not in the hut, and no TCP socket. A
-stopped broker: a request is refused 502, never reaches the provider,
-and the record says `credential broker unreachable`; `enter` starts it
-again. The premise that systemd will not start a broker stopped while
-it starts, and `enter` starting it anyway. `credential add` with a new
-key, which the stub now wants: the next request carries it, and the
-broker restarted while the inspector and the workload did not. The
-inspector's counters. The policy loop: `log --refused` counts the
-unlisted host's 403s and names it among the responder's unlisted names;
-`allow` lists it and reloads the listeners, restarting nothing, and the
-inspector's status file names the new document; the host is then
-dialled and not refused, and `log --refused` stops listing it; a
-download through the inspector, begun before an `allow` and still
-running when it returns, finishes whole, every byte in order; a
-`network-policy` edit the loader refuses exits 1 and restarts nothing,
-and at a terminal (a pty) asks, opens the editor again, and applies the
-second document, reloading the listeners; one dropping the credential
-stops the broker and removes its unit, and the provider is reached
-unbrokered (the stub's 401), and one naming it again brings the broker
-back and the provider is served; the inspector killed is started again,
-and nothing else is; stopped, the workload runs on in its container, and
-`enter` starts it again; `log` follows a request just made, and SIGINT,
-which is Ctrl-C, ends it with status 0 and no traceback. The record's
-rotation: its timer active with the pod and its run exited 0; the
-record padded past 32 MiB, the manager's run of the rotation moves it
-aside, and the next request's line is in a new record and not in the
-moved one. A file outside
-the home is gone after a restart. Autostart: the manager loaded the
-workload as wanted by `default.target`, and with the hut stopped, its
-start of `default.target`, which is what a login or a lingering boot
-does, starts the hut with the rules, and the first request is
-inspected; a hut made without `--autostart` it does not start. After
-`podman pod restart` the pod is in the held namespace, with the rules,
-and `enter` serves it; with a table deleted from the host, `ls` marks
-the hut unprotected and `enter` refuses it, and `stop` then `enter`
-serves it again; a container run by hand from the hut's image, prompt
-and mark warns; a pod the hut left does not start while the namespace's
-unit is stopped. A hut made `--network-policy none` has no policy,
-bundle or listener, and `ls` marks it; entered, its namespace holds no
-moatery table and its prompt says uninspected; a TCP connect from it to
-a port on the host's address arrives, the listener reading what it
-sent, and the same connect from the rig's hut times out, the listener
-reading nothing more; `allow`, `log` and `network-policy` refuse it.
-`cp`, copying in: a plain host `cp` into the hut's home follows a link
-the hut left there and overwrites the host file it points to, while
-`moathut cp` to the same link leaves that file alone, and the copy lands
-in the hut labeled at the hut's level. Copying out: a directory arrives
-whole, a link in it as a copy of the file it points to. A fake `tar` in
-the hut sends a link and then a file written through it; that archive,
-unpacked with tarfile's data filter alone, overwrites a host file next
-to the destination, and `moathut cp` leaves that file alone and skips
-the link. A link the hut leaves in the shared project steers a host
-write into it elsewhere; `moathut cp` out into the project, and in from
-it, is refused, and nothing lands or reaches the hut.
-`credential rm` is refused while the hut names the credential. `rm` leaves no unit,
-pod or container, nor the broker's socket, and keeps the home and the
-record; `create`, with a policy naming no credential, finds the home
-again and writes no broker; `rm --home` removes it; then `credential rm`
-removes the credential. An `enter` made while `rm --home` stops the hut,
-its workload deactivating, waits and finds no hut, and after it no unit
-of the hut runs, no file of it is left, and its namespace is neither
-held nor served by a pasta. A holder killed leaves the namespace held,
-and `rm --home` lets it go.
+**Rows**, in the order the rig runs them:
 
-The request filter: the rig writes the example's `sandboxed` wrapper
-with its `FILTER=` naming a dispatch script beside it, in the rig's
-directory, which no hut can write, and a document naming the wrapper
-for the provider. The script answers by `MOAT_PATH`: `/rewrite/` with a
-marker and the nonce, `/refuse/` with exit 77 and `rig-refusal`,
-`/crash/` with SEGV, `/probe/` with its sandbox's findings as JSON, and
-anything else with the body. The stub echoes each body's length,
-SHA-256 and first 256 bytes. Rows: with no filters, a POST's body
-reaches the provider whole and the stub logs it, which is the control
-for the rows that it does not; `request-filters` with an `$EDITOR` makes
-the hut filtered and restarts the inspector, whose status names the
-document; `/rewrite`'s body arrives as the filter wrote it, with the key
-the broker attached; `/refuse` is 403 and `/crash` 502, and the stub
-never sees either; `/probe`, run by the real inspector unit through the
-wrapper, finds nothing of the home but the path down to the filter, no
-`/run/user`, no bus, a connect to the stub failing and `unshare -U`
-refused, each of which the rig shows working from the host; the record
-says `rewrote` and `refused`, and the journal names `refused by filter`
-with `filter_reason=rig-refusal`, and `filter failed` with `exit=139`,
-bwrap's 128 and the signal. Then `request-filters` swaps in the
-example's `logged` wrapper and its `excerpt`, as they ship but for
-`LOG=`, a directory beside them: a POST arrives unchanged, the log holds
-one line of it with its head cut at 256 bytes and the id and ordinal of
-the request's record, and the directory holds the log and its lock
-alone; with the directory read-only the request is 502 and the stub
-never sees it. Then the logged wrapper goes under `*`, and
-`network-policy` splices `localhost`, the one name besides the
-provider's that the host resolves to the stub: both load, and the
-status gives the filter `spliced` `["localhost"]`; the provider's POST
-reaches the filter and the stub; a POST whose SNI is `localhost`, sent
-where the provider's goes, reaches the stub with no key (401), its
-record's mode is `splice`, and the filter's log never holds it. Each
-row also holds that the audit log gained no AVC in its window.
+- **credential, create.** `credential add` seals the key, and neither
+  file holds it; `credential ls` lists it, named by no hut. `--dry-run`
+  writes nothing and prints each file; `create` lays out every file
+  MOATHUT.md lists, and nothing starts; the hut is made with
+  `--autostart`, and `ls` says so.
+- **chain.** As the manager loaded it: the workload wants the listeners
+  and requires neither, and each listener is `BindsTo=` the pod's unit;
+  the broker is `Type=notify` and bound to nothing, and the inspector
+  pulls it in and is `After=` it; the pod is bound to the namespace's
+  unit, which is `Type=notify` and bound to nothing of the hut's, and
+  pulls in the record's rotation timer, which is `PartOf=` it.
+- **hardening.** The listeners and the broker run with no new
+  privileges, under their system-call filters; the broker writes no
+  core.
+- **fail.** A failing rules load starts nothing: `enter` refuses, the
+  workload's first act never happened, and `stop` leaves nothing
+  active.
+- **first start, restarts.** The first request, brokered, at the first
+  start, at every workload restart and pod restart, and after `stop`
+  and `enter`.
+- **held.** Root in the hut holds no `CAP_NET_ADMIN` and the user no
+  capability; the rules are in the pod's namespace, which is the one
+  the netns unit holds; the pod has no cgroup. Root in a shell `podman
+  exec --privileged` opens is refused `ip link add` and `ip link set lo
+  down`, and the host's nft with those credentials is refused `nft
+  flush ruleset`, the rules staying; root with every capability in the
+  hut's user namespace is refused the same; the hut's pasta has the
+  arguments podman gives a stock pod's. Each pod restart keeps the held
+  namespace.
+- **seccomp.** The hut's user, and root in a privileged exec, are
+  refused by the profile a namespace, a mount, ptrace, the keyring, a
+  vsock however its family is written, the uncommon socket families and
+  protocols, netlink's generic and sock_diag, and a line discipline's
+  ioctl, while a thread, an inet and a netlink route socket and an
+  ordinary ioctl reach the kernel; under podman's default, and with no
+  filter, the same calls reach it.
+- **label.** The workload runs at the hut's level, and its home, bundle,
+  prompt and mark are labelled at it; its `/dev/shm`, the pod's, is
+  writable; a container at podman's own level is refused the hut's
+  home.
+- **enter, home, mount, hosts.** `enter` runs as the user in the hut's
+  home, or in the same directory inside when run from a mount, and
+  with `--root` as uid 0 in `/root`; bash's prompt starts with the
+  hut's name; the hut's clock reads in the host's zone. A file in the
+  user's own home is not in the hut, a file the hut writes is in its
+  home on the host, and the directories between the home and a mount in
+  it are the user's. A `:ro` mount is at its DST, read-only. The host's
+  hosts file is not the hut's.
+- **network.** riglib's DNS rows, the silent drop, quic, and TCP 22
+  dropped. The brokered host and the unlisted one, as the user and as
+  root by sudo, and a refused request with a body read before the 403.
+  The hut's placeholder, by exec and by `enter`, and never the key; the
+  broker's socket on the host and not in the hut, and no TCP socket.
+- **broker.** Stopped, a request is refused 502, never reaches the
+  provider, and the record says `credential broker unreachable`;
+  `enter` starts it again. The premise that systemd will not start a
+  broker stopped while it starts, and `enter` starting it anyway.
+  `credential add` with a new key, which the stub now wants: the next
+  request carries it, and the broker restarted while the inspector and
+  the workload did not. The inspector's counters.
+- **explain.** It says the provider refuses a PUT and permits a GET,
+  and that the unlisted host is not admitted, and the inspector does
+  the same; with the policy changed on disk and not reloaded, it says
+  the inspector holds another, and once restored, nothing of it.
+- **loop.** `log --refused` counts the unlisted host's 403s and names it
+  among the responder's unlisted names; `allow` lists it and reloads
+  the listeners, restarting nothing, and the inspector's status file
+  names the new document; the host is then dialled and not refused,
+  and `log --refused` stops listing it. A download through the
+  inspector, begun before an `allow` and still running when it returns,
+  finishes whole, every byte in order. A `network-policy` edit the
+  loader refuses exits 1 and restarts nothing, and at a terminal (a
+  pty) asks, opens the editor again, and applies the second document,
+  reloading the listeners; one dropping the credential stops the
+  broker and removes its unit, and the provider is reached unbrokered
+  (the stub's 401), and one naming it again brings the broker back. The
+  inspector killed is started again, and nothing else is; stopped, the
+  workload runs on, and `enter` starts it again. `log` follows a
+  request just made, and SIGINT ends it with status 0 and no traceback.
+- **record.** The rotation's timer is active with the pod and its run
+  exited 0; the record padded past 32 MiB is moved aside by the
+  manager's run of the rotation, and the next request's line is in a
+  new record and not in the moved one.
+- **persist.** A file outside the home is gone after a restart.
+- **autostart.** The manager loaded the workload as wanted by
+  `default.target`, and with the hut stopped, its start of
+  `default.target`, which is what a login or a lingering boot does,
+  starts the hut with the rules, and the first request is inspected; a
+  hut made without `--autostart` it does not start.
+- **outside systemd, warn.** After `podman pod restart` the pod is in
+  the held namespace, with the rules, and `enter` serves it; with a
+  table deleted from the host, `ls` marks the hut unprotected and
+  `enter` refuses it, and `stop` then `enter` serves it again; a
+  container run by hand from the hut's image, prompt and mark warns; a
+  pod the hut left does not start while the namespace's unit is
+  stopped. No shell `enter` opens warns, nor one `podman exec
+  --privileged` opens.
+- **uninspected.** A hut made `--network-policy none` has no policy,
+  bundle or listener, and `ls` marks it; entered, its namespace holds
+  no moatery table and its prompt says uninspected; a TCP connect from
+  it to a port on the host's address arrives, the listener reading what
+  it sent, and the same connect from the rig's hut times out, the
+  listener reading nothing more; `allow`, `log` and `network-policy`
+  refuse it.
+- **like.** `create --like` gives the new hut the first's policy, as
+  edited, its image, mounts and seccomp profile, and neither its
+  autostart, its home nor its level; entered, it reads the `:ro` mount
+  at its DST and sees what the first writes in their shared mount;
+  under `debug`, ptrace reaches the kernel and a namespace is still
+  refused; `rm --home` leaves nothing of it.
+- **cp.** Copying in: a plain host `cp` into the hut's home follows a
+  link the hut left there and overwrites the host file it points to,
+  while `moathut cp` to the same link leaves that file alone, and the
+  copy lands in the hut labelled at the hut's level. Copying out: a
+  directory arrives whole, a link in it as a copy of the file it points
+  to. A fake `tar` in the hut sends a link and then a file written
+  through it; that archive, unpacked with tarfile's data filter alone,
+  overwrites a host file next to the destination, and `moathut cp`
+  leaves that file alone and skips the link. A link the hut leaves in
+  the shared project steers a host write into it elsewhere; `moathut
+  cp` out into the project, and in from it, is refused, and nothing
+  lands or reaches the hut.
+- **rm.** `credential rm` is refused while the hut names the
+  credential. `rm` leaves no unit, pod or container, nor the broker's
+  socket, and keeps the home and the record; `create`, with a policy
+  naming no credential, finds the home again and writes no broker; `rm
+  --home` removes it; then `credential rm` removes the credential. An
+  `enter` made while `rm --home` stops the hut waits and finds no hut,
+  and after it no unit of the hut runs, no file of it is left, and its
+  namespace is neither held nor served by a pasta. A holder killed
+  leaves the namespace held, and `rm --home` lets it go.
 
-**2026-11-03, on the proving host (Fedora 44, enforcing), 163/164.**
-bwrap runs under the inspector's own unit: `@system-service` holds
-`unshare`, `clone3` and `pidfd_open`, and the listeners' `@mount` holds
-`mount` and `pivot_root`. Every filter row is green apart from the
-request-filters row's AVC check, for the listeners' `nnp_transition`
-denial (below); the rows now accept that one denial and fail on any
-other. Three rows were re-derived from what the host showed. bwrap
-makes the directories down to the filter it binds, so `/home` exists
-holding only that path.
-bwrap brings up the sandbox's own `lo`, so the stub's port is refused,
-not unreachable. Through the wrapper a SEGV shows as `exit=139`, not
-`signal=SEGV`.
+**The request filter.** The rig writes the example's `sandboxed`
+wrapper with its `FILTER=` naming a dispatch script beside it, in the
+rig's directory, which no hut can write, and a document naming the
+wrapper for the provider. The script answers by `MOAT_PATH`:
+`/rewrite/` with a marker and the nonce, `/refuse/` with exit 77 and
+`rig-refusal`, `/crash/` with SEGV, `/probe/` with its sandbox's
+findings as JSON, and anything else with the body. The stub echoes each
+body's length, SHA-256 and first 256 bytes. Rows:
 
-**2026-11-04, on the proving host (Fedora 44, enforcing), 169/169.**
-With the request-filter loader refusing only a filter a `splice`
-pattern covers: the three star rows green. The spliced POST's record
-reads mode `splice` and decision `forward`, the stub answered it 401,
-and the filter's log never held it; no AVC in their windows.
+- with no filters, a POST's body reaches the provider whole and the
+  stub logs it, which is the control for the rows that it does not;
+- `request-filters` with an `$EDITOR` makes the hut filtered and
+  restarts the inspector, whose status names the document;
+- `/rewrite`'s body arrives as the filter wrote it, with the key the
+  broker attached; `/refuse` is 403 and `/crash` 502, and the stub
+  never sees either;
+- `/probe`, run by the real inspector unit through the wrapper, finds
+  nothing of the home but the path down to the filter, no `/run/user`,
+  no bus, a connect to the stub failing and `unshare -U` refused, each
+  of which the rig shows working from the host;
+- the record says `rewrote` and `refused`, and the journal names
+  `refused by filter` with `filter_reason=rig-refusal`, and `filter
+  failed` with `exit=139`, bwrap's 128 and the signal;
+- `request-filters` swaps in the example's `logged` wrapper and its
+  `excerpt`, as they ship but for `LOG=`, a directory beside them: a
+  POST arrives unchanged, the log holds one line of it with its head
+  cut at 256 bytes and the id and ordinal of the request's record, and
+  the directory holds the log and its lock alone; with the directory
+  read-only the request is 502 and the stub never sees it;
+- the logged wrapper goes under `*`, and `network-policy` splices
+  `localhost`, the one name besides the provider's that the host
+  resolves to the stub: both load, and the status gives the filter
+  `spliced` `["localhost"]`; the provider's POST reaches the filter and
+  the stub; a POST whose SNI is `localhost`, sent where the provider's
+  goes, reaches the stub with no key (401), its record's mode is
+  `splice`, and the filter's log never holds it.
 
-**The listeners' `nnp_transition` denial, accepted (2026-11-03).** Every
-listener start logs `avc: denied { nnp_transition }` for `comm="python3"`
-from `unconfined_t` to `container_runtime_t`. The listener units run
-under `NoNewPrivileges=yes` (the listener hardening), and the listener
-execs podman to find the pod. Executing podman normally moves it to
-`container_runtime_t`; with no new privileges set, SELinux allows that
-only where the policy grants `nnp_transition`, and Fedora's container
-policy does not grant it from `unconfined_t`. For an automatic
-transition the kernel then keeps the old domain, so podman runs as
-`unconfined_t` and works; nothing fails. On the proving host it has
-been logged at every hut listener start since 2026-10-24, unseen
-because no hut_rig row checked the audit log until the filter rows.
-It is not addressed: both domains are unconfined, so the transition is
-no boundary and nothing is gained by it, and allowing it would mean
-moatery shipping and installing an SELinux policy module, root on every
-host, for a rule that would also cover every other `unconfined_t`
-process under no new privileges. Removing `NoNewPrivileges=yes` would
-give up the hardening for a log line. The filter rows match this
-denial exactly (permission, comm and both contexts) and count it in
-their detail; any other AVC still fails the row.
+**The AVC checks.** The filter and seccomp rows each hold that
+the audit log gained no AVC in their window, with two exceptions,
+matched exactly (permission, comm and both contexts) and counted in the
+row's detail:
 
-**The vsock probe's `module_request` denial, accepted (2026-11-07).**
-The seccomp probe opens two vsock sockets. Where one reaches the kernel
-and the vsock module is not loaded, the kernel asks to load it
-(`kmod="net-pf-40"`), and SELinux refuses `module_request` from
-`container_t` to `kernel_t`; the socket call fails and nothing else
-does. Under podman's default the vsock with an upper bit set reaches
-the kernel, and with no filter both do, so the stock container's rows
-log one and two. The 3ac10c4 run on the proving host logged exactly
-those three, unchecked because no seccomp row read the audit log. The
-two stock rows accept this denial, exactly as the filter rows match
-`nnp_transition`; the hut's own rows accept only `nnp_transition`, so
-a vsock that gets past the hut's profile, where the module is not
-loaded, fails them on the denial as well as on its errno. A host that
-has the module loaded logs nothing, and the rows hold no AVC either
-way.
+- `nnp_transition` from `unconfined_t` to `container_runtime_t`, logged
+  at every listener start: the listener units run under
+  `NoNewPrivileges=yes` and exec podman to find the pod, and the
+  transition is refused while podman runs on, unconfined;
+- `module_request` for `net-pf-40`, the vsock module, from `container_t`
+  to `kernel_t`, which only the stock-container seccomp rows accept:
+  under podman's default, and with no filter, a vsock reaches the
+  kernel, which asks to load the module. The hut's own rows accept only
+  the first, so a vsock past the hut's profile fails them on the denial
+  as well as on its errno.
 
-**2026-11-07, on the proving host (Fedora 44, enforcing), 169/169.**
-The stock rows accepted one and two `module_request` denials, the hut's
-user's and privileged root's held none. Under `--podman-seccomp`,
-167/169: those two rows red, each on its errnos and on one
-`module_request` for `net-pf-40`.
+Neither is fixed. Both domains in the first are unconfined, so the
+transition is no boundary; allowing it would need moatery to ship an
+SELinux policy module, and dropping `NoNewPrivileges=` would give up the
+hardening for a log line. The second fails only the probe's socket, and
+a host with the vsock module loaded logs nothing.
+
+The AVC checks read `/var/log/audit/audit.log` alone, so a denial logged
+before the log rotates, inside a run, is not seen.
 
 ## copilot_rig.py — Copilot CLI in a hut, against GitHub
 
@@ -561,13 +611,12 @@ rigs it has no stub: the provider is GitHub's real API, through the
 host's own Copilot login, and one row is a real inference request,
 which Copilot counts as usage.
 
-Its runs are in [FINDINGS.md](FINDINGS.md).
-
 ```bash
 python3 tests/manual/copilot_rig.py copilot-hut            # every row green
 python3 tests/manual/copilot_rig.py copilot-hut --restart  # a fresh start
 python3 tests/manual/copilot_rig.py copilot-hut --plant    # must go red
 python3 tests/manual/copilot_rig.py copilot-hut --probe-permitted  # red
+python3 tests/manual/copilot_rig.py copilot-hut --moathut PATH  # another moathut
 ```
 
 The rig pipes itself into the hut, where it sends the requests and

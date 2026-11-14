@@ -110,6 +110,10 @@ Examples and images:
 - [container/](container/): the sidecar image.
 - [examples/bootc/](examples/bootc/): a bootc image with moatery and
   what it recommends installed.
+- [examples/request-filter/](examples/request-filter/): request
+  filters, and a wrapper that runs one sandboxed.
+- [examples/copilot/](examples/copilot/): the recipe for Copilot CLI
+  in a hut.
 
 ## Requirements
 
@@ -150,13 +154,16 @@ user, and `.forgejo/workflows/unit.yml` the same on a Forgejo forge,
 which also publishes main's RPM to the forge's RPM registry: one build
 per Fedora, tested on it, in the group `fedora-<version>`.
 
+[CONTRIBUTING.md](CONTRIBUTING.md) has the code's layout, the rules it
+keeps, and how a release is made.
+
 ## Status
 
 Each placement, and moathut, has a rig that runs it end to end on a
 real host: `tests/manual/host_rig.py`, `netns_rig.py`,
 `sidecar_rig.py`, `vm_rig.py`, `vm_placement_rig.py` and `hut_rig.py`
-([tests/manual/README.md](tests/manual/README.md)); what each run found
-is in [tests/manual/FINDINGS.md](tests/manual/FINDINGS.md).
+([tests/manual/README.md](tests/manual/README.md)); each run's result
+is in the commit message of the change it proved.
 
 ## Licence
 

@@ -55,10 +55,8 @@ def profile_table(prof=None):
     to carry a realistic name would obscure what each one is actually asserting.
 
     Registering a table rather than stubbing Handler._identify is deliberate:
-    every one of these used to reach the handler through the fallback profile
-    `allow_unknown_callers` produced, and that is gone. A stub would take the
-    real Host lookup out of the path, so a change that stopped checking the
-    Host would leave this whole file green.
+    a stub would take the real Host lookup out of the path, so a change that
+    stopped checking the Host would leave this whole file green.
     """
     prof = prof or profile()
     return {"x": prof, "api.example.com": prof}
@@ -115,10 +113,10 @@ class TestForwardedHeaders(unittest.TestCase):
         self.assertNotIn("stolen", "".join(out.values()))
 
     def test_the_configured_auth_header_is_stripped_by_name(self):
-        """The regression. `auth_header` may be any string, and only four names
-        are on the fixed list — so with a custom one the caller's copy used to
-        survive under a different capitalisation and reach the provider beside
-        the real credential."""
+        """`auth_header` may be any string, and only four names are on the
+        fixed list — so with a custom one the caller's copy must not survive
+        under a different capitalisation and reach the provider beside the
+        real credential."""
         out = broker_request.forwarded_headers(
             headers(x_custom_key="ATTACKER"),
             profile(auth_header="X-Custom-Key"))
@@ -166,17 +164,17 @@ class TestRequestFraming(unittest.TestCase):
         self.assertEqual(rejection[1], "absolute-target")
 
     def test_a_chunked_body_is_refused_rather_than_dropped(self):
-        """It used to be neither: Transfer-Encoding is hop-by-hop and was
-        stripped, no Content-Length meant length 0, and the body went nowhere
-        while the caller got a 200 for a request the provider never saw."""
+        """Transfer-Encoding is hop-by-hop and stripped, so with no
+        Content-Length the body would go nowhere while the caller got a 200
+        for a request the provider never saw."""
         _, rejection = broker_request.request_framing(
             "/v1/messages", headers(Transfer_Encoding="chunked"))
         self.assertEqual(rejection[0], 411)
         self.assertEqual(rejection[1], "chunked-request")
 
     def test_a_non_numeric_content_length_is_refused(self):
-        """It used to raise ValueError out of the handler: no log line, no
-        response, just a reset connection."""
+        """Not a ValueError out of the handler, which would be no log line,
+        no response, just a reset connection."""
         _, rejection = broker_request.request_framing(
             "/v1/messages", headers(Content_Length="twelve"))
         self.assertEqual(rejection[0], 400)

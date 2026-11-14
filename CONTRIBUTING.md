@@ -1,19 +1,12 @@
-# CLAUDE.md
+# Contributing to moatery
 
-## What this is
-
-`moatery` is an egress inspector, a credential broker and a nameserver
-for sandboxed workloads. Read `README.md`, then `docs/DESIGN.md`
-(placing moatery beside a rootless container, as a pod sidecar and for
-a VM), `docs/POLICY.md` (the policy document) and
-`docs/INTERFACE.md` (the names other programs import and the status
-file paths they read). `moathut` lays the netns placement out as
-long-lived huts: `docs/MOATHUT-GUIDE.md` is its guide, `docs/MOATHUT.md`
-its reference, `docs/MOATHUT-CLAUDE-CODE.md` Claude Code in a hut,
-`docs/MOATHUT-COPILOT.md` Copilot CLI in one.
-`examples/` holds the host placement's user units and a logrotate
-configuration, the netns placement as a quadlet pod, and a bootc image;
-the RPM installs them with the docs.
+What moatery is, its documents and how to build it are in
+[README.md](README.md). Read it, then [docs/DESIGN.md](docs/DESIGN.md),
+[docs/POLICY.md](docs/POLICY.md) and
+[docs/INTERFACE.md](docs/INTERFACE.md), before changing the programs;
+[docs/MOATHUT.md](docs/MOATHUT.md) before changing moathut. This file
+is how the code is laid out, the rules it keeps, and how a change is
+tested and released.
 
 ## Layout
 
@@ -43,16 +36,16 @@ the RPM installs them with the docs.
   recovery, exit status).
 - **No history in shipped source.** Comments state the present constraint
   and why it holds — no "used to be", no incident narrative, no dates or
-  bug IDs. History goes in commit messages and test docstrings. Nothing
-  under `tests/` ships in the RPM, so the manual rigs' findings are test
-  evidence and keep their dates.
+  bug IDs, in tests either: a test's docstring says what must hold and
+  why. History goes in commit messages, a manual rig's run included: its
+  result and break flags go in the message of the change it proved.
 - **Unit gates don't see the seam.** Every real defect has been correct
   code that nothing connected to, or a packet that never arrived.
   Anything with more than one part gets one pass asking "what starts,
   calls or reads this?", and a wiring test that can be broken on
   purpose. A rig row that probes settled state instead of the window a
-  control arms in measures nothing; read `tests/manual/README.md`'s
-  "Writing a row here" before writing one.
+  control arms in measures nothing; read "Writing a row here" in
+  [tests/manual/README.md](tests/manual/README.md) before writing one.
 - **The interface is a promise.** `docs/INTERFACE.md` lists the module
   names, identifiers and status keys other programs use;
   `tests/test_interface.py` holds it to the code. Renaming one is a
