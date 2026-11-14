@@ -667,6 +667,17 @@ What stays open, and is warned about:
   sends, and a flaw in it that runs code runs it with the user's
   account; the filter narrows what that code asks of the kernel, not
   the user's files.
+- A read-write mount is the hut's to write, and some of what it holds
+  is run by the user's tools on the host, as the user and outside the
+  rules: `.git/config` (`core.fsmonitor` on any `git status`,
+  `core.hooksPath`, `core.pager`, `core.sshCommand`, an alias),
+  `.git/hooks`, a `justfile`, `Makefile` or `.envrc`, an IDE's run
+  configurations, and a `CLAUDE.md` an agent on the host reads. The
+  files are the user's own uid (`UserNS=keep-id`), so git's
+  `safe.directory` check does not object. moathut's own `cp` and a
+  filter's `run` refuse a hut-writable path; the user's tools do not.
+  The guide's "Working on a repository in a hut" gives the hut a clone
+  of its own and fetches its commits from it.
 - The profile refuses the sockets and the line disciplines that load a
   module few programs use, but a hut still makes the host load the
   modules behind what it allows. Refusing modules host-wide

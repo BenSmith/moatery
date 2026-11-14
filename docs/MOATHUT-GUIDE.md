@@ -119,7 +119,9 @@ Every start is a fresh container from the image. What survives a stop:
   reach it from the host, but copy with `moathut cp` (below) rather than
   into it there.
 - **Your mounts.** These are your own directories. Any hut can mount
-  the same directory, so two huts can work on one project.
+  the same directory, so two huts can work on one project. A
+  read-write mount is also a way out of the hut: see "Working on a
+  repository in a hut" below.
 
 What doesn't survive: anything else written to the container, such as a
 `dnf install`. If a hut needs a tool every time, build an image that
@@ -155,6 +157,59 @@ Fedora's toolbox images have it.
 project you mounted, since the hut could redirect the copy with a link.
 A mounted project is in the hut already: copy inside the hut instead,
 or through a directory only you write, like `~/Downloads`.
+
+## Working on a repository in a hut
+
+Whatever runs in a hut can write anything in a read-write mount, and
+some files there are commands your own tools run on the host, as you
+and outside the moat: `.git/config` (git runs `core.fsmonitor` on
+every `git status`, and an editor, a signing program, a credential
+helper or a merge driver on commit, push and pull), `.git/hooks`, a
+`justfile` or `Makefile`, an IDE's settings, a `CLAUDE.md`. Git's own
+check doesn't help: the files are yours, since the hut writes as you.
+No environment variable or `~/.gitconfig` setting turns all of these
+off, because the repository's own config wins.
+
+So don't run git, or any tool that reads the project, in a directory a
+hut can write. Give the hut a clone of its own, and bring its work back
+by fetching from it, which is the one thing git is built to do safely
+with a repository it doesn't trust:
+
+```
+git clone ~/src/proj ~/huts/proj
+moathut create work --mount ~/huts/proj:rw
+```
+
+The clone is at the same path inside the hut, and read-write, the
+default, written out because the hut commits to it.
+
+In your own repository, once:
+
+```
+git remote add --no-tags hut ~/huts/proj
+git config transfer.fsckObjects true
+```
+
+Then, after the hut commits:
+
+```
+git fetch hut
+git diff --stat main...hut/main
+git diff main...hut/main
+```
+
+and merge what you've read. Nothing under the hut's `.git` comes
+across, only commits, and your repository's config is your own. You
+push from your repository, with your credentials; the hut can't reach
+it, since only its clone is mounted.
+
+The commits are still the hut's work, and merging them is code review.
+Read hardest the files a tool runs: the forge's workflows, a
+`justfile`, `Makefile` or `package.json`, `.pre-commit-config.yaml`,
+editor and agent settings, and the files git itself reads:
+`.gitattributes` (a `filter=lfs` runs git-lfs, which fetches from the
+address in `.lfsconfig`), `.gitmodules` (don't recurse into a hut's
+submodules) and any new symbolic link.
 
 ## Coming from toolbx or distrobox
 
