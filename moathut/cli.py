@@ -62,11 +62,16 @@ def build_parser():
                    help="print the files it would write, and write none; "
                         "the image is pulled, to find its trust store")
     p = sub.add_parser("enter", usage="%(prog)s NAME [--root] "
+                                      "[--preserve-fds N] "
                                       "[-- COMMAND...]",
                        help="start a hut if it is stopped, and run a "
                             "command in it, a shell by default")
     p.add_argument("name")
     p.add_argument("--root", action="store_true", help="as uid 0")
+    p.add_argument("--preserve-fds", type=_descriptors, default=0,
+                   metavar="N",
+                   help="give the command descriptors 3 to N+2 too, as "
+                        "podman exec --preserve-fds does")
     p = sub.add_parser("cp", usage="%(prog)s SRC... DEST",
                        help="copy host files into a hut, or a hut's out "
                             "of it, by its own tar; the hut's side is "
@@ -166,6 +171,12 @@ def parse(words):
     return args
 
 
+def _descriptors(word):
+    if not word.isdigit():
+        raise argparse.ArgumentTypeError(f"not a count: {word!r}")
+    return int(word)
+
+
 def _secret(credential, stdin):
     if stdin.isatty():
         return getpass.getpass(f"{credential}: ")
@@ -252,8 +263,9 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
         else:
             print(f"hut {hut.name} created; moathut enter {hut.name}")
     elif args.command == "enter":
-        enter(args.name, args.argv, root=args.root, dirs=dirs,
-              cwd=cwd, environ=environ, isatty=isatty)
+        enter(args.name, args.argv, root=args.root,
+              preserve_fds=args.preserve_fds, dirs=dirs, cwd=cwd,
+              environ=environ, isatty=isatty)
     elif args.command == "cp":
         cp(args.source, args.destination, dirs=dirs)
     elif args.command == "log" and args.refused:

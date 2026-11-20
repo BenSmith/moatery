@@ -51,7 +51,7 @@ moathut create NAME (--network-policy FILE | --like HUT)
                    [--image IMAGE] [--mount SRC[:DST][:ro]]...
                    [--seccomp PROFILE] [--request-filters FILE]
                    [--autostart] [--dry-run]
-moathut enter NAME [--root] [-- COMMAND...]
+moathut enter NAME [--root] [--preserve-fds N] [-- COMMAND...]
 moathut cp SRC... DEST
 moathut log NAME [--refused]
 moathut explain NAME HOST [--method M] [--path P]
@@ -117,7 +117,10 @@ and enters anyway: without the inspector the workload's connections are
 refused, without the responder its names do not resolve, and without the
 broker a request with its credentials is refused, not sent without. The
 working directory is the host's current one if that is inside a mount,
-and the hut's home otherwise.
+and the hut's home otherwise. With `--preserve-fds N` the command is
+given descriptors 3 to N+2 as well, which `podman exec` passes on as
+moathut was given them: a pipe its caller opened reaches the command in
+the hut. podman refuses the exec if one of them is not open.
 
 **cp** copies files between the host and a hut. The hut's side is
 `NAME:PATH`, where a relative PATH, or one starting `~/`, is from the

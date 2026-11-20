@@ -104,7 +104,9 @@ THE ROWS
             and passwd home; from inside a mount, in the same directory
             inside; with --root, as uid 0. An interactive bash's prompt
             starts with the hut's name, magenta, and red as root; the
-            hut's clock reads in the host's zone.
+            hut's clock reads in the host's zone. With --preserve-fds 1
+            the command writes into the caller's descriptor 3, and
+            without it, not.
   warn      no shell enter opens warns, as the user or as root, and the
             namespace's name the hut reads is its own; nor does one
             podman exec --privileged opens.
@@ -1447,7 +1449,35 @@ def enter_rows(tag):
         inside == outside, f"inside {inside!r}, host {outside!r}"
         + ("; the host is on UTC, so this shows nothing"
            if outside.startswith("+0000") else ""))
+    # The control: without the flag the same pipe gets nothing, so the
+    # row's read is the hut's write.
+    reached = [preserved(flag) for flag in (["--preserve-fds", "1"], [])]
+    row("enter: with --preserve-fds 1 the command's descriptor 3 is the "
+        "caller's, a pipe its write reaches; without it, nothing does",
+        reached[0][0] == "through" and reached[1][0] == "",
+        f"(read, exit) with, without: {reached}")
     warn_rows()
+
+
+def preserved(flag):
+    """What `echo through >&3` in the hut writes to the pipe that is
+    descriptor 3 of the moathut run, and the run's status."""
+    r, w = os.pipe()
+    try:
+        got = run(["sh", "-c", f'exec "$@" 3>&{w}', "sh", *TOOL, "enter",
+                   HUT, *flag, "--", "sh", "-c", "echo through >&3"],
+                  check=False, pass_fds=(w,), cwd=RIG, env=TOOL_ENV,
+                  stdin=subprocess.DEVNULL, timeout=180)
+    finally:
+        os.close(w)
+    data = b""
+    while select.select([r], [], [], 10)[0]:
+        part = os.read(r, 4096)
+        if not part:
+            break
+        data += part
+    os.close(r)
+    return data.decode().strip(), got.returncode
 
 
 def warn_rows():

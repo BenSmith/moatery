@@ -35,7 +35,8 @@ _moathut_takes_value() {
     case $1 in
         --network-policy | --image | --mount | --seccomp | --like | \
             --request-filters | --method | --path | --host | --env | \
-            --auth-header | --auth-format | --placeholder-prefix)
+            --auth-header | --auth-format | --placeholder-prefix | \
+            --preserve-fds)
             return 0 ;;
     esac
     return 1
@@ -93,7 +94,7 @@ _moathut() {
             options="--network-policy --image --mount --autostart --seccomp
                 --request-filters --like --dry-run" ;;
         enter)
-            options="--root"
+            options="--root --preserve-fds"
             ((n == 0)) && names=$(_moathut_huts) ;;
         cp)
             # Host paths, and each hut as NAME:, whose paths are not

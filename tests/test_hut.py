@@ -2044,6 +2044,22 @@ with mock.patch.object(cli, "unit_netns", held):
                          str(self.home / "projects" / "p"))
         self.assertIn("TERM", argv)
         self.assertEqual(argv[-3:], ["agent", "/bin/bash", "-l"])
+        self.assertNotIn("--preserve-fds", argv)
+
+    def test_enter_passes_the_descriptors_it_is_asked_to(self):
+        """podman exec passes on descriptors 3 to N+2 only when told: a
+        pipe the caller gave moathut is the command's in the hut."""
+        self._create()
+        ran = []
+        commands.enter("agent", ["/opt/part"], root=False, preserve_fds=1,
+                       dirs=self.dirs, cwd=self.home, environ=self.env,
+                       isatty=False, runner=FakeHost(self.home),
+                       execvp=lambda f, argv: ran.append(argv))
+        (argv,) = ran
+        at = argv.index("--preserve-fds")
+        self.assertEqual(argv[at + 1], "1")
+        self.assertLess(at, argv.index("agent"))
+        self.assertEqual(argv[-2:], ["agent", "/opt/part"])
 
     def test_enter_refuses_a_hut_without_its_rules(self):
         self._create()
@@ -2217,10 +2233,24 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual((args.name, args.root), ("agent", True))
         self.assertEqual(args.argv, ["id", "--root", "--", "x"])
         self.assertEqual(parse(["enter", "agent"]).argv, [])
+        self.assertEqual(parse(["enter", "agent"]).preserve_fds, 0)
+        self.assertEqual(parse(["enter", "agent", "--preserve-fds", "2",
+                                "--", "x"]).preserve_fds, 2)
         with mock.patch("sys.stderr"):
-            for words in (["stop", "agent", "--", "x"], ["enter", "a", "x"]):
+            for words in (["stop", "agent", "--", "x"], ["enter", "a", "x"],
+                          ["enter", "a", "--preserve-fds", "-1"],
+                          ["enter", "a", "--preserve-fds", "x"]):
                 with self.subTest(words), self.assertRaises(SystemExit):
                     parse(words)
+
+    def test_enter_is_given_the_descriptors_typed(self):
+        from moathut import cli
+        with mock.patch.object(cli, "enter") as enter:
+            cli.run_command(parse(["enter", "agent", "--preserve-fds", "1",
+                                   "--", "x"]), tool=(), environ=self.env,
+                            cwd=self.home, isatty=False)
+        self.assertEqual(enter.call_args.kwargs["preserve_fds"], 1)
+        self.assertEqual(enter.call_args.args, ("agent", ["x"]))
 
     def test_the_version_is_the_release_s(self):
         out = io.StringIO()

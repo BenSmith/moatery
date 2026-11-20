@@ -641,7 +641,7 @@ def _start(hut, settings, dirs, runner, warn):
 
 
 def enter(name, command, *, root, dirs, cwd, environ, isatty,
-          runner=run, execvp=os.execvp, warn=_warn):
+          preserve_fds=0, runner=run, execvp=os.execvp, warn=_warn):
     with _held(_hut(name, dirs)):
         hut, settings = _existing(name, dirs)
         _start(hut, settings, dirs, runner, warn)
@@ -652,6 +652,8 @@ def enter(name, command, *, root, dirs, cwd, environ, isatty,
         command = _login_shell(hut, user, environ, runner)
     argv = ["podman", "exec", "-i", *(["-t"] if isatty else []),
             "--user", user, "--workdir", _workdir(settings, cwd, root)]
+    if preserve_fds:
+        argv += ["--preserve-fds", str(preserve_fds)]
     for variable in PASSED_THROUGH:
         if variable in environ:
             argv += ["--env", variable]
