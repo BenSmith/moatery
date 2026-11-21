@@ -1,0 +1,65 @@
+#!/usr/bin/python3 -I
+"""A request filter: sends every body unchanged, and appends one JSON
+line for it to `full-log.jsonl` in its working directory, with the whole
+body. A body that is UTF-8 goes in `body`; any other in `body_base64`.
+Past LIMIT the file is moved to `full-log.jsonl.1`, so the two hold at
+most twice that. A line it cannot write fails the request, so no body
+leaves unlogged."""
+
+import base64
+import fcntl
+import hashlib
+import json
+import os
+import sys
+import time
+
+FIELD = 512
+LIMIT = 256 << 20
+LOG = "full-log.jsonl"
+
+body = sys.stdin.buffer.read()
+now = time.time()
+record = {
+    "time": (time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
+             + f".{int(now * 1000) % 1000:03d}Z"),
+    "length": len(body),
+    "sha256": hashlib.sha256(body).hexdigest(),
+}
+for name in ("MOAT_ID", "MOAT_REQ", "MOAT_HOST", "MOAT_METHOD",
+             "MOAT_PATH", "MOAT_CONTENT_TYPE"):
+    record[name[5:].lower()] = os.environ.get(name, "")[:FIELD]
+try:
+    record["body"] = body.decode("utf-8")
+    record["encoding"] = "utf-8"
+except UnicodeDecodeError:
+    record["body_base64"] = base64.b64encode(body).decode("ascii")
+    record["encoding"] = "base64"
+# ASCII, so the workload's bytes cannot end the line or start another.
+line = (json.dumps(record, ensure_ascii=True,
+                   separators=(",", ":")) + "\n").encode()
+
+try:
+    # Up to eight filters run at once: the lock keeps a move and the lines
+    # around it in order.
+    with open("lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if os.stat(LOG).st_size >= LIMIT:
+                os.replace(LOG, LOG + ".1")
+        except FileNotFoundError:
+            pass
+        fd = os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            view = memoryview(line)
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:
+                    raise OSError("short write")
+                view = view[written:]
+        finally:
+            os.close(fd)
+except OSError as exc:
+    sys.stderr.write(f"full-log: {exc}\n")
+    sys.exit(1)
+sys.stdout.buffer.write(body)

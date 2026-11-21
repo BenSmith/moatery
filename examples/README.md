@@ -299,6 +299,47 @@ tail -n 5 ~/.local/state/request-filter/excerpts
 
 What is logged is the `record` the filter builds: to keep other parts
 of the body, change how it sets `head`, and keep each field bounded.
+`full-log`, below, keeps the whole body.
+
+### Logging every body in full
+
+The third pair keeps the whole body:
+
+- `full-log`, the filter: sends every body unchanged and appends one
+  JSON line to `full-log.jsonl` with the request's id, ordinal, host,
+  method, path, content type and length, the body's SHA-256, and the
+  body itself: `body` when it is UTF-8, `body_base64` when it is not.
+  Past 256 MiB the file moves to `full-log.jsonl.1`. A line it cannot
+  write fails the request, 502, so no body leaves unlogged;
+- `logged-full`, its wrapper: `logged`'s sandbox, with the same log
+  directory;
+- `request-filters-logged-full.json`, the document, naming
+  `logged-full` for `*`.
+
+Install it as the excerpt log above, with `full-log`, `logged-full` and
+the new document, and `chmod 700` the log directory:
+
+```
+mkdir -p ~/.local/libexec/request-filter ~/.local/state/request-filter
+chmod 700 ~/.local/state/request-filter
+cp -p request-filter/full-log ~/.local/libexec/request-filter/
+sed "s|HOME|$HOME|" request-filter/logged-full \
+    > ~/.local/libexec/request-filter/logged-full
+chmod 755 ~/.local/libexec/request-filter/logged-full
+sed "s|HOME|$HOME|" request-filter/request-filters-logged-full.json \
+    > ~/.config/moatery/request-filters-logged-full.json
+```
+
+Then name it in a hut's `create --request-filters` or
+`request-filters`. Every filtered request adds a line to
+`~/.local/state/request-filter/full-log.jsonl`. Its `id` and `req` are
+the inspector's record's `id` and `req`; `jq -r .body` gives a UTF-8
+body back, and `jq -r .body_base64 | base64 -d` a base64 one. What is
+in the file is the workload's bytes as a program that parsed them wrote
+them: keep it where no hut or container can write, and read it as
+untrusted. The bodies can be large and sensitive, and a `*` filter
+covers no spliced host; rotate or remove the file yourself. Requests
+with no body do not run a filter, and response bodies are never seen.
 
 ## Elsewhere here
 

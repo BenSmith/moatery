@@ -1,0 +1,4 @@
+{"filters": [
+  {"host": "*",
+   "run": "HOME/.local/libexec/request-filter/logged-full"}
+]}
