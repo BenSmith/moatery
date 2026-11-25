@@ -7,18 +7,18 @@ import signal
 import sys
 from pathlib import Path
 
-from .commands import (DEFAULT_IMAGE, DEFAULT_LIBEXEC, HutError, allow, cp,
-                       create, credential_add, credential_ls, credential_rm,
-                       edit_policy, edit_request_filters, enter, explain,
-                       log, ls, ptyxis_add, ptyxis_remove, refused, rm,
-                       rules, stop, unit_exec, unit_netns, unit_rotate,
-                       unit_sudoers)
+from .commands import (DEFAULT_IMAGE, DEFAULT_LIBEXEC, HutError, allow,
+                       block, cp, create, credential_add, credential_ls,
+                       credential_rm, edit_policy, edit_request_filters,
+                       enter, explain, log, ls, ptyxis_add, ptyxis_remove,
+                       refused, rm, rules, stop, unit_exec, unit_netns,
+                       unit_rotate, unit_sudoers)
 from .netns import NetnsError
 from .paths import user_dirs
 from .process import CommandFailed
 
-PUBLIC = ("{create,enter,cp,log,explain,allow,rules,network-policy,"
-          "request-filters,stop,rm,ls,credential,ptyxis}")
+PUBLIC = ("{create,enter,cp,log,explain,allow,block,rules,"
+          "network-policy,request-filters,stop,rm,ls,credential,ptyxis}")
 
 # The release's VERSION, which the RPM installs beside the package.
 VERSION = Path(__file__).with_name("VERSION")
@@ -104,6 +104,20 @@ def build_parser():
                    help="a path the host is allowed, or a prefix ending "
                         "/*, which matches it and everything under it; "
                         "repeatable")
+    p = sub.add_parser("block", help="write a block rule for a host or a "
+                                     "pattern, or a method or path on it; "
+                                     "its listeners reload")
+    p.add_argument("name")
+    p.add_argument("host")
+    p.add_argument("--method", action="append", default=[],
+                   help="a method blocked; repeatable")
+    p.add_argument("--path", action="append", default=[],
+                   metavar="PATH",
+                   help="a path blocked, or a prefix ending /*, which "
+                        "matches it and everything under it; repeatable")
+    p.add_argument("--status", type=int,
+                   help="what a blocked request is answered, 403 if not "
+                        "given: 202 tells a client its data arrived")
     p = sub.add_parser("rules",
                        help="edit a hut's rules from what its record "
                             "holds, in $EDITOR; asks before it applies")
@@ -294,6 +308,11 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
                  "its policy allows that already",
                  allow(args.name, args.host, methods=args.method,
                        paths=args.path, dirs=dirs))
+    elif args.command == "block":
+        _applied(args.name, f"{args.host} blocked",
+                 "its policy blocks that already",
+                 block(args.name, args.host, methods=args.method,
+                       paths=args.path, status=args.status, dirs=dirs))
     elif args.command == "rules":
         _applied(args.name, "rules written", "policy unchanged",
                  rules(args.name, args.host, dirs=dirs, environ=environ,

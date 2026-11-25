@@ -319,6 +319,19 @@ the same method, host and path, and leaves every other alone. It takes a
 host name; to allow a pattern such as `*.example.org`, use `rules` or
 edit the policy.
 
+**Block a host, or part of one.**
+
+```
+moathut block work git.example.org --method POST \
+    --path /me/repo.git/git-receive-pack
+moathut block work '*.datadoghq.com' --status 202
+```
+
+`block` takes the same `--method` and `--path` as `allow`, and a host
+pattern too. A blocked request is answered 403, or `--status`: 202
+tells a client such as a telemetry sender that its data arrived, so it
+stops retrying.
+
 **Write rules from what the hut did.**
 
 ```

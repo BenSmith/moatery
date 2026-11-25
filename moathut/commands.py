@@ -33,7 +33,7 @@ from . import archive, credentials, document, ptyxis, record, seccomp
 from . import rules as hut_rules
 from .archive import ArchiveRefused
 from .credentials import CredentialError, brokering, describe
-from .document import AllowRefused
+from .document import RuleRefused
 from .explain import report
 from .mounts import MountRefused, parse_mount, refuse
 from .netns import (NetnsError, connect, exec_with_pid, load_rules, make,
@@ -1042,7 +1042,7 @@ def explain(name, host, *, method=None, path=None, dirs, runner=run):
             raise HutError(f"request filters: {exc}") from None
     try:
         host = document.host_name(host)
-    except AllowRefused as exc:
+    except RuleRefused as exc:
         raise HutError(f"explain: {exc}") from None
     if path is not None and not path.startswith("/"):
         raise HutError(f"explain: --path {path!r} is a request's path, "
@@ -1084,8 +1084,25 @@ def allow(name, host, *, methods, paths, dirs, runner=run,
     try:
         doc = document.allow(json.loads(hut.policy.read_text()), policy,
                              document.host_name(host), methods, paths)
-    except AllowRefused as exc:
+    except RuleRefused as exc:
         raise HutError(f"allow: {exc}") from None
+    if doc is None:
+        return None
+    staged, broker = _checked(hut, document.dumps(doc), dirs)
+    return _apply_policy(hut, settings, staged, broker, runner, pause)
+
+
+def block(name, host, *, methods, paths, status=None, dirs, runner=run,
+          pause=time.sleep):
+    """Narrow the hut's policy for HOST, a name or a pattern, and apply
+    it. None if the policy blocks it so already."""
+    hut, settings = _inspected(name, dirs)
+    policy = _policy(hut.policy)
+    try:
+        doc = document.block(json.loads(hut.policy.read_text()), policy,
+                             host, methods, paths, status)
+    except RuleRefused as exc:
+        raise HutError(f"block: {exc}") from None
     if doc is None:
         return None
     staged, broker = _checked(hut, document.dumps(doc), dirs)

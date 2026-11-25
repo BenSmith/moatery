@@ -89,7 +89,9 @@ END
 - Claude Code also sends logs to `http-intake.logs.us5.datadoghq.com`.
   It works without it; leave it to `default`. A rule `{"method": "POST",
   "host": "*.datadoghq.com", "path": "/api/v2/logs", "action": "block",
-  "status": 202}` answers them as arrived and sends nothing.
+  "status": 202}` answers them as arrived and sends nothing; `moathut
+  block claude '*.datadoghq.com' --method POST --path /api/v2/logs
+  --status 202` writes it.
 
 ## 3. Create the hut and install Claude Code
 

@@ -56,6 +56,7 @@ moathut cp SRC... DEST
 moathut log NAME [--refused]
 moathut explain NAME HOST [--method M] [--path P]
 moathut allow NAME HOST [--method M]... [--path P]...
+moathut block NAME HOST [--method M]... [--path P]... [--status N]
 moathut rules NAME [HOST]
 moathut network-policy NAME
 moathut request-filters NAME
@@ -272,6 +273,13 @@ rules would have done to it before they apply.
   `"splice"` nothing is decrypted, so it is refused: a splice rule is
   written with `network-policy`. HOST is a name; a pattern is written
   with `rules` or `network-policy`.
+- **block** writes a `block` rule as `allow` writes an allow, answered
+  `--status`, 403 if not given: `--status 202` tells a client its data
+  arrived, so it neither retries nor queues it. HOST is a name or a
+  pattern (`*.datadoghq.com`), since a block sends nothing anywhere.
+  At or inside a splice rule's host a block is of every method and
+  path, so `--method` and `--path` are refused there, and under `tls`
+  `"splice"` `--status` is too: the connection is closed unanswered.
 - **rules** opens the hut's record as a draft of rules (below), and
   writes the ones the edited draft spells.
 - **network-policy** opens a copy of the document in `$VISUAL`,

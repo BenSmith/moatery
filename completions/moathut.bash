@@ -36,7 +36,7 @@ _moathut_takes_value() {
         --network-policy | --image | --mount | --seccomp | --like | \
             --request-filters | --method | --path | --host | --env | \
             --auth-header | --auth-format | --placeholder-prefix | \
-            --preserve-fds)
+            --preserve-fds | --status)
             return 0 ;;
     esac
     return 1
@@ -80,7 +80,7 @@ _moathut() {
                 OPTIONS" -- "$cur"))
             return ;;
         --image | --path | --host | --env | --auth-header | --auth-format | \
-            --placeholder-prefix)
+            --placeholder-prefix | --status)
             return ;;
     esac
 
@@ -88,8 +88,9 @@ _moathut() {
     case $command in
         "")
             options="--version"
-            names="create enter cp log explain allow rules network-policy
-                request-filters stop rm ls credential ptyxis" ;;
+            names="create enter cp log explain allow block rules
+                network-policy request-filters stop rm ls credential
+                ptyxis" ;;
         create)
             options="--network-policy --image --mount --autostart --seccomp
                 --request-filters --like --dry-run" ;;
@@ -116,6 +117,9 @@ _moathut() {
             ((n == 0)) && names=$(_moathut_huts) ;;
         explain | allow)
             options="--method --path"
+            ((n == 0)) && names=$(_moathut_huts) ;;
+        block)
+            options="--method --path --status"
             ((n == 0)) && names=$(_moathut_huts) ;;
         rules | network-policy | request-filters | stop)
             ((n == 0)) && names=$(_moathut_huts) ;;

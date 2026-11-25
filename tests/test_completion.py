@@ -127,6 +127,7 @@ class TestTheCompletion(unittest.TestCase):
         (self.home / ".config" / "moatery" / "hut" / "half").mkdir()
         huts = {"work", "play"}
         for line in ("moathut enter ", "moathut log ", "moathut allow ",
+                     "moathut block ", "moathut block --status 202 ",
                      "moathut explain ", "moathut rules ",
                      "moathut network-policy ",
                      "moathut stop ",
@@ -149,6 +150,7 @@ class TestTheCompletion(unittest.TestCase):
                      "moathut enter work ", "moathut enter work -- ",
                      "moathut enter work -- -",
                      "moathut ls ", "moathut allow work --path ",
+                     "moathut block work ", "moathut block work --status ",
                      "moathut explain work "):
             with self.subTest(line=line):
                 self.assertEqual(self.complete(line), set())

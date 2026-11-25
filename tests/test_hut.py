@@ -981,10 +981,10 @@ class TestAllowDocument(unittest.TestCase):
 
     def test_a_brokered_host_takes_paths_or_nothing(self):
         """Its key is sent with every request a rule for it allows."""
-        with self.assertRaisesRegex(document.AllowRefused,
+        with self.assertRaisesRegex(document.RuleRefused,
                                     "brokered with k"):
             self._allow("api.x", ["GET"])
-        with self.assertRaisesRegex(document.AllowRefused,
+        with self.assertRaisesRegex(document.RuleRefused,
                                     "brokered with k"):
             self._allow("api.x", ["GET"], ["*"])
         doc, after = self._allow("api.x", ["GET"], ["/v1/models"])
@@ -994,20 +994,79 @@ class TestAllowDocument(unittest.TestCase):
 
     def test_under_tls_splice_it_says_to_write_a_splice(self):
         doc = policy_document("* pypi.org * splice", tls="splice")
-        with self.assertRaisesRegex(document.AllowRefused, "splice rule"):
+        with self.assertRaisesRegex(document.RuleRefused, "splice rule"):
             document.allow(doc, self._load(doc), "example.com")
 
     def test_what_is_not_a_name_or_a_path(self):
         for host in ("*.example.com", "a b", "", "ex[am]ple.com", "a..b"):
             with self.subTest(host=host), \
-                    self.assertRaises(document.AllowRefused):
+                    self.assertRaises(document.RuleRefused):
                 document.host_name(host)
         for path, words in (("v1/x", "begins with /"),
                             ("/repos/*/pulls", "prefix rule"),
                             ("/a/./b", "'/a/b'")):
             with self.subTest(path=path), \
-                    self.assertRaisesRegex(document.AllowRefused, words):
+                    self.assertRaisesRegex(document.RuleRefused, words):
                 self._allow("example.com", paths=[path])
+
+
+class TestBlockDocument(unittest.TestCase):
+    """block writes a block rule for each method and path asked, and
+    edits no other: what it asks is blocked, with its status, and the
+    rest is decided as before."""
+
+    DOC = TestAllowDocument.DOC
+
+    _load = TestAllowDocument._load
+    _rules = TestAllowDocument._rules
+
+    def _block(self, host, methods=(), paths=(), status=None, doc=None):
+        doc = doc or self.DOC
+        before = self._load(doc)
+        doc = document.block(doc, before, host, methods, paths, status)
+        if doc is None:
+            return None, before
+        return doc, self._load(doc)
+
+    def test_a_block_under_an_allow_with_its_status(self):
+        doc, after = self._block("pypi.org", ["POST"], ["/legacy/*"], 202)
+        self.assertEqual(doc["rules"][-1],
+                         {"method": "POST", "host": "pypi.org",
+                          "path": "/legacy/*", "action": "block",
+                          "status": 202})
+        d = after.decide("POST", "pypi.org", "/legacy/upload")
+        self.assertEqual((d.action, d.status), ("block", 202))
+        self.assertFalse(after.decide("GET", "pypi.org",
+                                      "/legacy/x").blocked)
+
+    def test_a_pattern_and_403_unwritten(self):
+        doc, after = self._block("*.Datadoghq.com")
+        self.assertEqual(doc["rules"][-1],
+                         {"method": "*", "host": "*.datadoghq.com",
+                          "path": "*", "action": "block"})
+        self.assertEqual(after.decide("GET", "a.datadoghq.com", "/").status,
+                         403)
+
+    def test_a_rule_with_the_same_three_is_replaced(self):
+        doc, after = self._block("api.y", ["GET"])
+        self.assertEqual(
+            [r for r in self._rules(doc) if r[1] == "api.y"],
+            [("POST", "api.y", "/x", "block"),
+             ("GET", "api.y", "*", "block")])
+        self.assertTrue(after.decide("GET", "api.y", "/z").blocked)
+
+    def test_every_rule_asked_for_already_that_block_is_none(self):
+        self.assertIsNone(self._block("api.y", ["POST"], ["/x"])[0])
+        doc, _ = self._block("api.y", ["POST"], ["/x"], 404)
+        self.assertEqual(doc["rules"][-1]["status"], 404)
+
+    def test_what_is_not_a_host_or_a_path(self):
+        for host in ("a b", "", "ex[am]ple.com", "a.*.com"):
+            with self.subTest(host=host), \
+                    self.assertRaises(document.RuleRefused):
+                self._block(host)
+        with self.assertRaisesRegex(document.RuleRefused, "prefix rule"):
+            self._block("example.com", paths=["/repos/*/pulls"])
 
 
 def _line(**fields):
@@ -2907,6 +2966,60 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(hut.policy.read_text(), before)
         self.assertEqual(host.calls, [])
 
+    def test_block_reloads_the_listeners_and_restarts_nothing(self):
+        hut, _ = self._create()
+        host = self._host()
+        self.assertEqual(commands.block("agent", "*.datadoghq.com",
+                                        methods=["post"],
+                                        paths=["/api/v2/logs"], status=202,
+                                        dirs=self.dirs, runner=host,
+                                        pause=self.fail),
+                         commands.Applied(True))
+        self.assertIn({"method": "POST", "host": "*.datadoghq.com",
+                       "path": "/api/v2/logs", "action": "block",
+                       "status": 202},
+                      json.loads(hut.policy.read_text())["rules"])
+        self.assertEqual(self._reloads(host), [hut.resolve_service,
+                                               hut.inspect_service])
+        self.assertEqual(self._restarts(host), [])
+
+    def test_a_block_blocked_already_or_refused_changes_nothing(self):
+        hut, _ = self._create()
+        host = FakeHost(self.home)
+        commands.block("agent", "x.example", methods=[], paths=[],
+                       dirs=self.dirs, runner=host, pause=lambda s: None)
+        before = hut.policy.read_text()
+        calls = len(host.calls)
+        self.assertIsNone(commands.block("agent", "x.example", methods=[],
+                                         paths=[], dirs=self.dirs,
+                                         runner=host))
+        for kwargs, words in (
+                ({"host": "a b"}, "block: host"),
+                ({"host": "x.example", "status": 302}, "status 302"),
+                ({"host": "x.example", "status": 101}, "status 101")):
+            with self.subTest(**kwargs), \
+                    self.assertRaisesRegex(commands.HutError, words):
+                commands.block("agent", methods=[], paths=[],
+                               dirs=self.dirs, runner=host, **kwargs)
+        self.assertEqual(hut.policy.read_text(), before)
+        self.assertEqual(len(host.calls), calls)
+        self.assertEqual(
+            [p.name for p in hut.config.iterdir() if p.name.endswith(".new")],
+            [])
+
+    def test_a_block_inside_a_splice_is_of_the_whole_name(self):
+        hut, _ = self._create()
+        hut.policy.write_text(_document("* *.apple.com * splice"))
+        host = FakeHost(self.home)
+        with self.assertRaisesRegex(commands.HutError, "inside splice"):
+            commands.block("agent", "tracking.apple.com", methods=["GET"],
+                           paths=[], dirs=self.dirs, runner=host)
+        commands.block("agent", "tracking.apple.com", methods=[], paths=[],
+                       dirs=self.dirs, runner=host, pause=lambda s: None)
+        self.assertIn({"method": "*", "host": "tracking.apple.com",
+                       "path": "*", "action": "block"},
+                      json.loads(hut.policy.read_text())["rules"])
+
     def _editor(self, *texts):
         """An editor writing each text in turn, and what it was run as."""
         texts, runs = list(texts), []
@@ -3431,6 +3544,23 @@ with mock.patch.object(cli, "unit_netns", held):
         said = "".join(c.args[0] for c in out.write.call_args_list)
         self.assertIn("evil.example  (blocked by rule)", said)
         self.assertIn("moathut allow agent HOST", said)
+
+    def test_the_command_line_takes_a_block(self):
+        from moathut import cli
+        args = parse(["block", "agent", "*.datadoghq.com", "--method",
+                      "POST", "--path", "/api/v2/logs", "--status", "202"])
+        with mock.patch.object(cli, "block",
+                               return_value=commands.Applied(True)) as call, \
+                mock.patch("sys.stdout") as out:
+            cli.run_command(args, tool=(), environ=self.env, cwd=self.home,
+                            isatty=False)
+        call.assert_called_once_with(
+            "agent", "*.datadoghq.com", methods=["POST"],
+            paths=["/api/v2/logs"], status=202, dirs=mock.ANY)
+        said = "".join(c.args[0] for c in out.write.call_args_list)
+        self.assertIn("*.datadoghq.com blocked; its inspector and responder "
+                      "reloaded", said)
+        self.assertIsNone(parse(["block", "agent", "x.example"]).status)
 
     def _uninspected(self, name="agent", **kwargs):
         return self._create(name, policy=commands.NO_POLICY, **kwargs)
