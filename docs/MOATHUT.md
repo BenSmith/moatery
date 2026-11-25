@@ -253,8 +253,9 @@ rules would have done to it before they apply.
                 blocked, 403: brokered host allowed by a pattern
   ```
 
-  A path holding an encoded slash is shown read both ways, each with its
-  own rules. A spliced host's request is decided over http alone, since
+  A path holding an encoded slash is shown read both ways, and a loose
+  reading where its rules differ, each with its own rules
+  ([POLICY.md](POLICY.md), "A path's readings"). A spliced host's request is decided over http alone, since
   its https is never read. A filtered host's request is allowed subject
   to its filter, whose answer depends on the body. It answers with the
   inspector's own loaders, parser and `Policy`, from the documents on
@@ -318,7 +319,7 @@ block     GET     resources.jetbrains.com             /storage/fus/config/v4/FUS
 - A line's action and its `decided by` are what the policy does now,
   asked of the inspector's own `decide`, not what the record says was
   done. `decided by` is blank where the rule that decides is the line's
-  own; where another decides an encoded slash's other reading, its name
+  own; where another decides another reading of its path, its name
   follows.
 - The action is `allow`, `block` (a 403), the status of a block with
   another (`202`), or `splice`. `-` is `*`.

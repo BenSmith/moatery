@@ -67,9 +67,6 @@ Every other request is refused, 403.
 | `credentials` | table of name to id | the hosts whose requests are brokered, and the credential each is brokered with |
 | `internal_expected` | list of names | hosts the operator has deliberately given a private address; changes how a failed dial is reported, and opens nothing |
 
-A document with `hosts`, `policy` or `splice` is refused, with a message
-pointing here: those lists are rules.
-
 ## Rules
 
 ```
@@ -134,9 +131,9 @@ The most specific rule that matches decides, compared in order:
 The host patterns matching one request are all suffixes of its name,
 and the path patterns all ancestors of its path, so two different rules
 that match one request never rank level. Two rules with the same
-method, host and path are refused, and so are two that differ only by
-the spellings a loose reading forgives and decide differently ("Other
-spellings of a path"). The order of the file never matters.
+method, host and path are refused, and so are some that differ only in
+spelling ("Other spellings of a path"). The order of the file never
+matters.
 
 Host comes first. Beside a rule allowing every request to
 `api.github.com`, a rule blocking `/x` on `*.github.com` never reaches
@@ -304,8 +301,8 @@ action or by status, the request is blocked, 403, with the reason
 `path readings decided differently`. The record names the rule that
 decided the path as written (`rule`) and one that decided another
 reading otherwise (`rule_split`). Where every reading falls to one rule,
-or to rules that decide alike, nothing changes. `moathut explain` shows
-each reading that matters, and the rules matching it.
+or to rules that decide alike, that decision stands. `moathut explain`
+shows each reading that matters, and the rules matching it.
 
 ### Encoded slashes
 
@@ -479,8 +476,6 @@ fallback to an empty policy.
 
 The document is refused whole, naming the key or the rule, for:
 
-- `hosts`, `policy` or `splice`, with a message saying the document is
-  rules and pointing here;
 - a key the document, `default` or a rule does not take; a rule's
   `credential` is told about `credentials`;
 - a missing `default`, or one that is a `splice`; a key of the wrong
@@ -492,7 +487,9 @@ The document is refused whole, naming the key or the rule, for:
 - an action other than `allow`, `block` and `splice`; a `status` on an
   allow or a splice; a `status` that is not an integer, or not a 2xx,
   4xx or 5xx;
-- two rules with the same method, host and path once normalised;
+- two rules with the same method, host and path once normalised, or
+  for one host with paths that differ only in spelling, overlapping
+  methods and different decisions ("Other spellings of a path");
 - a splice whose method or path is not `*`; under `"inspect"`, a splice
   of host `*`; a rule at or inside a splice's host, other than a block
   of every method and path;
