@@ -199,7 +199,8 @@ rules would have done to it before they apply.
 - **log** follows the hut's record, one line per request or refused
   connection, from its last twenty, and on into the next file when it is
   rotated. A line ends with `rule=`, the rule that decided it, and
-  `rule_split=` where another decided an encoded slash's other reading:
+  `rule_split=` where another decided another reading of its path
+  ([POLICY.md](POLICY.md), "A path's readings"):
 
   ```
   2026-09-30T01:02:03.456Z  allowed 200  GET     forge.local/ben/customs.git/info/refs  rule=* forge.local /ben/customs.git/*
@@ -340,7 +341,8 @@ prefix of it ending `/*`, or any of the three to `*`. A line left
 alone, deleted or folded writes nothing, and no line edits a broader
 rule that decides it, which would change every line under it: that is
 written with `network-policy`. A line whose path holds `%2F` also writes
-the rule for its other reading.
+the rule for its other reading. A line's rule may be another spelling
+of its path (`/X` for `/x/`), which its loose reading matches.
 
 The draft is refused, and opened again, when a line has fewer than four
 words, spells a rule the loader refuses, spells a rule that matches no
@@ -357,7 +359,9 @@ first, and it asks before it applies:
 apply? [y/N]
 ```
 
-An allowed side shows no status: the origin's cannot be predicted. The
+An allowed side shows no status: the origin's cannot be predicted. A
+group's requests read on port 80, where a splice rule's are allowed,
+are replayed apart, as `http://` and the host. The
 record keeps no bodies, so what a request filter would answer is not
 replayed. Its question needs a terminal, so without one `rules` is
 refused. With no request in the record it says so and opens nothing.

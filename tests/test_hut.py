@@ -1014,7 +1014,8 @@ def _line(**fields):
     doc = dict.fromkeys(("ts", "host", "method", "path", "decision",
                          "reason", "status", "credential", "rule",
                          "rule_split"))
-    doc.update(ts="2026-09-30T01:02:03.456Z", mode="terminate", **fields)
+    doc.update(ts="2026-09-30T01:02:03.456Z", mode="terminate")
+    doc.update(fields)
     return doc
 
 
@@ -1101,6 +1102,27 @@ class TestExplain(unittest.TestCase):
                       "<- decides", said)
         self.assertTrue(said.endswith(
             "blocked, 403: path readings decided differently"))
+
+    def test_a_loose_reading_decided_differently(self):
+        doc = policy_document(
+            "* forge.local /ben/customs.git/* allow",
+            "POST forge.local /ben/customs.git/git-receive-pack block")
+        said = self._report("forge.local", "POST",
+                            "/ben/customs.git/git-receive-pack/", doc=doc)
+        self.assertIn("(matched as /ben/customs.git/git-receive-pack/ and "
+                      "loosely as /ben/customs.git/git-receive-pack)", said)
+        self.assertRegex(said, r"loosely /ben/customs\.git/git-receive-pack:"
+                               r"\n +POST forge\.local /ben/customs\.git/"
+                               r"git-receive-pack +block 403  <- decides")
+        self.assertTrue(said.endswith(
+            "blocked, 403: path readings decided differently"))
+
+    def test_a_loose_reading_no_rule_tells_apart_is_not_shown(self):
+        doc = policy_document("* forge.local /ben/customs.git/* allow")
+        said = self._report("forge.local", "GET",
+                            "/ben/customs.git/Info/Refs/", doc=doc)
+        self.assertNotIn("matched", said)
+        self.assertNotIn("loosely", said)
 
     def test_a_host_no_rule_names(self):
         said = self._report("unknown.example", "GET", "/")
@@ -1408,6 +1430,36 @@ class TestRulesDraft(unittest.TestCase):
             (1, "-", "gs.apple.com", "blocked 403", "spliced")])
         self.assertEqual(hut_rules.said([]), [
             "no request in the record would be decided differently"])
+
+
+    def test_a_line_whose_rule_matches_its_requests_loosely(self):
+        """A line rewritten to another spelling of its path writes the
+        rule: its loose reading decides the record's requests."""
+        groups = self._groups((1, "POST", "a.example", "/x/"))
+        doc = policy_document()
+        written = hut_rules.written(doc, "block POST a.example /X\n",
+                                    set(), groups)
+        self.assertEqual(written["rules"], [
+            {"method": "POST", "host": "a.example", "path": "/X",
+             "action": "block"}])
+        with self.assertRaisesRegex(ValueError, "matches no request"):
+            hut_rules.written(doc, "block POST a.example /y\n", set(),
+                              groups)
+
+    def test_a_splice_allows_what_port_80_read(self):
+        """A splice rule's https connections are never read, and its
+        requests over port 80 are read and allowed: each part of a group
+        is replayed as what happens to it."""
+        before = _policy(self)
+        after = _policy(self, "* *.apple.com * splice")
+        docs = [_line(host="gs.apple.com", method="GET", path="/x",
+                      mode=mode) for mode in ("terminate", "forward",
+                                              "forward")]
+        groups = hut_rules.groups(docs)
+        self.assertEqual([(g.n, g.forwarded) for g in groups], [(3, 2)])
+        self.assertEqual(hut_rules.replay(before, after, groups), [
+            (2, "GET", "http://gs.apple.com/x", "blocked 403", "allowed"),
+            (1, "GET", "gs.apple.com/x", "blocked 403", "spliced")])
 
 
 class FakeHost:

@@ -9,6 +9,7 @@ tests/test_closure.py holds that line.
 """
 
 import fnmatch
+import functools
 import hashlib
 from typing import NamedTuple
 
@@ -128,6 +129,32 @@ def path_readings(path):
     """
     split = path.replace("%2F", "/")
     return (path,) if split == path else (path, split)
+
+
+def loosen_path(path):
+    """A path's loose reading: casefolded, each segment's `;params` cut
+    (at `;` or `%3B`), and a trailing slash dropped.
+
+    Origins split on all three: `/a/`, `/a;v=1` and `/A` are `/a` to
+    some and other paths to the rest. A request's loose reading is
+    matched against its rules' loose paths, so a rule cannot be stepped
+    around by spelling the path another way.
+    """
+    segments = (segment.replace("%3B", ";").partition(";")[0]
+                for segment in path.split("/"))
+    return ("/" + "/".join(s for s in segments if s)).lower()
+
+
+@functools.lru_cache(maxsize=4096)
+def loose_rule_path(path):
+    """A rule's path as its loose reading matches it: a prefix's stem
+    and an exact path loosened as loosen_path does a request's."""
+    if path == "*":
+        return path
+    if path.endswith("/*"):
+        stem = loosen_path(path[:-2])
+        return "*" if stem == "/" else stem + "/*"
+    return loosen_path(path)
 
 
 # RFC 3986's unreserved characters, whose escapes are equivalent to them.
@@ -270,8 +297,8 @@ RULE_KEYS = ("method", "host", "path", "action", "status")
 # The drop reasons a decision gives, here because the decision is made
 # here; egress_record lists them with every other.
 DROP_BLOCKED = "blocked by rule"
-# The two readings of an encoded slash decided differently: the origin
-# chooses between them, so neither decides.
+# Two readings of a path decided differently, an encoded slash's or a
+# loose one: the origin chooses between them, so neither decides.
 DROP_READINGS_SPLIT = "path readings decided differently"
 # A brokered name's request allowed by a pattern or `default`, which would
 # carry its key to a rule that never named it.
@@ -362,19 +389,29 @@ class Rule(NamedTuple):
     def rank(self) -> tuple:
         """Host, then path, then method; higher is more specific. Two
         rules matching one request never rank level."""
+        return self.ranked()
+
+    def ranked(self, loose=False) -> tuple:
+        """`rank`, or with `loose` the rank of the rule's loose path,
+        which its loose reading is matched by. Rules level there are
+        refused at load unless they decide alike."""
         if self.default:
             return ((-1, 0), (-1, 0), -1)
-        return (host_rank(self.host), path_rank(self.path),
+        path = loose_rule_path(self.path) if loose else self.path
+        return (host_rank(self.host), path_rank(path),
                 0 if self.method == "*" else 1)
 
-    def matches(self, method: str, host: str, path: str) -> bool:
+    def matches(self, method: str, host: str, path: str,
+                loose=False) -> bool:
         """Whether this rule matches one request: an uppercase method, a
         normalised name, and one normalised reading of its path, with no
-        query."""
+        query. With `loose`, the reading is a loose one, matched against
+        the rule's loose path."""
+        pattern = loose_rule_path(self.path) if loose else self.path
         return (self.default
                 or ((self.method == "*" or self.method == method)
                     and host_matches(self.host, host)
-                    and path_matches(self.path, path)))
+                    and path_matches(pattern, path)))
 
     @property
     def whole_host(self) -> bool:
@@ -383,11 +420,13 @@ class Rule(NamedTuple):
         return self.method == "*" and self.path == "*"
 
 
-def matching_rules(rules, method, host, path) -> list:
+def matching_rules(rules, method, host, path, loose=False) -> list:
     """The rules matching one reading of one request, most specific
-    first. A linear scan: a document holds a few hundred rules."""
-    found = [rule for rule in rules if rule.matches(method, host, path)]
-    found.sort(key=lambda rule: rule.rank, reverse=True)
+    first; with `loose`, one loose reading. A linear scan: a document
+    holds a few hundred rules."""
+    found = [rule for rule in rules
+             if rule.matches(method, host, path, loose)]
+    found.sort(key=lambda rule: rule.ranked(loose), reverse=True)
     return found
 
 
@@ -599,8 +638,25 @@ def parse_rules(items, tls) -> tuple:
                 f"rule {rule.name} is written twice; one method, host "
                 f"and path is one rule")
         seen.add(rule[:3])
+    _refuse_loose_twins(rules)
     _refuse_unread(rules, tls)
     return tuple(rules)
+
+
+def _refuse_loose_twins(rules):
+    """Refuse two rules whose paths differ only as loosen_path forgives
+    and that decide differently: every request either matches has a
+    loose reading the other decides, so both would be refused."""
+    seen = {}
+    for rule in rules:
+        key = (rule.method, rule.host, loose_rule_path(rule.path))
+        twin = seen.setdefault(key, rule)
+        if (twin.action, twin.status) != (rule.action, rule.status):
+            raise ValueError(
+                f"rules {twin.name} and {rule.name} differ only by case, "
+                f";params or a trailing /, which some origins ignore, and "
+                f"decide differently, so every request to either would "
+                f"be refused; write one action for both")
 
 
 def _refuse_under_splice(rule, table):

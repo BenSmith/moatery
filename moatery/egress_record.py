@@ -67,6 +67,10 @@ DROP_MISDIRECTED = "host does not match the server name"
 # it was given, where the unlisted one is a guest reaching for a name it
 # was not. Both begin with the same words, so one grep finds both.
 DROP_MISDIRECTED_LISTED = "host does not match the server name (allowlisted)"
+# A request on a terminated session that a splice rule, loaded since its
+# ClientHello, now decides: a session read from its start cannot be
+# spliced, so the guest is answered 421 to dial again, and is spliced.
+DROP_SPLICED_SINCE = "spliced since the session was terminated"
 DROP_THROTTLED = "mint rationed"
 DROP_MINT_FAILED = "could not mint a leaf"
 DROP_NOT_HTTP = "not HTTP"
@@ -109,6 +113,7 @@ DROP_REASONS = (
     DROP_CLIENT_CERT,
     DROP_MISDIRECTED,
     DROP_MISDIRECTED_LISTED,
+    DROP_SPLICED_SINCE,
     DROP_THROTTLED,
     DROP_MINT_FAILED,
     DROP_NOT_HTTP,

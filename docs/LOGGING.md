@@ -33,8 +33,9 @@ status file counts it, so one grep finds both.
 
 A line a rule decided ends with `rule=`, the rule's name, quoted: its
 method, host and path, or `default` ([POLICY.md](POLICY.md), "Which
-rule decides"). Where another rule decided an encoded slash's other
-reading, `rule_split=` follows it:
+rule decides"). Where another rule decided another of its path's
+readings, an encoded slash's or a loose one ([POLICY.md](POLICY.md),
+"A path's readings"), `rule_split=` follows it:
 
 ```
 forward id=9a1f03c7be20 plane=tls local=169.254.1.3:8443 peer=10.0.2.100:40118 req=1 host=forge.local method=GET rule="* forge.local /ben/customs.git/*"
@@ -87,7 +88,7 @@ Every reason, as the journal, the record and `drop_reasons` spell it:
 | reason | |
 |---|---|
 | `blocked by rule` | a `block` rule decided it, or `default`; `rule=` names which, and the guest was answered the rule's status |
-| `path readings decided differently` | the two readings of an encoded slash were decided by rules that disagree, so neither decides; answered 403 ([POLICY.md](POLICY.md), "Encoded slashes") |
+| `path readings decided differently` | two readings of the path, an encoded slash's or a loose one, were decided by rules that disagree, so neither decides; answered 403 ([POLICY.md](POLICY.md), "A path's readings") |
 | `brokered host allowed by a pattern` | a request to a name in `credentials` was allowed only by a pattern or `default`, which never carries its key; answered 403 |
 | `not TLS` | the TLS port was sent something else (suspect) |
 | `malformed ClientHello` | a hello no TLS library writes, or a server name with a character or an empty label no name has (suspect) |
@@ -96,6 +97,7 @@ Every reason, as the journal, the record and `drop_reasons` spell it:
 | `ECH on a spliced connection` | a hello that would be spliced carries ECH, so the name it was spliced on may not be the real one |
 | `host does not match the server name` | a request inside a session named a host no rule names (suspect) |
 | `host does not match the server name (allowlisted)` | the same for a host a rule names: usually a client reusing one connection for two names |
+| `spliced since the session was terminated` | a request on a terminated session that a splice rule, loaded since its ClientHello, now decides; answered 421, which a client retries on a new connection, which is spliced ([POLICY.md](POLICY.md), "Loading and reloading") |
 | `not HTTP`, `not HTTP (named by a rule)` | a terminated session did not carry HTTP; the host needs a `splice` rule |
 | `unreadable request` | a request head this relay does not read, such as a path whose encoded slash makes a dot segment ([POLICY.md](POLICY.md), "Encoded slashes") |
 | `internal destination` | the dial failed and the name resolves to a private address the policy does not expect: most likely the host's rule refused it ([DESIGN.md](DESIGN.md), "Private addresses") |
@@ -158,7 +160,7 @@ where it was not measured:
 | `reason` | a refusal's reason, as above |
 | `status` | after `allowed`, the origin's; after `blocked`, what the rule or the inspector answered, null where the client was told nothing |
 | `rule` | the rule that decided it, by its name, or `default`; null where no rule was asked |
-| `rule_split` | the rule that decided an encoded slash's other reading, where another rule did |
+| `rule_split` | the rule that decided another reading of the path, where another rule did ([POLICY.md](POLICY.md), "A path's readings") |
 | `upstream` | the address actually dialled, or `unix:PATH` for the broker |
 | `credential` | the credential's name for a brokered request, never the key |
 | `duration_ms` | |

@@ -134,7 +134,9 @@ The most specific rule that matches decides, compared in order:
 The host patterns matching one request are all suffixes of its name,
 and the path patterns all ancestors of its path, so two different rules
 that match one request never rank level. Two rules with the same
-method, host and path are refused. The order of the file never matters.
+method, host and path are refused, and so are two that differ only by
+the spellings a loose reading forgives and decide differently ("Other
+spellings of a path"). The order of the file never matters.
 
 Host comes first. Beside a rule allowing every request to
 `api.github.com`, a rule blocking `/x` on `*.github.com` never reaches
@@ -293,16 +295,24 @@ HTTP/2 without TLS is not relayed either: an
 `Upgrade: h2c` offer is withheld from the origin, and a connection that
 opens with the HTTP/2 preface is answered 400.
 
-## Encoded slashes
+## A path's readings
+
+A rule matches a path in its normalised form, but an origin may serve
+one resource under more than one path. So `decide` asks about each
+reading an origin might take, and where two are decided differently, by
+action or by status, the request is blocked, 403, with the reason
+`path readings decided differently`. The record names the rule that
+decided the path as written (`rule`) and one that decided another
+reading otherwise (`rule_split`). Where every reading falls to one rule,
+or to rules that decide alike, nothing changes. `moathut explain` shows
+each reading that matters, and the rules matching it.
+
+### Encoded slashes
 
 An encoded slash (`%2F`) goes to the origin as it came, and origins
 split on whether it separates two segments or sits inside one. So a
 path holding one has two readings, as sent and with each `%2F` read as
-`/`, and each is decided by its own most specific rule. Where the two
-are decided differently, by action or by status, the request is
-blocked, 403, with the reason `path readings decided differently`, and
-the record names both rules (`rule` and `rule_split`). Where both fall
-to one rule, or to two that decide alike, nothing changes.
+`/`.
 
 `/v2/a%2Fb` is decided by `/v2/*` both ways. `/@types%2Fnode` beside
 `* registry.example /@types/* allow` alone is blocked: the reading as
@@ -317,6 +327,30 @@ A path whose `%2F`, read as `/`, makes a dot or empty segment
 before any rule is asked, with the reason `unreadable request`, and
 the record has no host for it. An origin that splits on the slash
 resolves that segment again, to a path neither reading names.
+
+### Other spellings of a path
+
+Some origins ignore a trailing slash (Express, Rails), cut `;params`
+from a segment (Tomcat, Spring), or ignore case (IIS). So each reading
+has a loose one too: casefolded, each segment's `;params` cut (at `;`
+or `%3B`), and a trailing slash dropped. It is matched against each
+rule's path loosened the same way, ranked as above.
+
+That is what keeps a block under a broader allow from being stepped
+around. Beside `* forge.local /ben/customs.git/* allow`, the block
+`POST forge.local /ben/customs.git/git-receive-pack block` decides
+`.../git-receive-pack/`, `.../git-receive-pack;x` and
+`.../Git-Receive-Pack` loosely, while the allow decides them as
+written, so they are blocked as readings decided differently. A path
+no rule tells apart from its other spellings is decided as before:
+`GET /ben/customs.git/Info/Refs/` is allowed by the prefix both ways.
+
+A rule for one spelling decides it: beside `* api.github.com
+/repos/ben/* allow`, `/repos/Ben/x` is blocked until a rule for
+`/repos/Ben/x` (or `/repos/Ben/*`) allows it, which `moathut rules`
+writes from the record. Two rules with one method and host whose paths
+loosen alike (`/x` and `/X`, `/x` and `/x/`) are refused when they
+decide differently, since every request to either would be refused.
 
 ## Upgrades
 
@@ -421,10 +455,16 @@ The inspector reads the document at start, and again on SIGUSR1
 (`ExecReload=kill -USR1 $MAINPID`, and `systemctl reload`). A reload
 applies from each connection's next decision: a request already
 relaying finishes, and the next one on its connection is decided
-against the new document. `tls` is the one key a reload cannot change,
-since the minter was built for it; that needs a restart. The running
-policy is the last document loaded, and the status file carries the
-SHA-256 of its text (`policy_digest`), so the two can be compared.
+against the new document. `tls` is the one key a reload cannot
+change, since the minter was built for it; that needs a restart. The
+running policy is the last document loaded, and the status file carries
+the SHA-256 of its text (`policy_digest`), so the two can be compared.
+
+A connection already terminated is never spliced. A request on one that
+a splice rule, loaded since its ClientHello, now decides is not read
+on: it is answered `421 Misdirected Request` and the connection closed,
+with the reason `spliced since the session was terminated`, and a
+client that retries it on a new connection is spliced.
 
 A document that cannot be read or parsed fails the start, and fails a
 reload, which logs why and keeps the document loaded. There is no

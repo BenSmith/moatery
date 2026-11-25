@@ -142,4 +142,5 @@ and a document with `hosts`, `policy` or `splice` is refused. With it:
 - The drop reasons `not allowlisted` and `not permitted by policy` are
   one, `DROP_BLOCKED` (`blocked by rule`), which joins the list, beside
   `path readings decided differently` and `brokered host allowed by a
-  pattern`. `DROP_NOT_HTTP_POLICY` is `not HTTP (named by a rule)`.
+  pattern`, and so does `spliced since the session was terminated`.
+  `DROP_NOT_HTTP_POLICY` is `not HTTP (named by a rule)`.

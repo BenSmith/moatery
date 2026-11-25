@@ -15,7 +15,7 @@ from .egress_record import (
     DROP_BROKER_UNREACHABLE, DROP_CLIENT_CERT, DROP_FILTER_FAILED,
     DROP_FILTER_REFUSED, DROP_FILTER_TIMED_OUT, DROP_FILTER_UNAVAILABLE,
     DROP_MISDIRECTED, DROP_MISDIRECTED_LISTED,
-    DROP_NOT_FILTERABLE, DROP_RELAY_FAILED,
+    DROP_NOT_FILTERABLE, DROP_RELAY_FAILED, DROP_SPLICED_SINCE,
     DROP_TIMED_OUT, DROP_UNREADABLE_REQUEST, NOTE_H2_PREFACE, NOTE_H2C,
     Record,
 )
@@ -166,6 +166,8 @@ def serve_request(insp, client, conn, where, upstreams, first, rec, *,
                   answered=decision.status, method=req.method)
         return _refuse(client, conn, req, decision.status,
                        status_phrase(decision.status))
+    if pinned_host is not None and decision.action == "splice":
+        return _spliced_since(insp, client, conn, where, rec, req, decision)
     # A brokered request goes to the broker instead of the origin, with the
     # same head; the broker picks the credential by its Host.
     credential = decision.credential
@@ -561,6 +563,20 @@ def _answer_read(conn, req, status, reason):
     keep = not req.wants_close
     send_response(conn, status, reason, close=not keep)
     return keep
+
+
+def _spliced_since(insp, client, conn, where, rec, req, decision):
+    """A request on a terminated session that a splice now decides: it is
+    never read on, and the guest is sent to dial again, where the new
+    connection is spliced. False: the connection closes."""
+    insp.drop(where, DROP_SPLICED_SINCE,
+              f"rule {decision.rule.name} splices {req.host}, so it is "
+              f"answered on a new connection",
+              host=req.host, rec=rec, answered=421, method=req.method)
+    if not req.expects_continue:
+        drain(client, req.framing)
+    send_response(conn, 421, "Misdirected Request", close=True)
+    return False
 
 
 def _refuse(client, conn, req, status, reason):

@@ -25,6 +25,7 @@ from .inspect_document import (
     host_matches,
     host_rank,
     inspect_policy_digest,
+    loosen_path,
     matching_rules,
     normalize_hostname,
     parse_default,
@@ -34,13 +35,22 @@ from .inspect_document import (
 )
 
 
+def readings(path):
+    """(reading, loose) for each reading of a path `decide` asks about:
+    an encoded slash's two (path_readings), then each one's loose
+    reading (loosen_path)."""
+    exact = path_readings(path)
+    return tuple((r, False) for r in exact) + tuple(
+        dict.fromkeys((loosen_path(r), True) for r in exact))
+
+
 class Decision(NamedTuple):
     """What happens to one request, and which rules said so.
 
-    `action` is the deciding rule's, or "block" where the readings of an
-    encoded slash disagree or a brokered name is reached by a pattern.
-    `rule` decided the path as written and `rule_split`, where another
-    rule did, its split reading. `reason` is a block's drop reason.
+    `action` is the deciding rule's, or "block" where a path's readings
+    disagree or a brokered name is reached by a pattern. `rule` decided
+    the path as written and `rule_split`, where another rule did, another
+    of its readings (`readings`). `reason` is a block's drop reason.
     `credential` is the one an allowed request is brokered with.
     """
 
@@ -110,8 +120,8 @@ class Policy(NamedTuple):
         where a rule whose host is that name allows it, so a pattern or
         `default` never carries its key.
         """
-        decided = [self._deciding(method, host, reading)
-                   for reading in path_readings(path)]
+        decided = [self._deciding(method, host, reading, loose)
+                   for reading, loose in readings(path)]
         rule = decided[0]
         split = next((r for r in decided[1:] if r != rule), None)
         if split is not None and (split.action, split.status) != (
@@ -127,14 +137,14 @@ class Policy(NamedTuple):
                             DROP_CREDENTIAL_UNNAMED, None)
         return Decision(rule.action, None, rule, split, None, credential)
 
-    def _deciding(self, method, host, path):
-        found = matching_rules(self.rules, method, host, path)
+    def _deciding(self, method, host, path, loose=False):
+        found = matching_rules(self.rules, method, host, path, loose)
         return found[0] if found else self.default
 
-    def matching(self, method, host, path) -> list:
+    def matching(self, method, host, path, loose=False) -> list:
         """Every rule matching one reading, most specific first, then
         `default`: the order `decide` is answered in."""
-        return matching_rules(self.rules, method, host, path) + [
+        return matching_rules(self.rules, method, host, path, loose) + [
             self.default]
 
     def listed(self, host: str) -> bool:

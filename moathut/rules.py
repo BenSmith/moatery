@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 from moatery.inspect_document import (BLOCK_STATUS, host_matches,
                                       parse_rule, path_readings)
+from moatery.inspect_policy import readings
 
 # How many of one host's groups under one rule a draft shows; the rest
 # fold into one `#` line, which writes nothing.
@@ -25,12 +26,15 @@ _HEADER = ("action", "method", "host", "path", "n", "decided by")
 
 class Group(NamedTuple):
     """The record's lines for one method, host and path; a line with a
-    host alone (a splice, a close, a bump) has method and path None."""
+    host alone (a splice, a close, a bump) has method and path None.
+    `forwarded` is how many of the `n` were read on port 80, where a
+    splice rule's requests are read and allowed."""
 
     method: str | None
     host: str
     path: str | None
     n: int
+    forwarded: int = 0
 
     @property
     def fields(self):
@@ -39,17 +43,20 @@ class Group(NamedTuple):
 
 def groups(docs):
     """The record's groups, sorted by host, then path, then method."""
-    counts = Counter()
+    counts, forwarded = Counter(), Counter()
     for doc in docs:
         host = doc.get("host")
         if not isinstance(host, str) or not host:
             continue
         method, path = doc.get("method"), doc.get("path")
         if isinstance(method, str) and method and isinstance(path, str):
-            counts[(method, host, path)] += 1
+            key = (method, host, path)
+            forwarded[key] += doc.get("mode") == "forward"
         else:
-            counts[(None, host, None)] += 1
-    return sorted((Group(*key, n) for key, n in counts.items()),
+            key = (None, host, None)
+        counts[key] += 1
+    return sorted((Group(*key, n, forwarded[key])
+                   for key, n in counts.items()),
                   key=lambda g: (g.host, g.path or "", g.method or ""))
 
 
@@ -165,8 +172,8 @@ def _rule_of(words, all_groups):
 def _covers(rule, group):
     if group.method is None:
         return rule.whole_host and host_matches(rule.host, group.host)
-    return any(rule.matches(group.method, group.host, reading)
-               for reading in path_readings(group.path))
+    return any(rule.matches(group.method, group.host, reading, loose)
+               for reading, loose in readings(group.path))
 
 
 def written(doc, text, original, all_groups):
@@ -223,34 +230,45 @@ def written(doc, text, original, all_groups):
     return doc
 
 
-def outcome(policy, group):
+def outcome(policy, group, forwarded=False):
     """What happens to a group's requests: `allowed`, `blocked STATUS`,
     `spliced`, or, for a host line no one rule decides, `per request`.
-    An allowed request's status is the origin's, which no replay can
-    know."""
-    sole = policy.sole(group.host)
-    if sole is not None and sole.action == "splice":
-        return "spliced"
+    `forwarded` asks of its requests read on port 80, which a splice
+    rule allows. An allowed request's status is the origin's, which no
+    replay can know."""
     if group.method is None:
+        sole = policy.sole(group.host)
         if sole is None:
             return "per request"
+        if sole.action == "splice":
+            return "spliced"
         if keyless(policy, group.host, sole):
             return f"blocked {BLOCK_STATUS}"
         return "allowed" if sole.action == "allow" else (
             f"blocked {sole.status}")
     d = policy.decide(group.method, group.host, group.path)
-    return f"blocked {d.status}" if d.blocked else "allowed"
+    if d.blocked:
+        return f"blocked {d.status}"
+    return "spliced" if d.action == "splice" and not forwarded else (
+        "allowed")
 
 
 def replay(before, after, all_groups):
     """(n, method, where, before, after) for each group whose outcome
-    the new policy changes, the most frequent first."""
+    the new policy changes, the most frequent first. A group's lines
+    read on port 80 are replayed apart, `where` beginning `http://`."""
     changed = []
     for g in all_groups:
-        was, now = outcome(before, g), outcome(after, g)
-        if was != now:
-            where = g.host + (g.path or "")
-            changed.append((g.n, g.method or "-", where, was, now))
+        for n, forwarded in ((g.n - g.forwarded, False),
+                             (g.forwarded, True)):
+            if not n:
+                continue
+            was = outcome(before, g, forwarded)
+            now = outcome(after, g, forwarded)
+            if was != now:
+                where = ("http://" if forwarded else "") + g.host + (
+                    g.path or "")
+                changed.append((n, g.method or "-", where, was, now))
     return sorted(changed, key=lambda c: (-c[0], c[2], c[1]))
 
 

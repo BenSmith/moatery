@@ -67,6 +67,7 @@ from moatery.egress_record import (
     DROP_NOT_HTTP,
     DROP_NOT_HTTP_POLICY,
     DROP_RELAY_FAILED,
+    DROP_SPLICED_SINCE,
     DROP_TIMED_OUT,
     DROP_UNREACHABLE,
     DROP_UNREADABLE_REQUEST,
@@ -74,6 +75,7 @@ from moatery.egress_record import (
     LOG_ID_FIELD,
     Where,
 )
+from moatery.inspect_policy import Policy
 from tests.policy_document import policy as rules_policy
 
 _MOD = None
@@ -1330,6 +1332,43 @@ class TestARuleDecidesBeforeAnythingIsSent(TerminationCase):
         self.assertEqual(status["drop_reasons"][DROP_CREDENTIAL_UNNAMED], 1)
         self.assertEqual(status["credentialed"], 0)
         self.assertIn('rule="default"', out.getvalue())
+
+
+class TestASpliceLoadedMidSessionIsNeverRead(TerminationCase):
+    """A reload that splices a name an open session already terminated:
+    the session cannot be spliced, so its next request is never read on.
+    The guest is answered 421, which a client retries on a new
+    connection, and that one is spliced."""
+
+    def test_the_next_request_is_answered_421_and_not_forwarded(self):
+        mod = _mod()
+        origin = _Origin(self.origin_pem, follow=True)
+        self.addCleanup(origin.close)
+        listener, out = self._listener(mod, origin)
+        insp = listener.inspection
+        spliced = rules_policy("* localhost * splice")
+
+        class Reloading(Policy):
+            """The reload lands once the first request is decided."""
+            def decide(self, method, host, path):
+                insp.policy = spliced
+                return super().decide(method, host, path)
+
+        insp.policy = Reloading(*insp.policy)
+        response, error = self._exchange(
+            listener, origin,
+            request=b"GET /1 HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                    b"GET /2 HTTP/1.1\r\nHost: localhost\r\n"
+                    b"Connection: close\r\n\r\n")
+        self.assertIsNone(error)
+        self.assertTrue(response.startswith(b"HTTP/1.1 200 OK"), response)
+        self.assertIn(b"HTTP/1.1 421 Misdirected Request\r\n", response)
+        self.assertNotIn(b"GET /2", b"".join(origin.requests),
+                         "a request a splice decides was read and sent")
+        self.assertIn('rule="* localhost *"', out.getvalue())
+        status = listener.status()
+        self.assertEqual(status["drop_reasons"][DROP_SPLICED_SINCE], 1)
+        self.assertEqual(status["dispositions"]["allowed"], 1)
 
 
 class TestARefusedBodyIsReadBeforeTheClose(TerminationCase):

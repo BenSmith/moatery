@@ -15,7 +15,7 @@ import unittest
 
 from moatery.inspect_document import (
     DROP_BLOCKED, DROP_CREDENTIAL_UNNAMED, DROP_READINGS_SPLIT,
-    inspect_policy_digest,
+    inspect_policy_digest, loose_rule_path, normalise_path,
 )
 from moatery.inspect_policy import load_policy, policy_from_document
 from tests.policy_document import policy, policy_document
@@ -225,6 +225,47 @@ class TestDecide(unittest.TestCase):
         d = policy_.decide("GET", "a.example", "/a%2Fb")
         self.assertIsNone(d.rule_split)
 
+    def test_a_block_holds_for_every_spelling_of_its_path(self):
+        """An origin that ignores a trailing slash, `;params` or case
+        serves these as the block's path; the prefix allow above it
+        decides them as written, so they are refused."""
+        block = "POST forge.local /ben/customs.git/git-receive-pack"
+        for path in ("/ben/customs.git/git-receive-pack/",
+                     "/ben/customs.git/git-receive-pack;x",
+                     "/ben/customs.git/git-receive-pack%3Bx",
+                     "/ben/customs.git/Git-Receive-Pack"):
+            with self.subTest(path=path):
+                d = self.decide("POST", "forge.local", path)
+                self.assertEqual((d.action, d.status, d.reason),
+                                 ("block", 403, DROP_READINGS_SPLIT))
+                self.assertEqual(d.rule_split.name, block)
+        # Nothing allows this spelling as written, so `default` blocks it.
+        d = self.decide("POST", "forge.local",
+                        "/Ben/customs.git/git-receive-pack")
+        self.assertEqual((d.reason, d.rule.name), (DROP_BLOCKED, "default"))
+
+    def test_a_loose_reading_with_no_rule_to_tell_changes_nothing(self):
+        for path in ("/ben/customs.git/info/refs/",
+                     "/ben/customs.git/Info/Refs;x"):
+            with self.subTest(path=path):
+                d = self.decide("GET", "forge.local", path)
+                self.assertEqual((d.action, d.rule_split), ("allow", None))
+
+    def test_a_prefix_block_holds_for_every_spelling(self):
+        open_ = policy("* a.example /admin/* block", default="allow")
+        for path in ("/Admin/users", "/admin;x/users", "/ADMIN"):
+            with self.subTest(path=path):
+                self.assertTrue(open_.decide("GET", "a.example",
+                                             path).blocked)
+
+    def test_a_rule_for_a_spelling_decides_it(self):
+        """The record's draft writes a request's own spelling: allowing
+        it agrees with its loose reading, so it is allowed."""
+        policy_ = policy("* api.github.com /repos/ben/* allow",
+                         "GET api.github.com /repos/Ben/x allow")
+        d = policy_.decide("GET", "api.github.com", "/repos/Ben/x")
+        self.assertEqual(d.action, "allow")
+
     def test_matching_ends_in_default(self):
         names = [r.name for r in self.POLICY.matching(
             "GET", "api.github.com", "/repos/x")]
@@ -381,3 +422,58 @@ class TestMayAllowAgainstBruteForce(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- Randomised: no spelling of a blocked path is allowed ---
+
+LOOSE_PATHS = ("/a", "/A", "/a/", "/a;v=1", "/a/b", "/a/B", "/a/b/",
+               "/a/*", "/A/*", "/a;v=1/*", "/a/b/*", "*")
+
+
+def spellings(path):
+    """Paths some origin serves as `path`: with a trailing slash, with
+    `;params`, and in other cases, each normalised as a request's is."""
+    found = {path, path.upper(), path.lower(), path.swapcase(),
+             path + ";x", path.rstrip("/") + "/"}
+    return {normalise_path(p) for p in found}
+
+
+class TestSpellingsAgainstBruteForce(unittest.TestCase):
+
+    SEED = 20261125
+    ROUNDS = 400
+
+    def test_a_path_a_rule_blocks_is_blocked_however_spelt(self):
+        rng = random.Random(self.SEED)
+        split = 0
+        for round_ in range(self.ROUNDS):
+            chosen, actions = {}, {}
+            for _ in range(rng.randint(1, 8)):
+                key = (rng.choice(METHODS), "a.example",
+                       rng.choice(LOOSE_PATHS))
+                # Rules a loose reading cannot tell apart decide alike,
+                # or the document is refused.
+                action = actions.setdefault(
+                    (key[0], loose_rule_path(key[2])), rng.choice(ACTIONS))
+                chosen[key] = f"{' '.join(key)} {action}"
+            policy_ = policy(*chosen.values(),
+                             default=rng.choice(("allow", "block")))
+            paths = {p.replace("*", "zz") if p != "*" else "/zz"
+                     for p in LOOSE_PATHS} | {"/a", "/a/b"}
+            for method, path in itertools.product(("GET", "POST"), paths):
+                # A path refused because its readings disagree may be
+                # another spelling's, which a rule of its own allows.
+                if policy_.decide(method, "a.example",
+                                  path).reason != DROP_BLOCKED:
+                    continue
+                for spelt in spellings(path):
+                    d = policy_.decide(method, "a.example", spelt)
+                    split += d.reason == DROP_READINGS_SPLIT
+                    self.assertTrue(
+                        d.blocked,
+                        f"seed {self.SEED} round {round_}: {method} {path} "
+                        f"is blocked by rule and {spelt} allowed, by "
+                        f"{d.rule.name}")
+        # A check that never met a rule the spelling steps around would
+        # pass with no loose reading at all.
+        self.assertGreater(split, self.ROUNDS)

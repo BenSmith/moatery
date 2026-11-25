@@ -722,7 +722,7 @@ class TestTheReplayAgreesWithTheInspector(_Records):
 
     POLICY = ("* ok.example /a/* allow", "* ok.example /a%2Fb block 202",
               "POST *.datadoghq.com /api/v2/logs block 202",
-              "GET ok.example /x block 451")
+              "GET ok.example /x block 451", "* *.apple.com * splice")
 
     def test_each_line_replays_to_what_the_listener_did(self):
         from moathut import rules as hut_rules
@@ -732,7 +732,8 @@ class TestTheReplayAgreesWithTheInspector(_Records):
                  b"GET /x HTTP/1.1\r\nHost: ok.example\r\n\r\n",
                  b"GET / HTTP/1.1\r\nHost: nobody.example\r\n\r\n",
                  b"POST /api/v2/logs HTTP/1.1\r\nHost: in.datadoghq.com\r\n"
-                 b"Content-Length: 2\r\n\r\n{}")
+                 b"Content-Length: 2\r\n\r\n{}",
+                 b"GET / HTTP/1.1\r\nHost: gs.apple.com\r\n\r\n")
         for feed in feeds:
             self._drive(feed, policy=policy, origin=self._origin())
         records = self._records()
@@ -741,8 +742,9 @@ class TestTheReplayAgreesWithTheInspector(_Records):
             (group,) = hut_rules.groups([rec])
             said = ("allowed" if rec["decision"] == "allowed"
                     else f"blocked {rec['status']}")
-            with self.subTest(path=rec["path"]):
-                self.assertEqual(hut_rules.outcome(policy, group), said)
+            with self.subTest(host=rec["host"], path=rec["path"]):
+                self.assertEqual(hut_rules.outcome(
+                    policy, group, group.forwarded == group.n), said)
         self.assertEqual(
             sorted(r["status"] for r in records if r["decision"] ==
                    "blocked"), [202, 403, 403, 451])

@@ -12,8 +12,9 @@ import unittest
 
 from moatery.inspect_document import (
     BLOCK_STATUS, DEFAULT_NAME, Rule, host_matches, host_within,
-    matching_rules, parse_default, parse_rule, parse_rules, path_matches,
-    path_readings, rule_host, rule_method, rule_path,
+    loose_rule_path, loosen_path, matching_rules, parse_default,
+    parse_rule, parse_rules, path_matches, path_readings, rule_host,
+    rule_method, rule_path,
 )
 
 
@@ -89,6 +90,41 @@ class TestWhatARuleMatches(unittest.TestCase):
             [deciding(rules, "GET", "a.example", p)
              for p in path_readings("/a%2Fb")],
             ["* a.example /a%2Fb", "* a.example /a/*"])
+
+    def test_a_loose_reading(self):
+        for path, loose in (("/a/", "/a"), ("/A/B", "/a/b"),
+                            ("/a;v=1/b", "/a/b"), ("/a%3Bv=1", "/a"),
+                            ("/a/;x/b", "/a/b"), ("/", "/"),
+                            ("/a%2Fb", "/a%2fb")):
+            with self.subTest(path=path):
+                self.assertEqual(loosen_path(path), loose)
+
+    def test_a_rule_path_loosened(self):
+        for path, loose in (("*", "*"), ("/A/*", "/a/*"), ("/a/", "/a"),
+                            ("/;x/*", "*"), ("/a;v=1/*", "/a/*")):
+            with self.subTest(path=path):
+                self.assertEqual(loose_rule_path(path), loose)
+
+    def test_a_loose_reading_is_matched_against_loose_paths(self):
+        r = parse_rule(rule("POST", "forge.local",
+                            "/ben/customs.git/git-receive-pack", "block"))
+        for path in ("/ben/customs.git/git-receive-pack/",
+                     "/Ben/customs.git/git-receive-pack",
+                     "/ben/customs.git/git-receive-pack;x"):
+            with self.subTest(path=path):
+                self.assertFalse(r.matches("POST", "forge.local", path))
+                self.assertTrue(r.matches("POST", "forge.local",
+                                          loosen_path(path), loose=True))
+
+    def test_a_loose_reading_ranks_by_loose_paths(self):
+        """`/a;xxxxxxxx/*` is longer than `/a/b/*` as written, and
+        shorter loosened, where it is `/a/*`."""
+        rules = [parse_rule(rule("*", "a.example", "/a;xxxxxxxx/*")),
+                 parse_rule(rule("*", "a.example", "/a/b/*", "block"))]
+        found = matching_rules(rules, "GET", "a.example", "/a/b/c", True)
+        self.assertEqual([r.name for r in found],
+                         ["* a.example /a/b/*", "* a.example /a;xxxxxxxx/*"])
+
 
 
 class TestWhichRuleDecides(unittest.TestCase):
@@ -394,6 +430,28 @@ class TestReadingTheRules(unittest.TestCase):
         self.refused([rule("get", "A.example.", "/x"),
                       rule("GET", "a.example", "/x")], "twice")
 
+    def test_two_rules_a_loose_reading_cannot_tell_apart(self):
+        for a, b in (("/x", "/X"), ("/x", "/x/"), ("/x", "/x;v=1"),
+                     ("/x/*", "/X/*")):
+            with self.subTest(a=a, b=b):
+                self.refused([rule("*", "a.example", a),
+                              rule("*", "a.example", b, "block")],
+                             f"* a.example {a}", f"* a.example {b}",
+                             "case, ;params or a trailing /")
+        self.refused([rule("*", "a.example", "/x", "block"),
+                      rule("*", "a.example", "/X", "block", status=404)],
+                     "decide differently")
+
+    def test_two_rules_a_loose_reading_cannot_tell_apart_deciding_alike(
+            self):
+        parse_rules([rule("*", "a.example", "/x", "block"),
+                     rule("*", "a.example", "/X/", "block")], "inspect")
+
+    def test_loose_twins_of_other_methods_or_shapes(self):
+        parse_rules([rule("GET", "a.example", "/x"),
+                     rule("POST", "a.example", "/X", "block"),
+                     rule("*", "a.example", "/x/*", "block")], "inspect")
+
     def test_a_refusal_names_the_rule_by_its_place_when_it_must(self):
         self.refused([rule("*", "a", "*"), {"method": "*", "host": 3}],
                      "rule 1")
@@ -542,11 +600,16 @@ class TestRankingAgainstBruteForce(unittest.TestCase):
     def test_matching_rules_is_the_pairwise_order(self):
         rng = random.Random(self.SEED)
         for round_ in range(self.ROUNDS):
-            tables = {}
+            tables, actions = {}, {}
             for _ in range(rng.randint(1, 14)):
                 key = (rng.choice(METHODS), rng.choice(HOSTS),
                        rng.choice(PATHS))
-                tables[key] = rule(*key, rng.choice(("allow", "block")))
+                # Rules whose paths differ only loosely decide alike, or
+                # the document is refused.
+                action = actions.setdefault(
+                    (*key[:2], loose_rule_path(key[2])),
+                    rng.choice(("allow", "block")))
+                tables[key] = rule(*key, action)
             rules = parse_rules(list(tables.values()), "inspect")
             for method, host, path in itertools.product(
                     REQUEST_METHODS, REQUEST_HOSTS, REQUEST_PATHS):

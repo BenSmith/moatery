@@ -5,7 +5,8 @@ from moatery.http_framing import RequestUnreadable
 from moatery.http_request import parse_request
 from moatery.http_target import SCHEME_HTTP, SCHEME_HTTPS
 from moatery.inspect_document import (host_matches, hostname_match,
-                                      path_readings)
+                                      loosen_path)
+from moatery.inspect_policy import readings
 from moatery.request_filter import FILTER_BODY_MAX
 
 from .rules import keyless
@@ -131,6 +132,21 @@ def report(policy, host, method=None, path=None, *, credential_error=None):
     return lines
 
 
+def _readings(policy, req):
+    """(label, matching rules) for each reading decide asks about that
+    is worth a table: every encoded slash's, and a loose one where its
+    rules differ from those of the reading it loosens."""
+    shown, exact = [], {}
+    for reading, loose in readings(req.path):
+        matching = policy.matching(req.method, req.host, reading, loose)
+        if not loose:
+            exact[loosen_path(reading)] = matching
+            shown.append((reading, matching))
+        elif matching != exact[reading]:
+            shown.append((f"loosely {reading}", matching))
+    return shown
+
+
 def _request(policy, host, method, path, unread):
     """The lines for one request: each reading's matching rules, the one
     deciding marked, and what happens to it on each plane that reads
@@ -143,16 +159,17 @@ def _request(policy, host, method, path, unread):
     said = f"{method} {path}"
     if req is None:
         return [f"  request     {said}: {verdict}"]
-    readings = path_readings(req.path)
-    if readings != (path,):
-        said += f" (matched as {' and as '.join(readings)})"
+    shown = _readings(policy, req)
+    if [label for label, _m in shown] != [path]:
+        said += " (matched " + " and ".join(
+            label.replace("loosely ", "loosely as ") if label.startswith(
+                "loosely ") else f"as {label}"
+            for label, _m in shown) + ")"
     lines = [f"  request     {said}"]
-    deciding = (decision.rule, decision.rule_split or decision.rule)
-    for reading, decides in zip(readings, deciding):
-        if len(readings) > 1:
-            lines.append(f"              {reading}:")
-        lines += _table(policy.matching(req.method, req.host, reading),
-                        decides)
+    for label, matching in shown:
+        if len(shown) > 1:
+            lines.append(f"              {label}:")
+        lines += _table(matching, matching[0])
     if readable:
         lines.append(f"              {verdict}")
         return lines
