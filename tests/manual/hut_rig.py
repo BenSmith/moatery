@@ -2,7 +2,8 @@
 """hut_rig.py — a moathut hut, made and run through its command line.
 
 docs/MOATHUT.md: `moathut credential add`, `create`, `enter`, `cp`,
-`log`, `allow`, `network-policy`, `request-filters`, `stop` and `rm`,
+`log`, `allow`, `block`, `network-policy`, `request-filters`, `stop`
+and `rm`,
 the hut's units run by the user's manager and quadlet, the namespace
 its netns unit holds, the netns placement's rules and listeners in it,
 the hut's broker and its request filter. Run
@@ -211,7 +212,15 @@ THE ROWS
             host is then dialled (a 502, since the host has no address
             for it) and not refused, and log --refused no longer lists
             it. A download through the inspector, begun before an allow
-            and still running when it returns, finishes whole. policy
+            and still running when it returns, finishes whole. block
+            writes a GET block of a prefix on the provider, answered
+            202, reloads the listeners, restarting nothing, and the
+            status file names the new document; a GET under the prefix
+            is answered 202, the stub never sees it, and the record says
+            blocked by that rule; the prefix spelt in other case and
+            with ;params is refused 403, as readings decided
+            differently, and the stub sees neither; a GET beside the
+            prefix is served. policy
             with an $EDITOR writing a document the loader refuses exits 1
             with its reason, changes nothing and restarts nothing; at a
             terminal it asks, opens the editor again, and applies the
@@ -341,12 +350,13 @@ restarts the workload as well.
 
 `--without-reload` empties the inspector's ExecReload=, so a reload
 of it fails and allow restarts it once the status file has not named
-the new document in time: the loop's rows that allow says the listeners
-reloaded and restarts nothing, that the download runs on through an
-allow and finishes whole, and that the policy edited at a terminal
-reloads the listeners, must go red. The restarted inspector reads the
-new document at its start, so the row that its status file names it
-after allow stays green.
+the new document in time: the loop's rows that allow and block say the
+listeners reloaded and restart nothing, that the download runs on
+through an allow and finishes whole, and that the policy edited at a
+terminal reloads the listeners, must go red. The restarted inspector
+reads the new document at its start, so the rows that its status file
+names it after allow and block, and block's rows of what it answers,
+stay green.
 
 `--without-reopen` makes the rotation a rename and no more, as a
 logrotate configuration without its `postrotate` would: the record's
@@ -425,7 +435,7 @@ from moatery.inspect_document import (  # noqa
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY  # noqa
 from moatery.egress_record import (  # noqa
     DROP_BLOCKED, DROP_BROKER_UNREACHABLE, DROP_FOREIGN_CALLER,
-    DROP_UNREACHABLE,
+    DROP_READINGS_SPLIT, DROP_UNREACHABLE,
 )
 from moathut.record import ROTATE_BYTES, rotated  # noqa
 from moathut.seccomp import DEBUG, KERNEL_LOG, MOUNTS, profile  # noqa
@@ -2187,6 +2197,67 @@ def status_digest():
         return None
 
 
+BLOCKED_PREFIX = "/loop-blocked"
+
+
+def block_rows():
+    say("loop: block a prefix on the provider, answered 202")
+    before, started = loop_invocations(), container_started()
+    blocked = hut("block", HUT, PROVIDER, "--method", "GET",
+                  "--path", f"{BLOCKED_PREFIX}/*", "--status", "202")
+    rule = {"method": "GET", "host": PROVIDER,
+            "path": f"{BLOCKED_PREFIX}/*", "action": "block", "status": 202}
+    doc = json.loads((CONFIG / "policy.json").read_text())
+    row("loop: block writes the block rule with its status and says the "
+        "listeners reloaded",
+        blocked.returncode == 0 and rule in doc.get("rules", [])
+        and "its inspector and responder reloaded" in blocked.stdout,
+        f"rc={blocked.returncode} {blocked.stdout.strip()!r} "
+        f"{blocked.stderr.strip()[-200:]}; rules: {doc.get('rules')}")
+    after = loop_invocations()
+    moved = sorted(short(u) for u in before if before[u] != after[u])
+    same = container_started() == started
+    row("loop: and restarts nothing",
+        moved == [] and same and started != "",
+        f"restarted: {moved}; the workload's container "
+        f"{'the same' if same else 'replaced'}")
+    enforced = status_digest()
+    row("loop: the inspector's status file names the blocked document",
+        enforced == policy_digest(), f"{enforced} for {policy_digest()}")
+    # The first request after the command returns: the window in which a
+    # block that is not yet enforced would still reach the stub.
+    path = f"{BLOCKED_PREFIX}/{os.urandom(8).hex()}"
+    got = exec_in([*CURL, f"https://{PROVIDER}{path}"])
+    rec = await_(lambda: record_for(path), 5)
+    row("loop: a GET under the prefix is answered 202, never reaches the "
+        "stub, and the record says the block decided it",
+        got.stdout.strip() == "202" and not stub_logged(path)
+        and rec is not None and rec.get("decision") == "blocked"
+        and rec.get("status") == 202
+        and rec.get("reason") == DROP_BLOCKED
+        and rec.get("rule") == f"GET {PROVIDER} {BLOCKED_PREFIX}/*",
+        f"http={got.stdout.strip()!r}; the stub "
+        f"{'logged' if stub_logged(path) else 'never saw'} it; record: "
+        + (f"{rec.get('decision')} {rec.get('status')} "
+           f"{rec.get('reason')} rule={rec.get('rule')!r}" if rec
+           else "none"))
+    spelt = [f"{BLOCKED_PREFIX.upper()}/{os.urandom(8).hex()}",
+             f"{BLOCKED_PREFIX};v=1/{os.urandom(8).hex()}"]
+    seen = []
+    for path in spelt:
+        got = exec_in([*CURL, f"https://{PROVIDER}{path}"])
+        rec = await_(lambda: record_for(path), 5)
+        seen.append((path, got.stdout.strip(), stub_logged(path),
+                     rec and (rec.get("status"), rec.get("reason"))))
+    row("loop: the prefix spelt in other case or with ;params is refused "
+        "403, as readings decided differently, and never reaches the stub",
+        all(code == "403" and not logged
+            and decided == (403, DROP_READINGS_SPLIT)
+            for _path, code, logged, decided in seen), f"{seen}")
+    row("loop: a GET beside the prefix is served",
+        *provider_served("loop-unblocked"))
+
+
 def download_rows():
     say("loop: allow while a download runs")
     path = f"/slow/{SLOW_CHUNKS}/{os.urandom(8).hex()}"
@@ -2341,6 +2412,7 @@ def loop_rows():
     row("loop: the provider is served after the reload",
         *provider_served("loop-allowed"))
     download_rows()
+    block_rows()
 
     say("loop: a policy that does not load")
     text = (CONFIG / "policy.json").read_text()
