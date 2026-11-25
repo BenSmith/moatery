@@ -15,7 +15,7 @@ import unittest
 
 from moatery.inspect_document import (
     DROP_BLOCKED, DROP_CREDENTIAL_UNNAMED, DROP_READINGS_SPLIT,
-    inspect_policy_digest, loose_rule_path, normalise_path,
+    inspect_policy_digest, normalise_path,
 )
 from moatery.inspect_policy import load_policy, policy_from_document
 from tests.policy_document import policy, policy_document
@@ -244,6 +244,29 @@ class TestDecide(unittest.TestCase):
                         "/Ben/customs.git/git-receive-pack")
         self.assertEqual((d.reason, d.rule.name), (DROP_BLOCKED, "default"))
 
+    def test_a_block_holds_for_a_spelling_with_an_encoded_slash_too(self):
+        """Four readings: as written, split, and each loosened. Two
+        decided alike by different allows say nothing of the block that
+        decides the last."""
+        nested = policy("* forge.local * allow", "* forge.local /ben/* allow",
+                        "POST forge.local /ben/customs.git/git-receive-pack "
+                        "block")
+        open_ = policy("* forge.local /ben/customs.git/* allow",
+                       "POST forge.local /ben/customs.git/git-receive-pack "
+                       "block", default="allow")
+        for policy_, path in (
+                (nested, "/ben%2Fcustoms.git/Git-Receive-Pack"),
+                (nested, "/ben%2Fcustoms.git/git-receive-pack/"),
+                (open_, "/ben/customs.git%2Fgit-receive-pack;x"),
+                (open_, "/ben/customs.git%2FGit-Receive-Pack")):
+            with self.subTest(path=path):
+                d = policy_.decide("POST", "forge.local", path)
+                self.assertEqual((d.action, d.reason),
+                                 ("block", DROP_READINGS_SPLIT))
+                self.assertEqual(
+                    d.rule_split.name,
+                    "POST forge.local /ben/customs.git/git-receive-pack")
+
     def test_a_loose_reading_with_no_rule_to_tell_changes_nothing(self):
         for path in ("/ben/customs.git/info/refs/",
                      "/ben/customs.git/Info/Refs;x"):
@@ -420,21 +443,22 @@ class TestMayAllowAgainstBruteForce(unittest.TestCase):
         self.assertGreater(said_false, self.ROUNDS)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 # --- Randomised: no spelling of a blocked path is allowed ---
 
 LOOSE_PATHS = ("/a", "/A", "/a/", "/a;v=1", "/a/b", "/a/B", "/a/b/",
-               "/a/*", "/A/*", "/a;v=1/*", "/a/b/*", "*")
+               "/a/b/c", "/a/*", "/A/*", "/a;v=1/*", "/a/b/*", "*")
 
 
 def spellings(path):
     """Paths some origin serves as `path`: with a trailing slash, with
-    `;params`, and in other cases, each normalised as a request's is."""
+    `;params`, in other cases, and with a slash encoded, each normalised
+    as a request's is."""
     found = {path, path.upper(), path.lower(), path.swapcase(),
              path + ";x", path.rstrip("/") + "/"}
+    for spelt in list(found):
+        for i, ch in enumerate(spelt):
+            if ch == "/" and 0 < i < len(spelt) - 1:
+                found.add(spelt[:i] + "%2F" + spelt[i + 1:])
     return {normalise_path(p) for p in found}
 
 
@@ -445,19 +469,22 @@ class TestSpellingsAgainstBruteForce(unittest.TestCase):
 
     def test_a_path_a_rule_blocks_is_blocked_however_spelt(self):
         rng = random.Random(self.SEED)
-        split = 0
+        split = refused = 0
         for round_ in range(self.ROUNDS):
-            chosen, actions = {}, {}
+            chosen = {}
             for _ in range(rng.randint(1, 8)):
                 key = (rng.choice(METHODS), "a.example",
                        rng.choice(LOOSE_PATHS))
-                # Rules a loose reading cannot tell apart decide alike,
-                # or the document is refused.
-                action = actions.setdefault(
-                    (key[0], loose_rule_path(key[2])), rng.choice(ACTIONS))
-                chosen[key] = f"{' '.join(key)} {action}"
-            policy_ = policy(*chosen.values(),
-                             default=rng.choice(("allow", "block")))
+                chosen[key] = f"{' '.join(key)} {rng.choice(ACTIONS)}"
+            try:
+                policy_ = policy(*chosen.values(),
+                                 default=rng.choice(("allow", "block")))
+            except ValueError as exc:
+                # Rules a loose reading cannot tell apart that decide
+                # differently.
+                self.assertIn("differ only by case", str(exc))
+                refused += 1
+                continue
             paths = {p.replace("*", "zz") if p != "*" else "/zz"
                      for p in LOOSE_PATHS} | {"/a", "/a/b"}
             for method, path in itertools.product(("GET", "POST"), paths):
@@ -477,3 +504,8 @@ class TestSpellingsAgainstBruteForce(unittest.TestCase):
         # A check that never met a rule the spelling steps around would
         # pass with no loose reading at all.
         self.assertGreater(split, self.ROUNDS)
+        self.assertLess(refused, self.ROUNDS // 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

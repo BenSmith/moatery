@@ -132,7 +132,7 @@ def path_readings(path):
 
 
 def loosen_path(path):
-    """A path's loose reading: casefolded, each segment's `;params` cut
+    """A path's loose reading: lowercased, each segment's `;params` cut
     (at `;` or `%3B`), and a trailing slash dropped.
 
     Origins split on all three: `/a/`, `/a;v=1` and `/A` are `/a` to
@@ -644,19 +644,27 @@ def parse_rules(items, tls) -> tuple:
 
 
 def _refuse_loose_twins(rules):
-    """Refuse two rules whose paths differ only as loosen_path forgives
-    and that decide differently: every request either matches has a
-    loose reading the other decides, so both would be refused."""
-    seen = {}
+    """Refuse two rules whose paths differ only as loosen_path forgives,
+    whose methods overlap, and that decide differently: a request to
+    either has a loose reading the other may decide, so neither rule
+    says what happens to it."""
+    by_loose = {}
     for rule in rules:
-        key = (rule.method, rule.host, loose_rule_path(rule.path))
-        twin = seen.setdefault(key, rule)
-        if (twin.action, twin.status) != (rule.action, rule.status):
-            raise ValueError(
-                f"rules {twin.name} and {rule.name} differ only by case, "
-                f";params or a trailing /, which some origins ignore, and "
-                f"decide differently, so every request to either would "
-                f"be refused; write one action for both")
+        key = (rule.host, loose_rule_path(rule.path))
+        for twin in by_loose.setdefault(key, []):
+            # One path for every method and one for GET is a rule and a
+            # more specific one, which ranks above it.
+            overlap = twin.method == rule.method or (
+                "*" in (twin.method, rule.method) and twin.path != rule.path)
+            if overlap and (twin.action, twin.status) != (rule.action,
+                                                          rule.status):
+                raise ValueError(
+                    f"rules {twin.name} and {rule.name} differ only by "
+                    f"case, ;params or a trailing /, which some origins "
+                    f"ignore, and decide differently, so neither says "
+                    f"what happens to a request to either; write one "
+                    f"action for both")
+        by_loose[key].append(rule)
 
 
 def _refuse_under_splice(rule, table):

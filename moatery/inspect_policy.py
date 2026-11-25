@@ -123,11 +123,15 @@ class Policy(NamedTuple):
         decided = [self._deciding(method, host, reading, loose)
                    for reading, loose in readings(path)]
         rule = decided[0]
-        split = next((r for r in decided[1:] if r != rule), None)
-        if split is not None and (split.action, split.status) != (
-                rule.action, rule.status):
+        # Every reading against the first: one that decides alike by
+        # another rule says nothing of the readings after it.
+        split = next((r for r in decided[1:]
+                      if (r.action, r.status) != (rule.action, rule.status)),
+                     None)
+        if split is not None:
             return Decision("block", 403, rule, split, DROP_READINGS_SPLIT,
                             None)
+        split = next((r for r in decided[1:] if r != rule), None)
         if rule.action == "block":
             return Decision("block", rule.status, rule, split, DROP_BLOCKED,
                             None)

@@ -447,6 +447,17 @@ class TestReadingTheRules(unittest.TestCase):
         parse_rules([rule("*", "a.example", "/x", "block"),
                      rule("*", "a.example", "/X/", "block")], "inspect")
 
+    def test_loose_twins_whose_methods_overlap(self):
+        """GET is under *: `GET /admin/Keys` would decide GET's loose
+        readings of the block's path."""
+        self.refused([rule("GET", "a.example", "/admin/Keys"),
+                      rule("*", "a.example", "/admin/keys", "block")],
+                     "GET a.example /admin/Keys", "* a.example /admin/keys")
+
+    def test_a_method_rule_under_a_rule_of_one_path(self):
+        parse_rules([rule("GET", "a.example", "/x"),
+                     rule("*", "a.example", "/x", "block")], "inspect")
+
     def test_loose_twins_of_other_methods_or_shapes(self):
         parse_rules([rule("GET", "a.example", "/x"),
                      rule("POST", "a.example", "/X", "block"),
@@ -607,7 +618,7 @@ class TestRankingAgainstBruteForce(unittest.TestCase):
                 # Rules whose paths differ only loosely decide alike, or
                 # the document is refused.
                 action = actions.setdefault(
-                    (*key[:2], loose_rule_path(key[2])),
+                    (key[1], loose_rule_path(key[2])),
                     rng.choice(("allow", "block")))
                 tables[key] = rule(*key, action)
             rules = parse_rules(list(tables.values()), "inspect")

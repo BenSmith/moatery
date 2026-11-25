@@ -330,11 +330,15 @@ resolves that segment again, to a path neither reading names.
 
 ### Other spellings of a path
 
-Some origins ignore a trailing slash (Express, Rails), cut `;params`
-from a segment (Tomcat, Spring), or ignore case (IIS). So each reading
-has a loose one too: casefolded, each segment's `;params` cut (at `;`
-or `%3B`), and a trailing slash dropped. It is matched against each
-rule's path loosened the same way, ranked as above.
+A path is case-sensitive unless its origin says otherwise, and many
+do: some ignore a trailing slash (Express by default, Rails), cut
+`;params` from a segment (Tomcat, Spring), or ignore case (Express by
+default, IIS, GitHub's owner and repository names). So each reading has
+a loose one too: lowercased, each segment's `;params` cut (at `;` or
+`%3B`), and a trailing slash dropped. It is matched against each rule's
+path loosened the same way, ranked as above. A path with an encoded
+slash has four readings: as sent, split, and each loosened. Every one
+is compared with the first.
 
 That is what keeps a block under a broader allow from being stepped
 around. Beside `* forge.local /ben/customs.git/* allow`, the block
@@ -342,15 +346,16 @@ around. Beside `* forge.local /ben/customs.git/* allow`, the block
 `.../git-receive-pack/`, `.../git-receive-pack;x` and
 `.../Git-Receive-Pack` loosely, while the allow decides them as
 written, so they are blocked as readings decided differently. A path
-no rule tells apart from its other spellings is decided as before:
+whose spellings no rule tells apart is decided alike in every reading:
 `GET /ben/customs.git/Info/Refs/` is allowed by the prefix both ways.
 
 A rule for one spelling decides it: beside `* api.github.com
 /repos/ben/* allow`, `/repos/Ben/x` is blocked until a rule for
 `/repos/Ben/x` (or `/repos/Ben/*`) allows it, which `moathut rules`
-writes from the record. Two rules with one method and host whose paths
+writes from the record. Two rules for one host whose paths differ but
 loosen alike (`/x` and `/X`, `/x` and `/x/`) are refused when they
-decide differently, since every request to either would be refused.
+decide differently and their methods overlap (one method, or `*` beside
+any), since neither would say what happens to a request to either.
 
 ## Upgrades
 
