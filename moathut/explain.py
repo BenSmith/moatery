@@ -8,6 +8,8 @@ from moatery.inspect_document import (host_matches, hostname_match,
                                       path_readings)
 from moatery.request_filter import FILTER_BODY_MAX
 
+from .rules import keyless
+
 
 def _action(rule):
     """A rule's action as `moathut rules` shows it: a block with its
@@ -52,6 +54,10 @@ def _hello(policy, host, sole):
         return [f"  tls         every request blocked, {sole.status}, by "
                 f"{by}: answered through a handshake, its origin never "
                 "dialled"]
+    if keyless(policy, host, sole):
+        return [f"  tls         terminated, every request blocked, 403: "
+                f"{by} allows it, and only a rule for {host} itself "
+                "carries its key"]
     return [f"  tls         terminated, every request allowed by {by}"]
 
 

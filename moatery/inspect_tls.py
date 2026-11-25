@@ -109,7 +109,7 @@ def serve_tls(insp, conn, where):
                   f"Chromium-based clients send it by default: turn it off "
                   f"in the client (--disable-features=EncryptedClientHello), "
                   f"or have {host} terminated instead of spliced",
-                  host=host, mode="splice")
+                  host=host, mode="splice", rule=sole.name)
         return
     # The name the policy authorised is dialled, never the address the
     # guest aimed at, which is this listener.
@@ -119,7 +119,7 @@ def serve_tls(insp, conn, where):
     except OSError as exc:
         insp.drop(where, dial_failure_reason(
             host, policy.internal_expected), exc,
-                  host=host, mode="splice")
+                  host=host, mode="splice", rule=sole.name)
         return
     try:
         # The hello is still on the socket, so the relay sends it first and
@@ -166,6 +166,9 @@ def _serve_tls_inspect(insp, conn, where, host, sole, hello, policy):
                   host=host)
     upstream = None
     refusal = None     # (drop reason, status, phrase, journal text, rule)
+    # The rule that decided every request to the name, which a refusal
+    # before any request keeps.
+    decided = None if sole is None else sole.name
     # A brokered host's requests go to the broker, per request, so the
     # origin is not dialled here: that would make its reachability and
     # certificate a condition of requests that never reach it. Nor is one
@@ -183,12 +186,12 @@ def _serve_tls_inspect(insp, conn, where, host, sole, hello, policy):
             upstream = insp.upstream.dial_tls(host)
         except ssl.SSLError as exc:
             reason, text = tls_failure(host, exc)
-            refusal = (reason, 502, "Bad Gateway", text, None)
+            refusal = (reason, 502, "Bad Gateway", text, decided)
         except OSError as exc:
             reason = dial_failure_reason(
                 host, policy.internal_expected)
             refusal = (reason, 502, "Bad Gateway",
-                       f"{host} could not be reached: {exc}", None)
+                       f"{host} could not be reached: {exc}", decided)
     leaf = None
     try:
         # `denied` picks the cache: only names no request to could be
@@ -197,10 +200,11 @@ def _serve_tls_inspect(insp, conn, where, host, sole, hello, policy):
     except MintThrottled:
         # With no leaf nothing legible can be sent, so this one closes.
         insp.drop(where, DROP_THROTTLED, "the leaf bucket is empty",
-                  host=host, mode="terminate")
+                  host=host, mode="terminate", rule=decided)
         return
     except (LeafRefused, MintFailed) as exc:
-        insp.drop(where, DROP_MINT_FAILED, exc, host=host, mode="terminate")
+        insp.drop(where, DROP_MINT_FAILED, exc, host=host, mode="terminate",
+                  rule=decided)
         return
     finally:
         if leaf is None and upstream is not None:
@@ -219,7 +223,8 @@ def _serve_tls_inspect(insp, conn, where, host, sole, hello, policy):
                       f"before it could be presented: {exc}. This is a "
                       f"cache-sizing fault, not a trust one -- the leaf "
                       f"cache must hold more entries than there are "
-                      f"connection slots", host=host, mode="terminate")
+                      f"connection slots", host=host, mode="terminate",
+                      rule=decided)
             if upstream is not None:
                 upstream.sock.close()
             return
@@ -240,7 +245,7 @@ def _serve_tls_inspect(insp, conn, where, host, sole, hello, policy):
                  f"JVM, or anything on rustls. For (2) there is no CA "
                  f"route to fix: write a splice rule for {host} so the "
                  f"connection is spliced rather than terminated, or change "
-                 f"the image", host=host, mode="terminate")
+                 f"the image", host=host, mode="terminate", rule=decided)
         if upstream is not None:
             upstream.sock.close()
         return

@@ -1161,7 +1161,10 @@ def rules(name, narrow=None, *, dirs, environ, isatty, runner=run,
             raise HutError(f"rules: {exc}") from None
         if new is None:
             return None
-        return _checked(hut, document.dumps(new), dirs)
+        # Its own name: the question below waits on the user, and an
+        # allow or an edit meanwhile stages and unstages the policy's.
+        return _checked(hut, document.dumps(new), dirs,
+                        name=".rules.json.new")
     checked = _edited(hut.config / ".rules.edit", text, "the policy",
                       check, environ=environ, isatty=isatty, edit=edit,
                       ask=ask)
@@ -1169,17 +1172,21 @@ def rules(name, narrow=None, *, dirs, environ, isatty, runner=run,
         return None
     staged, broker = checked
     try:
-        after = load_policy(staged)
-    except (OSError, ValueError) as exc:
+        try:
+            after = load_policy(staged)
+        except (OSError, ValueError) as exc:
+            raise HutError(f"policy: {exc}") from None
+        for line in hut_rules.said(hut_rules.replay(policy, after,
+                                                    grouped)):
+            write(line)
+        if ask("apply? [y/N] ").strip().lower() not in ("y", "yes"):
+            return None
+        _unchanged_since(hut, original, staged)
+        return _apply_policy(hut, settings, staged, broker, runner, pause)
+    finally:
+        # Applied, it has been moved into place; otherwise it goes, an
+        # interrupt at the question included.
         staged.unlink(missing_ok=True)
-        raise HutError(f"policy: {exc}") from None
-    for line in hut_rules.said(hut_rules.replay(policy, after, grouped)):
-        write(line)
-    if ask("apply? [y/N] ").strip().lower() not in ("y", "yes"):
-        staged.unlink(missing_ok=True)
-        return None
-    _unchanged_since(hut, original, staged)
-    return _apply_policy(hut, settings, staged, broker, runner, pause)
 
 
 # What `request-filters` opens for a hut that has none.
@@ -1249,10 +1256,11 @@ def _private(path, text):
     os.chmod(path, 0o600)
 
 
-def _checked(hut, text, dirs):
-    """The text staged beside the policy, loaded as the inspector will
-    load it, and the broker it gives the hut; or raise, staging nothing."""
-    staged = hut.config / ".policy.json.new"
+def _checked(hut, text, dirs, name=".policy.json.new"):
+    """The text staged beside the policy, as NAME, loaded as the inspector
+    will load it, and the broker it gives the hut; or raise, staging
+    nothing."""
+    staged = hut.config / name
     try:
         _private(staged, text)
         try:

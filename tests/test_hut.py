@@ -984,6 +984,9 @@ class TestAllowDocument(unittest.TestCase):
         with self.assertRaisesRegex(document.AllowRefused,
                                     "brokered with k"):
             self._allow("api.x", ["GET"])
+        with self.assertRaisesRegex(document.AllowRefused,
+                                    "brokered with k"):
+            self._allow("api.x", ["GET"], ["*"])
         doc, after = self._allow("api.x", ["GET"], ["/v1/models"])
         decision = after.decide("GET", "api.x", "/v1/models")
         self.assertEqual((decision.action, decision.credential),
@@ -1153,6 +1156,20 @@ class TestExplain(unittest.TestCase):
                         .endswith("blocked, 403: blocked by rule"))
         self.assertIn("filter      none", "\n".join(
             report(policy, "pypi.org")))
+
+    def test_a_brokered_name_a_pattern_allows_is_said_blocked(self):
+        """decide blocks every request to it, so the hello's line says
+        so, as the request's does."""
+        for doc in (policy_document(default="allow",
+                                    credentials={"api.x": "k"}),
+                    policy_document("* *.x * allow",
+                                    credentials={"api.x": "k"})):
+            with self.subTest(doc=doc["rules"]):
+                said = self._report("api.x", "GET", "/", doc=doc)
+                self.assertIn("tls         terminated, every request "
+                              "blocked, 403", said)
+                self.assertTrue(said.endswith(
+                    "blocked, 403: brokered host allowed by a pattern"))
 
     def test_a_credential_that_cannot_be_read_is_said(self):
         said = "\n".join(report(self._policy(), "api.x",
@@ -1367,6 +1384,17 @@ class TestRulesDraft(unittest.TestCase):
         self.assertNotRegex(text, r"(?m)\s/p/[012]\s")
         self.assertRegex(text, r"(?m)\s/p/22\s")
         self.assertIn("# 3 more under * files.example /p/*\nblock", text)
+
+    def test_a_brokered_name_a_pattern_allows_is_blocked_by_host_too(self):
+        """A host line agrees with the request lines under it: decide
+        blocks every request a pattern or default allows a brokered name."""
+        before = _policy(self, credentials={"api.x": "k"})
+        after = _policy(self, default="allow", credentials={"api.x": "k"})
+        groups = self._groups((1, None, "api.x", None),
+                              (1, "GET", "api.x", "/"))
+        self.assertEqual(hut_rules.replay(before, after, groups), [])
+        self.assertEqual(hut_rules.decided(after, groups[0]),
+                         ("block", ("default",)))
 
     def test_the_replay_says_allowed_without_a_status(self):
         before = _policy(self)
@@ -3156,7 +3184,49 @@ with mock.patch.object(cli, "unit_netns", held):
                        "action": "allow"}, between)
         self.assertNotIn("a.example", json.dumps(between))
         self.assertEqual(host.calls, [])
-        self.assertFalse((hut.config / ".policy.json.new").exists())
+        self.assertFalse((hut.config / ".rules.json.new").exists())
+
+    def test_rules_stages_apart_from_an_allow_while_it_asks(self):
+        """An allow the loader refuses while rules waits at its question
+        unstages the policy's own staged file, never the draft's."""
+        spliced = self.policy.with_name("spliced.json")
+        spliced.write_text(_document("* pypi.org * allow",
+                                     "* *.apple.com * splice"))
+        hut, _ = self._create(policy=spliced)
+        self._requests(hut, (1, "GET", "a.example", "/x"))
+
+        def answer(_question):
+            with self.assertRaisesRegex(commands.HutError,
+                                        "inside splice"):
+                commands.allow("agent", "gs.apple.com", methods=[],
+                               paths=[], dirs=self.dirs,
+                               runner=self._host(), pause=self.fail)
+            return "y"
+        self.assertEqual(commands.rules(
+            "agent", dirs=self.dirs, environ=self.env, isatty=True,
+            runner=self._host(), edit=self._rewriter(self._set("/x",
+                                                               "allow")),
+            ask=answer, pause=self.fail, write=lambda _line: None),
+            commands.Applied(True))
+        self.assertIn('"path": "/x"', hut.policy.read_text())
+
+    def test_rules_interrupted_at_its_question_leaves_nothing(self):
+        hut, _ = self._create()
+        self._requests(hut, (1, "GET", "a.example", "/x"))
+
+        def interrupt(_question):
+            raise KeyboardInterrupt
+        before = hut.policy.read_text()
+        with self.assertRaises(KeyboardInterrupt):
+            commands.rules(
+                "agent", dirs=self.dirs, environ=self.env, isatty=True,
+                runner=self._host(), edit=self._rewriter(self._set(
+                    "/x", "allow")), ask=interrupt, pause=self.fail,
+                write=lambda _line: None)
+        self.assertEqual(hut.policy.read_text(), before)
+        self.assertEqual(sorted(p.name for p in hut.config.iterdir()),
+                         ["bundle.pem", "containers.conf", "hut.json",
+                          "policy.json", "prompt.sh", "seccomp.json"])
 
     def test_network_policy_writes_nothing_over_a_policy_changed_meanwhile(
             self):

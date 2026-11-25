@@ -41,10 +41,11 @@ def allow(doc, policy, host, methods=(), paths=()):
             "decrypted and a name let through is spliced: write a splice "
             "rule with moathut network-policy NAME")
     credential = policy.credential_for(host)
-    if credential and not paths:
+    if credential and (not paths or "*" in paths):
         raise AllowRefused(
-            f"{host} is brokered with {credential}, and a rule without "
-            "--path sends the key to every path")
+            f"{host} is brokered with {credential}, and a rule of every "
+            "path sends the key to every path: give --path a path or a "
+            "prefix")
     try:
         methods = list(dict.fromkeys(rule_method(m) for m in methods))
         paths = list(dict.fromkeys(rule_path(p) for p in paths))

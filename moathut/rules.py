@@ -61,6 +61,14 @@ def word(action, status):
     return "block" if status == BLOCK_STATUS else str(status)
 
 
+def keyless(policy, host, sole):
+    """Whether `sole` allows a brokered name by a pattern or `default`,
+    which never carries its key, so decide blocks every request to it,
+    403."""
+    return (sole is not None and sole.action == "allow" and sole.host != host
+            and policy.credential_for(host) is not None)
+
+
 def decided(policy, group):
     """(the draft's action word, the deciding rules' names) for a group,
     as the policy decides it now."""
@@ -68,6 +76,8 @@ def decided(policy, group):
         sole = policy.sole(group.host)
         if sole is None:
             return PER_REQUEST, ()
+        if keyless(policy, group.host, sole):
+            return word("block", BLOCK_STATUS), (sole.name,)
         return word(sole.action, sole.status), (sole.name,)
     d = policy.decide(group.method, group.host, group.path)
     names = (d.rule.name,) + ((d.rule_split.name,) if d.rule_split else ())
@@ -224,6 +234,8 @@ def outcome(policy, group):
     if group.method is None:
         if sole is None:
             return "per request"
+        if keyless(policy, group.host, sole):
+            return f"blocked {BLOCK_STATUS}"
         return "allowed" if sole.action == "allow" else (
             f"blocked {sole.status}")
     d = policy.decide(group.method, group.host, group.path)

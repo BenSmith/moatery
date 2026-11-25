@@ -614,6 +614,19 @@ class TestAnUnverifiableUpstreamIsBumpedWithA502(TerminationCase):
             status["drop_reasons"]["upstream certificate unverified"], 1)
         self.assertEqual(status["bumped"], 1)
 
+    def test_a_failed_dial_keeps_the_rule_that_allowed_the_name(self):
+        """The rule decided every request to the name before the dial
+        failed, so the refusal names it, as a request that failed would."""
+        mod = _mod()
+        origin = _Origin(self.origin_pem)
+        self.addCleanup(origin.close)
+        listener, out = self._listener(mod, origin, trust=False)
+        self._exchange(listener, origin)
+        bump = [line for line in out.getvalue().splitlines()
+                if line.startswith("bump ")]
+        self.assertEqual(len(bump), 1, out.getvalue())
+        self.assertIn('rule="* localhost *"', bump[0])
+
     def test_the_leaf_stays_in_the_working_set_not_the_denial_set(self):
         """The name was allowlisted; only the host was unreachable.
 
