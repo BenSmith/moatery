@@ -23,12 +23,14 @@ from moatery.broker_profiles import (BROKER_DEFAULT_AUTH_FORMAT,
                                      BROKER_DEFAULT_AUTH_HEADER)
 from moatery.inspect_document import (INSPECT_DIGEST_KEY,
                                       inspect_policy_digest)
-from moatery.inspect_policy import load_policy
+from moatery.inspect_document import host_matches, rule_host
+from moatery.inspect_policy import load_policy, policy_from_document
 from moatery.request_filter import (REQUEST_FILTERS_DIGEST_KEY,
                                     load_request_filters)
 from moatery.sd_notify import notify_ready
 
 from . import archive, credentials, document, ptyxis, record, seccomp
+from . import rules as hut_rules
 from .archive import ArchiveRefused
 from .credentials import CredentialError, brokering, describe
 from .document import AllowRefused
@@ -1096,13 +1098,87 @@ def edit_policy(name, *, dirs, environ, isatty, runner=run,
     once it loads. A copy that does not is opened again, if there is a
     terminal to ask on. None if it came back unchanged."""
     hut, settings = _inspected(name, dirs)
-    checked = _edited(hut.config / ".policy.json.edit",
-                      hut.policy.read_text(), "the policy",
-                      lambda text: _checked(hut, text, dirs),
+    original = hut.policy.read_text()
+    checked = _edited(hut.config / ".policy.json.edit", original,
+                      "the policy", lambda text: _checked(hut, text, dirs),
                       environ=environ, isatty=isatty, edit=edit, ask=ask)
     if checked is None:
         return None
     staged, broker = checked
+    _unchanged_since(hut, original, staged)
+    return _apply_policy(hut, settings, staged, broker, runner, pause)
+
+
+def _unchanged_since(hut, original, staged):
+    """Refuse, unstaging, if the policy on disk is no longer the one a
+    draft was made from: an `allow` or another edit while the editor was
+    open would be lost under it."""
+    if inspect_policy_digest(hut.policy.read_text()) != (
+            inspect_policy_digest(original)):
+        staged.unlink(missing_ok=True)
+        raise HutError("the policy changed while the draft was open, by "
+                       "an allow or another edit; nothing was written, so "
+                       "run it again to start from the policy as it is")
+
+
+def rules(name, narrow=None, *, dirs, environ, isatty, runner=run,
+          edit=subprocess.run, ask=input, pause=time.sleep, write=print):
+    """Open the hut's record, grouped by method, host and path, as a
+    draft of rules; write the rules the edited draft spells, once they
+    load, are replayed over the record and the user says yes. None if
+    nothing was applied."""
+    hut, settings = _inspected(name, dirs)
+    # Its question is asked at a terminal, and only there.
+    if not isatty:
+        raise HutError("rules needs a terminal, to ask before it applies; "
+                       "moathut network-policy edits the policy without "
+                       "one")
+    if narrow is not None:
+        try:
+            narrow = rule_host(narrow)
+        except ValueError as exc:
+            raise HutError(f"rules: {exc}") from None
+    original = hut.policy.read_text()
+    try:
+        doc = json.loads(original)
+        policy = policy_from_document(doc)
+    except ValueError as exc:
+        raise HutError(f"policy: {exc}") from None
+    grouped = hut_rules.groups(doc for path in record.records(hut.record)
+                               for doc in record.lines(path))
+    shown = grouped if narrow is None else [
+        g for g in grouped if host_matches(narrow, g.host)]
+    if not shown:
+        write(f"hut {name}: its record holds no request"
+              + ("" if narrow is None else f" to {narrow}"))
+        return None
+    text, drafted = hut_rules.draft(policy, grouped, narrow)
+
+    def check(edited):
+        try:
+            new = hut_rules.written(doc, edited, drafted, grouped)
+        except ValueError as exc:
+            raise HutError(f"rules: {exc}") from None
+        if new is None:
+            return None
+        return _checked(hut, document.dumps(new), dirs)
+    checked = _edited(hut.config / ".rules.edit", text, "the policy",
+                      check, environ=environ, isatty=isatty, edit=edit,
+                      ask=ask)
+    if checked is None:
+        return None
+    staged, broker = checked
+    try:
+        after = load_policy(staged)
+    except (OSError, ValueError) as exc:
+        staged.unlink(missing_ok=True)
+        raise HutError(f"policy: {exc}") from None
+    for line in hut_rules.said(hut_rules.replay(policy, after, grouped)):
+        write(line)
+    if ask("apply? [y/N] ").strip().lower() not in ("y", "yes"):
+        staged.unlink(missing_ok=True)
+        return None
+    _unchanged_since(hut, original, staged)
     return _apply_policy(hut, settings, staged, broker, runner, pause)
 
 

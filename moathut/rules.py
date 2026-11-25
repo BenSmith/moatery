@@ -1,0 +1,257 @@
+"""`moathut rules`: a hut's record, grouped by request, as a draft of
+rules; the rules an edited draft spells; and what they would change.
+
+Every line's action and its `decided by` come from the policy, by the
+inspector's own `decide` and `sole`, never from the record: what was done
+then is the record's, and what would be done now is this.
+"""
+
+from collections import Counter, defaultdict
+from typing import NamedTuple
+
+from moatery.inspect_document import (BLOCK_STATUS, host_matches,
+                                      parse_rule, path_readings)
+
+# How many of one host's groups under one rule a draft shows; the rest
+# fold into one `#` line, which writes nothing.
+FOLD = 20
+
+# What a draft's host line, whose requests no one rule decides, shows as
+# its action.
+PER_REQUEST = "?"
+
+_HEADER = ("action", "method", "host", "path", "n", "decided by")
+
+
+class Group(NamedTuple):
+    """The record's lines for one method, host and path; a line with a
+    host alone (a splice, a close, a bump) has method and path None."""
+
+    method: str | None
+    host: str
+    path: str | None
+    n: int
+
+    @property
+    def fields(self):
+        return (self.method or "-", self.host, self.path or "-")
+
+
+def groups(docs):
+    """The record's groups, sorted by host, then path, then method."""
+    counts = Counter()
+    for doc in docs:
+        host = doc.get("host")
+        if not isinstance(host, str) or not host:
+            continue
+        method, path = doc.get("method"), doc.get("path")
+        if isinstance(method, str) and method and isinstance(path, str):
+            counts[(method, host, path)] += 1
+        else:
+            counts[(None, host, None)] += 1
+    return sorted((Group(*key, n) for key, n in counts.items()),
+                  key=lambda g: (g.host, g.path or "", g.method or ""))
+
+
+def word(action, status):
+    """An action as a draft spells it: `allow`, `splice`, `block` for a
+    403, and a block's status for any other."""
+    if action != "block":
+        return action
+    return "block" if status == BLOCK_STATUS else str(status)
+
+
+def decided(policy, group):
+    """(the draft's action word, the deciding rules' names) for a group,
+    as the policy decides it now."""
+    if group.method is None:
+        sole = policy.sole(group.host)
+        if sole is None:
+            return PER_REQUEST, ()
+        return word(sole.action, sole.status), (sole.name,)
+    d = policy.decide(group.method, group.host, group.path)
+    names = (d.rule.name,) + ((d.rule_split.name,) if d.rule_split else ())
+    return word(d.action, d.status), names
+
+
+def _own(group, name):
+    """Whether a rule's name is the group's own line."""
+    return name == " ".join(
+        "*" if f == "-" else f for f in group.fields)
+
+
+def draft(policy, all_groups, narrow=None):
+    """The draft's text, and its lines as (action, method, host, path)
+    words, which a line left alone repeats. `narrow` is a host or
+    pattern the draft is limited to."""
+    shown = [g for g in all_groups
+             if narrow is None or host_matches(narrow, g.host)]
+    rows, folded = [], defaultdict(list)
+    by_rule = defaultdict(list)
+    for g in shown:
+        action, names = decided(policy, g)
+        by_rule[(g.host, names[:1])].append((g, action, names))
+    keep = set()
+    for (host, names), members in by_rule.items():
+        members = sorted(members, key=lambda m: -m[0].n)
+        keep.update(m[0] for m in members[:FOLD])
+        if len(members) > FOLD:
+            folded[host].append(
+                f"# {len(members) - FOLD} more under "
+                f"{names[0] if names else 'their own requests'}")
+    for g in shown:
+        if g not in keep:
+            continue
+        action, names = decided(policy, g)
+        by = " ".join(n for n in names if not _own(g, n)) if names else (
+            "each request")
+        rows.append(((action, *g.fields), g.n, by))
+    # The header's `# ` is the action column's, so a line's words sit
+    # under their headings.
+    heads = ("# " + _HEADER[0],) + _HEADER[1:4]
+    widths = [max([len(heads[i])] + [len(r[0][i]) for r in rows])
+              for i in range(4)]
+    nwidth = max([1] + [len(str(r[1])) for r in rows])
+    lines = ["  ".join(h.ljust(w) for h, w in zip(heads, widths))
+             + f"  {'n':>{nwidth}}  {_HEADER[5]}"]
+    last_host = None
+    for words, n, by in rows:
+        host = words[2]
+        if last_host is not None and host != last_host:
+            lines += folded.pop(last_host, [])
+        last_host = host
+        lines.append(("  ".join(f.ljust(w) for f, w in zip(words, widths))
+                      + f"  {n:>{nwidth}}  {by}").rstrip())
+    if last_host is not None:
+        lines += folded.pop(last_host, [])
+    for rest in folded.values():
+        lines += rest
+    lines.append("#")
+    lines.append("# Change a line's action, or widen its host (to *.SUFFIX)")
+    lines.append("# or path (to a PREFIX/*) or any of the three (to *), and")
+    lines.append("# it is written as a rule. A line left alone or deleted")
+    lines.append("# writes nothing. An action is allow, block (a 403), a")
+    lines.append("# block's status (202), or splice; - is *.")
+    return "\n".join(lines) + "\n", {r[0] for r in rows}
+
+
+def _rule_of(words, all_groups):
+    """The rule a changed line spells, as a table, or ValueError."""
+    action, method, host, path = ("*" if w == "-" else w for w in words)
+    table = {"method": method, "host": host, "path": path}
+    if action.isdigit():
+        table.update(action="block", status=int(action))
+    else:
+        table["action"] = action
+    rule = parse_rule(table)
+    if not any(_covers(rule, g) for g in all_groups):
+        raise ValueError(
+            f"{' '.join(words)}: rule {rule.name} matches no request in "
+            f"the record; a rule for requests never seen is written with "
+            f"moathut network-policy")
+    return rule
+
+
+def _covers(rule, group):
+    if group.method is None:
+        return rule.whole_host and host_matches(rule.host, group.host)
+    return any(rule.matches(group.method, group.host, reading)
+               for reading in path_readings(group.path))
+
+
+def written(doc, text, original, all_groups):
+    """The document with the rules the edited draft `text` spells, or
+    None if it spells none; ValueError naming a line refused. `original`
+    is the draft's own lines' words."""
+    rules = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        words = stripped.split()
+        if len(words) < 4:
+            raise ValueError(
+                f"line {number}: {stripped!r} is not ACTION METHOD HOST "
+                f"PATH")
+        words = tuple(words[:4])
+        if words in original:
+            continue
+        try:
+            rule = _rule_of(words, all_groups)
+        except ValueError as exc:
+            raise ValueError(f"line {number}: {exc}") from None
+        made = [rule]
+        split = path_readings(rule.path)[-1]
+        if split != rule.path:
+            made.append(rule._replace(path=split))
+        for r in made:
+            held = rules.get(r[:3])
+            if held is not None and held[1:] != (r.action, r.status):
+                raise ValueError(
+                    f"line {number}: rule {r.name} is written {held[0]} "
+                    f"and {word(r.action, r.status)}; one method, host "
+                    f"and path is one rule")
+            rules[r[:3]] = (word(r.action, r.status), r.action, r.status)
+    if not rules:
+        return None
+    doc = dict(doc)
+    tables = []
+    for table in doc.get("rules") or []:
+        try:
+            key = parse_rule(table)[:3]
+        except ValueError:
+            key = None
+        if key not in rules:
+            tables.append(table)
+    for (method, host, path), (_w, action, status) in rules.items():
+        table = {"method": method, "host": host, "path": path,
+                 "action": action}
+        if action == "block" and status != BLOCK_STATUS:
+            table["status"] = status
+        tables.append(table)
+    doc["rules"] = tables
+    return doc
+
+
+def outcome(policy, group):
+    """What happens to a group's requests: `allowed`, `blocked STATUS`,
+    `spliced`, or, for a host line no one rule decides, `per request`.
+    An allowed request's status is the origin's, which no replay can
+    know."""
+    sole = policy.sole(group.host)
+    if sole is not None and sole.action == "splice":
+        return "spliced"
+    if group.method is None:
+        if sole is None:
+            return "per request"
+        return "allowed" if sole.action == "allow" else (
+            f"blocked {sole.status}")
+    d = policy.decide(group.method, group.host, group.path)
+    return f"blocked {d.status}" if d.blocked else "allowed"
+
+
+def replay(before, after, all_groups):
+    """(n, method, where, before, after) for each group whose outcome
+    the new policy changes, the most frequent first."""
+    changed = []
+    for g in all_groups:
+        was, now = outcome(before, g), outcome(after, g)
+        if was != now:
+            where = g.host + (g.path or "")
+            changed.append((g.n, g.method or "-", where, was, now))
+    return sorted(changed, key=lambda c: (-c[0], c[2], c[1]))
+
+
+def said(changes, width=48):
+    """The replay as lines."""
+    if not changes:
+        return ["no request in the record would be decided differently"]
+    nwidth = max(len(str(c[0])) for c in changes)
+    mwidth = max(len(c[1]) for c in changes)
+    lines = []
+    for n, method, where, was, now in changes:
+        if len(where) > width:
+            where = where[:width - 3] + "..."
+        lines.append(f"{n:>{nwidth}}  {method:<{mwidth}}  {where:<{width}}"
+                     f"  {was} -> {now}")
+    return lines

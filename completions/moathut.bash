@@ -88,7 +88,7 @@ _moathut() {
     case $command in
         "")
             options="--version"
-            names="create enter cp log explain allow network-policy
+            names="create enter cp log explain allow rules network-policy
                 request-filters stop rm ls credential ptyxis" ;;
         create)
             options="--network-policy --image --mount --autostart --seccomp
@@ -117,7 +117,7 @@ _moathut() {
         explain | allow)
             options="--method --path"
             ((n == 0)) && names=$(_moathut_huts) ;;
-        network-policy | request-filters | stop)
+        rules | network-policy | request-filters | stop)
             ((n == 0)) && names=$(_moathut_huts) ;;
         rm)
             options="--home"

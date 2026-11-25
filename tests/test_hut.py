@@ -41,6 +41,7 @@ from moatery.inspect_document import RequestFilter, RequestFilters
 from moatery.inspect_policy import load_policy
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY
 from moathut import commands, document, netns, record, seccomp
+from moathut import rules as hut_rules
 from moathut.explain import report
 from moathut.cli import main, parse
 from moathut.credentials import (Broker, Credential, CredentialError,
@@ -1310,6 +1311,75 @@ class TestRecordReading(unittest.TestCase):
                          ["h3.example", "h4.example", "new.example"]
                          + [f"r{i}.example" for i in range(9)]
                          + ["cut.example"])
+
+
+class TestRulesDraft(unittest.TestCase):
+    """The draft `moathut rules` opens: the record grouped by request,
+    each line's action and `decided by` from the policy now."""
+
+    def _groups(self, *lines):
+        return hut_rules.groups(
+            _line(host=host, method=method, path=path)
+            for n, method, host, path in lines for _ in range(n))
+
+    def test_groups_are_counted_and_sorted_by_host_path_method(self):
+        groups = self._groups((2, "POST", "b.example", "/a"),
+                              (1, "GET", "b.example", "/a"),
+                              (3, "GET", "a.example", "/z"),
+                              (1, None, "a.example", None),
+                              (1, "GET", None, "/"))
+        self.assertEqual([(g.method, g.host, g.path, g.n) for g in groups],
+                         [(None, "a.example", None, 1),
+                          ("GET", "a.example", "/z", 3),
+                          ("GET", "b.example", "/a", 1),
+                          ("POST", "b.example", "/a", 2)])
+
+    def test_a_host_line_shows_sole_or_that_requests_decide(self):
+        policy = _policy(self, "* *.apple.com * splice",
+                         "GET forge.local /x allow")
+        groups = self._groups((1, None, "gs.apple.com", None),
+                              (1, None, "forge.local", None))
+        text, _ = hut_rules.draft(policy, groups)
+        self.assertRegex(text, r"(?m)^splice\s+-\s+gs\.apple\.com\s+-\s+"
+                               r"1\s+\* \*\.apple\.com \*$")
+        self.assertRegex(text, r"(?m)^\?\s+-\s+forge\.local\s+-\s+1\s+"
+                               r"each request$")
+
+    def test_a_split_names_both_rules(self):
+        policy = _policy(self, "* a.example /a/* allow")
+        text, _ = hut_rules.draft(
+            policy, self._groups((1, "GET", "a.example", "/a%2Fb")))
+        self.assertRegex(text, r"(?m)^block\s+GET\s+a\.example\s+/a%2Fb"
+                               r"\s+1\s+default \* a\.example /a/\*$")
+
+    def test_a_block_with_another_status_shows_the_status(self):
+        policy = _policy(self, "POST *.example /logs block 202")
+        text, _ = hut_rules.draft(
+            policy, self._groups((1, "POST", "i.example", "/logs")))
+        self.assertRegex(text, r"(?m)^202\s+POST\s+i\.example")
+
+    def test_a_host_and_its_rule_show_the_twenty_with_most_lines(self):
+        groups = self._groups(*((i + 1, "GET", "files.example", f"/p/{i}")
+                                for i in range(23)),
+                              (1, "GET", "other.example", "/"))
+        policy = _policy(self, "* files.example /p/* allow")
+        text, _ = hut_rules.draft(policy, groups)
+        self.assertNotRegex(text, r"(?m)\s/p/[012]\s")
+        self.assertRegex(text, r"(?m)\s/p/22\s")
+        self.assertIn("# 3 more under * files.example /p/*\nblock", text)
+
+    def test_the_replay_says_allowed_without_a_status(self):
+        before = _policy(self)
+        after = _policy(self, "* a.example * allow",
+                        "* *.apple.com * splice")
+        groups = self._groups((2, "GET", "a.example", "/"),
+                              (1, None, "gs.apple.com", None),
+                              (1, "GET", "b.example", "/"))
+        self.assertEqual(hut_rules.replay(before, after, groups), [
+            (2, "GET", "a.example/", "blocked 403", "allowed"),
+            (1, "-", "gs.apple.com", "blocked 403", "spliced")])
+        self.assertEqual(hut_rules.said([]), [
+            "no request in the record would be decided differently"])
 
 
 class FakeHost:
@@ -2879,6 +2949,246 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertNotIn("--broker", hut.inspect_file.read_text())
         self.assertIn(["systemctl", "--user", "stop", hut.broker_service],
                       host.calls)
+
+    def _requests(self, hut, *lines):
+        """The hut's record, holding each (n, method, host, path) n
+        times; a method and path None is a connection's line."""
+        hut.record.write_text("".join(
+            json.dumps(_line(host=host, method=method, path=path,
+                             decision="blocked", reason=DROP_BLOCKED))
+            + "\n" for n, method, host, path in lines for _ in range(n)))
+
+    def _rewriter(self, *edits, seen=None):
+        """An editor applying each edit to the draft it is opened on."""
+        edits = list(edits)
+
+        def edit(argv):
+            draft = Path(argv[-1])
+            text = draft.read_text()
+            if seen is not None:
+                seen.append(text)
+            draft.write_text(edits.pop(0)(text))
+            return subprocess.CompletedProcess(argv, 0)
+        return edit
+
+    def _rules(self, edit, *, answers=("y",), host=None, narrow=None,
+               written=None, isatty=True):
+        answers = list(answers)
+        return commands.rules(
+            "agent", narrow, dirs=self.dirs, environ=self.env,
+            isatty=isatty, runner=host or self._host(), edit=edit,
+            ask=lambda _q: answers.pop(0), pause=self.fail,
+            write=(written.append if written is not None
+                   else lambda _line: None))
+
+    @staticmethod
+    def _set(path, action):
+        """An edit setting the action of the draft line for `path`."""
+        def edit(text):
+            return re.sub(rf"^\S+(\s+\S+\s+\S+\s+{re.escape(path)}\s)",
+                          rf"{action}\1", text, count=1, flags=re.M)
+        return edit
+
+    def test_rules_opens_the_record_as_a_draft_and_applies_a_change(self):
+        hut, _ = self._create()
+        self._requests(hut, (4, "GET", "pypi.org", "/simple/"),
+                       (12, "POST", "intake.example", "/logs"),
+                       (1, None, "evil.example", None))
+        seen, written, host = [], [], self._host()
+        self.assertEqual(
+            self._rules(self._rewriter(self._set("/logs", "202"),
+                                       seen=seen),
+                        written=written, host=host),
+            commands.Applied(True))
+        (draft,) = seen
+        self.assertRegex(draft, r"(?m)^# action\s+method\s+host\s+path"
+                                r"\s+n\s+decided by$")
+        self.assertRegex(draft, r"(?m)^allow\s+GET\s+pypi\.org\s+"
+                                r"/simple/\s+4\s+\* pypi\.org \*$")
+        self.assertRegex(draft, r"(?m)^block\s+POST\s+intake\.example\s+"
+                                r"/logs\s+12\s+default$")
+        self.assertRegex(draft, r"(?m)^block\s+-\s+evil\.example\s+-"
+                                r"\s+1\s+default$")
+        self.assertEqual(len(written), 1)
+        self.assertRegex(written[0], r"^12\s+POST\s+intake\.example/logs"
+                                     r"\s+blocked 403 -> blocked 202$")
+        self.assertIn({"method": "POST", "host": "intake.example",
+                       "path": "/logs", "action": "block", "status": 202},
+                      json.loads(hut.policy.read_text())["rules"])
+        self.assertEqual(self._reloads(host), [hut.resolve_service,
+                                               hut.inspect_service])
+        self.assertNotIn(".rules.edit",
+                         [p.name for p in hut.config.iterdir()])
+
+    def test_rules_writes_a_widened_line_and_never_a_broader_rule(self):
+        hut, _ = self._create()
+        self._requests(hut, (2, "GET", "files.pythonhosted.org", "/p/a"),
+                       (1, "GET", "files.pythonhosted.org", "/p/b"))
+        before = json.loads(hut.policy.read_text())["rules"]
+
+        def widen(text):
+            return re.sub(r"(?m)^block\s+GET\s+files\S+\s+/p/a\s.*$",
+                          "allow - *.pythonhosted.org /p/*", text)
+        self._rules(self._rewriter(widen))
+        rules = json.loads(hut.policy.read_text())["rules"]
+        self.assertEqual(rules, before + [
+            {"method": "*", "host": "*.pythonhosted.org", "path": "/p/*",
+             "action": "allow"}])
+
+    def test_rules_left_alone_or_deleted_writes_nothing(self):
+        hut, _ = self._create()
+        self._requests(hut, (1, "GET", "a.example", "/"),
+                       (1, "GET", "b.example", "/"))
+        before = hut.policy.read_text()
+        host = self._host()
+        self.assertIsNone(self._rules(self._rewriter(lambda t: t),
+                                      host=host))
+
+        def drop_a(text):
+            return re.sub(r"(?m)^.*a\.example.*\n", "", text)
+        self.assertIsNone(self._rules(self._rewriter(drop_a), host=host))
+        self.assertEqual(hut.policy.read_text(), before)
+        self.assertEqual(host.calls, [])
+
+    def test_rules_asks_and_a_no_writes_nothing(self):
+        hut, _ = self._create()
+        self._requests(hut, (1, "GET", "a.example", "/x"))
+        before = hut.policy.read_text()
+        host = self._host()
+        self.assertIsNone(self._rules(self._rewriter(self._set("/x",
+                                                               "allow")),
+                                      answers=("",), host=host))
+        self.assertEqual(hut.policy.read_text(), before)
+        self.assertEqual(host.calls, [])
+        self.assertEqual(sorted(p.name for p in hut.config.iterdir()),
+                         ["bundle.pem", "containers.conf", "hut.json",
+                          "policy.json", "prompt.sh", "seccomp.json"])
+
+    def test_rules_reopens_a_draft_that_does_not_load(self):
+        """A rule for requests never seen, a line too short to read, two
+        actions for one rule, and a rule the loader refuses: each is
+        refused and the draft opened again."""
+        hut, _ = self._create()
+        self._requests(hut, (1, "GET", "a.example", "/x"),
+                       (1, "GET", "a.example", "/y"))
+        bad = (lambda t: t + "allow GET never.example /\n",
+               lambda t: t + "allow GET\n",
+               lambda t: t + "allow - a.example *\nblock - a.example *\n",
+               lambda t: t + "allow GET a.example /x/./y\n")
+        def mended(text):
+            """The draft without what was added under its notes, and the
+            /x line allowed."""
+            notes = "- is *.\n"
+            return self._set("/x", "allow")(text.split(notes)[0] + notes)
+        before = hut.policy.read_text()
+        for edit, words in zip(bad, ("matches no request", "is not ACTION",
+                                     "written allow and block",
+                                     "'/x/y'")):
+            with self.subTest(words), mock.patch("sys.stderr") as err:
+                self.assertIsNone(self._rules(
+                    self._rewriter(edit, mended), answers=("", "n")))
+                said = "".join(c.args[0] for c in err.write.call_args_list)
+                self.assertIn(words, said)
+            self.assertEqual(hut.policy.read_text(), before)
+        self.assertEqual(self._rules(self._rewriter(edit, mended),
+                                     answers=("", "y")),
+                         commands.Applied(True))
+        self.assertIn('"path": "/x"', hut.policy.read_text())
+
+    def test_rules_writes_both_readings_of_an_encoded_slash(self):
+        hut, _ = self._create()
+        self._requests(hut, (1, "GET", "a.example", "/a%2Fb"))
+        self._rules(self._rewriter(self._set("/a%2Fb", "allow")))
+        rules = json.loads(hut.policy.read_text())["rules"]
+        self.assertIn({"method": "GET", "host": "a.example",
+                       "path": "/a%2Fb", "action": "allow"}, rules)
+        self.assertIn({"method": "GET", "host": "a.example",
+                       "path": "/a/b", "action": "allow"}, rules)
+
+    def test_rules_narrowed_to_a_host_still_replays_every_group(self):
+        hut, _ = self._create()
+        self._requests(hut, (1, "GET", "x.a.example", "/"),
+                       (3, "GET", "b.example", "/"))
+        seen, written = [], []
+
+        def widen(text):
+            return re.sub(r"(?m)^block\s+GET\s+x\.a\.example\s+/\s.*$",
+                          "allow GET * /", text)
+        self._rules(self._rewriter(widen, seen=seen), narrow="*.a.example",
+                    written=written)
+        self.assertIn("x.a.example", seen[0])
+        self.assertNotIn("b.example ", seen[0])
+        self.assertEqual([w.split()[:2] for w in written],
+                         [["3", "GET"], ["1", "GET"]])
+        with self.assertRaisesRegex(commands.HutError, "rules: host"):
+            self._rules(self.fail, narrow="a.*.example")
+
+    def test_rules_with_no_request_opens_nothing(self):
+        self._create()
+        written = []
+        self.assertIsNone(self._rules(self.fail, written=written))
+        self.assertEqual(written, ["hut agent: its record holds no "
+                                   "request"])
+
+    def test_rules_needs_a_terminal(self):
+        hut, _ = self._create()
+        self._requests(hut, (1, "GET", "a.example", "/"))
+        with self.assertRaisesRegex(commands.HutError, "needs a terminal"):
+            self._rules(self.fail, isatty=False)
+
+    def test_rules_writes_nothing_over_a_policy_changed_meanwhile(self):
+        """An allow while the editor was open would be lost under the
+        draft, so the draft is refused, not written over it."""
+        hut, _ = self._create()
+        self._requests(hut, (1, "GET", "a.example", "/x"))
+        host = self._host()
+
+        def meanwhile(text):
+            commands.allow("agent", "b.example", methods=[], paths=[],
+                           dirs=self.dirs, runner=self._host(),
+                           pause=self.fail)
+            return self._set("/x", "allow")(text)
+        with self.assertRaisesRegex(commands.HutError,
+                                    "changed while the draft was open"):
+            self._rules(self._rewriter(meanwhile), host=host)
+        between = json.loads(hut.policy.read_text())["rules"]
+        self.assertIn({"method": "*", "host": "b.example", "path": "*",
+                       "action": "allow"}, between)
+        self.assertNotIn("a.example", json.dumps(between))
+        self.assertEqual(host.calls, [])
+        self.assertFalse((hut.config / ".policy.json.new").exists())
+
+    def test_network_policy_writes_nothing_over_a_policy_changed_meanwhile(
+            self):
+        hut, _ = self._create()
+
+        def edit(argv):
+            commands.allow("agent", "b.example", methods=[], paths=[],
+                           dirs=self.dirs, runner=self._host(),
+                           pause=self.fail)
+            Path(argv[-1]).write_text(_document("* c.example * allow"))
+            return subprocess.CompletedProcess(argv, 0)
+        with self.assertRaisesRegex(commands.HutError,
+                                    "changed while the draft was open"):
+            self._edit(edit)
+        self.assertIn("b.example", hut.policy.read_text())
+        self.assertNotIn("c.example", hut.policy.read_text())
+        self.assertFalse((hut.config / ".policy.json.new").exists())
+
+    def test_the_command_line_takes_rules(self):
+        from moathut import cli
+        args = parse(["rules", "agent", "*.example.com"])
+        self.assertEqual((args.name, args.host), ("agent", "*.example.com"))
+        self.assertIsNone(parse(["rules", "agent"]).host)
+        with mock.patch.object(cli, "rules",
+                               return_value=commands.Applied(True)) as run, \
+                mock.patch("sys.stdout") as out:
+            cli.run_command(args, tool=(), environ=self.env, cwd=self.home,
+                            isatty=True)
+        self.assertEqual(run.call_args.args, ("agent", "*.example.com"))
+        self.assertTrue(run.call_args.kwargs["isatty"])
+        said = "".join(c.args[0] for c in out.write.call_args_list)
+        self.assertIn("hut agent: rules written", said)
 
     def test_enter_starts_a_listener_that_is_not_running(self):
         """Nothing requires them, so the workload starts without them."""

@@ -11,13 +11,13 @@ from .commands import (DEFAULT_IMAGE, DEFAULT_LIBEXEC, HutError, allow, cp,
                        create, credential_add, credential_ls, credential_rm,
                        edit_policy, edit_request_filters, enter, explain,
                        log, ls, ptyxis_add, ptyxis_remove, refused, rm,
-                       stop, unit_exec, unit_netns, unit_rotate,
+                       rules, stop, unit_exec, unit_netns, unit_rotate,
                        unit_sudoers)
 from .netns import NetnsError
 from .paths import user_dirs
 from .process import CommandFailed
 
-PUBLIC = ("{create,enter,cp,log,explain,allow,network-policy,"
+PUBLIC = ("{create,enter,cp,log,explain,allow,rules,network-policy,"
           "request-filters,stop,rm,ls,credential,ptyxis}")
 
 # The release's VERSION, which the RPM installs beside the package.
@@ -104,6 +104,13 @@ def build_parser():
                    help="a path the host is allowed, or a prefix ending "
                         "/*, which matches it and everything under it; "
                         "repeatable")
+    p = sub.add_parser("rules",
+                       help="edit a hut's rules from what its record "
+                            "holds, in $EDITOR; asks before it applies")
+    p.add_argument("name")
+    p.add_argument("host", nargs="?",
+                   help="only the requests to this host, or a *.SUFFIX "
+                        "pattern")
     p = sub.add_parser("network-policy",
                        help="edit a hut's policy in $EDITOR; its "
                             "listeners reload")
@@ -287,6 +294,10 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
                  "its policy allows that already",
                  allow(args.name, args.host, methods=args.method,
                        paths=args.path, dirs=dirs))
+    elif args.command == "rules":
+        _applied(args.name, "rules written", "policy unchanged",
+                 rules(args.name, args.host, dirs=dirs, environ=environ,
+                       isatty=isatty))
     elif args.command == "network-policy":
         _applied(args.name, "policy replaced", "policy unchanged",
                  edit_policy(args.name, dirs=dirs, environ=environ,

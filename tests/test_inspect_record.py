@@ -715,6 +715,39 @@ class TestARefusalIsRecorded(_Records):
         self.assertIsNone(records[0]["upstream"])
 
 
+class TestTheReplayAgreesWithTheInspector(_Records):
+    """`moathut rules` replays the record through the same decide the
+    listener asked, so each line the listener wrote is one the replay
+    gives the same outcome."""
+
+    POLICY = ("* ok.example /a/* allow", "* ok.example /a%2Fb block 202",
+              "POST *.datadoghq.com /api/v2/logs block 202",
+              "GET ok.example /x block 451")
+
+    def test_each_line_replays_to_what_the_listener_did(self):
+        from moathut import rules as hut_rules
+        policy = rules_policy(*self.POLICY)
+        feeds = (b"GET /a/b HTTP/1.1\r\nHost: ok.example\r\n\r\n",
+                 b"GET /a%2Fb HTTP/1.1\r\nHost: ok.example\r\n\r\n",
+                 b"GET /x HTTP/1.1\r\nHost: ok.example\r\n\r\n",
+                 b"GET / HTTP/1.1\r\nHost: nobody.example\r\n\r\n",
+                 b"POST /api/v2/logs HTTP/1.1\r\nHost: in.datadoghq.com\r\n"
+                 b"Content-Length: 2\r\n\r\n{}")
+        for feed in feeds:
+            self._drive(feed, policy=policy, origin=self._origin())
+        records = self._records()
+        self.assertEqual(len(records), len(feeds))
+        for rec in records:
+            (group,) = hut_rules.groups([rec])
+            said = ("allowed" if rec["decision"] == "allowed"
+                    else f"blocked {rec['status']}")
+            with self.subTest(path=rec["path"]):
+                self.assertEqual(hut_rules.outcome(policy, group), said)
+        self.assertEqual(
+            sorted(r["status"] for r in records if r["decision"] ==
+                   "blocked"), [202, 403, 403, 451])
+
+
 class TestAHeadThatCouldNotBeRead(_Records):
 
     def test_it_is_recorded_with_no_host_and_no_path(self):
