@@ -3,7 +3,7 @@
 One address per family, from the command line, for every name but the
 static ones: a name the static map carries is answered from the map, with
 the addresses the workload's filter admits for it. The inspector's policy
-is read to count, never to answer: a query for a name no list admits is
+is read to count, never to answer: a query for a name no rule names is
 the signature of something encoding data into names, and it is answered
 exactly like any other.
 """
@@ -22,8 +22,8 @@ RESOLVE_TTL = 3600
 class Policy:
     """The responder's answers, fixed at start.
 
-    `admits` is the inspector's own question, whether a name is on any list
-    (inspect_policy.Policy.admits), so the two cannot disagree about what
+    `listed` is the inspector's own question, whether a rule names a name
+    (inspect_policy.Policy.listed), so the two cannot disagree about what
     is listed. With no v6 address an AAAA gets an empty answer: an address
     the redirect does not cover would send the workload's client to a
     listener that is not there, and a dual-stack client falls back to v4
@@ -35,22 +35,22 @@ class Policy:
     refused. Its keys are normalised, and a name in it is on a list.
     """
 
-    def __init__(self, address, address6=None, admits=None,
+    def __init__(self, address, address6=None, listed=None,
                  ttl=RESOLVE_TTL, static=None):
         self.address = address
         self.address6 = address6
-        self._admits = admits
+        self._listed = listed
         self.ttl = ttl
         self.static = {normalize_hostname(name): tuple(addresses)
                        for name, addresses in (static or {}).items()}
 
-    def readmit(self, admits):
-        """Count against another document's lists from the next query."""
-        self._admits = admits
+    def relist(self, listed):
+        """Count against another document's rules from the next query."""
+        self._listed = listed
 
     def on_a_list(self, name: str) -> bool:
         return name in self.static or (
-            self._admits is not None and self._admits(name))
+            self._listed is not None and self._listed(name))
 
     def answers(self, name, qtype):
         """The addresses an A or AAAA is answered with, and their source.

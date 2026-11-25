@@ -30,8 +30,9 @@ from pathlib import Path
 from moatery import egress_record
 from moatery.egress_plane import CLEARTEXT, TLS, plane_for_port
 from moatery.egress_record import (
-    DROP_NOT_ALLOWLISTED,
+    DROP_BLOCKED,
     DROP_NOT_TLS,
+    DROP_READINGS_SPLIT,
     DROP_UNREADABLE_REQUEST,
     LOG_ID_FIELD,
     LOG_REQ_FIELD,
@@ -41,10 +42,13 @@ from moatery.egress_record import (
     format_endpoint,
 )
 from moatery.inspect_listener import Listener
-from moatery.inspect_policy import Policy
+from tests.policy_document import policy as rules_policy
 
 ID = re.compile(r"\bid=([0-9a-f]{12})\b")
 REQ = re.compile(r"\breq=(\d+)\b")
+
+# A policy allowing every request to one name, and nothing else.
+OK = rules_policy("* ok.example * allow")
 
 # The two ends the tests accept on, one per plane.
 CLEARTEXT_LOCAL = ("198.18.1.1", CLEARTEXT.inspect_port)
@@ -78,7 +82,7 @@ class _Harness(unittest.TestCase):
         b.settimeout(3.0)
         return a, b
 
-    def _serve(self, feed, *, local=CLEARTEXT_LOCAL, hosts=(),
+    def _serve(self, feed, *, local=CLEARTEXT_LOCAL, rules=(),
                peer=("192.0.2.1", 1024)):
         """One connection, driven through _serve — the function _handle's
         thread calls, so the lines are the real ones and the assertion is not
@@ -86,7 +90,7 @@ class _Harness(unittest.TestCase):
         out = io.StringIO()
         listener = Listener(
             [_listener_with(local)], out,
-            policy=Policy(tls="splice", hosts=tuple(hosts)))
+            policy=rules_policy(*rules))
         ours, guest = self._pair()
         guest.sendall(feed)
         guest.shutdown(socket.SHUT_WR)
@@ -119,7 +123,7 @@ class TestEveryLineCarriesTheId(_Harness):
                 socket, "create_connection", side_effect=dial):
             log = self._serve(
                 b"GET / HTTP/1.1\r\nHost: ok.example\r\nConnection: close\r\n\r\n",
-                hosts=("ok.example",))
+                rules=("* ok.example * allow",))
         self.assertIn("forward ", log)
         self.assertRegex(log, ID)
 
@@ -485,7 +489,7 @@ class _Records(_Harness):
         out = io.StringIO()
         listener = Listener(
             [_listener_with(local)], out,
-            policy=policy or Policy(tls="splice", hosts=()),
+            policy=policy or rules_policy(),
             record_path=self.path)
         ours, guest = self._pair()
         guest.sendall(feed)
@@ -522,7 +526,7 @@ class TestTheRecordOfAnAllowedRequest(_Records):
         _log, records = self._drive(
             b"GET /v1/messages?stream=true HTTP/1.1\r\nHost: ok.example\r\n"
             b"Connection: close\r\n\r\n",
-            policy=Policy(tls="splice", hosts=("ok.example",)),
+            policy=OK,
             origin=self._origin())
         self.assertEqual(len(records), 1, records)
         return records[0]
@@ -535,9 +539,16 @@ class TestTheRecordOfAnAllowedRequest(_Records):
 
     def test_the_decision_and_mode(self):
         rec = self._one()
-        self.assertEqual(rec["decision"], "forward")
+        self.assertEqual(rec["decision"], "allowed")
         self.assertEqual(rec["mode"], "forward")
         self.assertEqual(rec["plane"], "cleartext")
+
+    def test_the_rule_that_decided_is_named(self):
+        """By its method, host and path, as the record's reader names it;
+        one reading, so no split."""
+        rec = self._one()
+        self.assertEqual(rec["rule"], "* ok.example *")
+        self.assertIsNone(rec["rule_split"])
 
     def test_the_path_and_query_are_split(self):
         """Two different kinds of evidence. `paths` policy is matched against
@@ -561,7 +572,7 @@ class TestTheRecordOfAnAllowedRequest(_Records):
         _log, records = self._drive(
             b"GET /plain HTTP/1.1\r\nHost: ok.example\r\n"
             b"Connection: close\r\n\r\n",
-            policy=Policy(tls="splice", hosts=("ok.example",)),
+            policy=OK,
             origin=self._origin())
         self.assertIsNone(records[0]["query"])
 
@@ -614,14 +625,14 @@ class TestTheRecordOfAnAllowedRequest(_Records):
             _log, records = self._drive(
                 b"GET / HTTP/1.1\r\nHost: ok.example\r\n"
                 b"Connection: close\r\n\r\n",
-                policy=Policy(tls="splice", hosts=("ok.example",)))
+                policy=OK)
         self.assertEqual(records[0]["upstream"],
                          f"{addr[0]}:{addr[1]}")
 
     def test_the_id_joins_it_to_the_journal(self):
         log, records = self._drive(
             b"GET / HTTP/1.1\r\nHost: ok.example\r\nConnection: close\r\n\r\n",
-            policy=Policy(tls="splice", hosts=("ok.example",)),
+            policy=OK,
             origin=self._origin())
         self.assertEqual(records[0][LOG_ID_FIELD],
                          ID.search(log).group(1))
@@ -641,7 +652,7 @@ class TestNoHeaderOrBodyEverReachesIt(_Records):
             b"X-Custom: tok_SECRETCUSTOM\r\n"
             b"Content-Length: %d\r\nConnection: close\r\n\r\n%s"
             % (len(body), body),
-            policy=Policy(tls="splice", hosts=("ok.example",)),
+            policy=OK,
             origin=self._origin())
         text = self.path.read_text()
         for secret in (b"SECRETHEADER", b"SECRETCUSTOM", b"SECRETBODY"):
@@ -656,9 +667,38 @@ class TestARefusalIsRecorded(_Records):
             b"GET /secret?k=v HTTP/1.1\r\nHost: nobody.example\r\n\r\n")
         self.assertEqual(len(records), 1, records)
         rec = records[0]
-        self.assertEqual(rec["decision"], "drop")
+        self.assertEqual(rec["decision"], "blocked")
         self.assertEqual(rec["status"], 403)
-        self.assertEqual(rec["reason"], DROP_NOT_ALLOWLISTED)
+        self.assertEqual(rec["reason"], DROP_BLOCKED)
+        self.assertEqual(rec["rule"], "default")
+
+    def test_a_block_with_a_status_records_the_status_it_answered(self):
+        """A 202 tells the client its data arrived; the record says it
+        did not, and which rule said so."""
+        log, records = self._drive(
+            b"POST /api/v2/logs HTTP/1.1\r\nHost: in.datadoghq.com\r\n"
+            b"Content-Length: 2\r\n\r\n{}",
+            policy=rules_policy("POST *.datadoghq.com /api/v2/logs block 202"))
+        rec = records[0]
+        self.assertEqual((rec["decision"], rec["status"], rec["reason"]),
+                         ("blocked", 202, DROP_BLOCKED))
+        self.assertEqual(rec["rule"], "POST *.datadoghq.com /api/v2/logs")
+        self.assertIn('rule="POST *.datadoghq.com /api/v2/logs"', log)
+
+    def test_an_encoded_slash_decided_two_ways_names_both_rules(self):
+        """The origin chooses between the readings, so a request they
+        decide differently is blocked, and the record names the rule that
+        decided each."""
+        log, records = self._drive(
+            b"GET /a%2Fb HTTP/1.1\r\nHost: ok.example\r\n\r\n",
+            policy=rules_policy("* ok.example /a/* allow",
+                                "* ok.example /a%2Fb block 202"))
+        rec = records[0]
+        self.assertEqual((rec["decision"], rec["status"], rec["reason"]),
+                         ("blocked", 403, DROP_READINGS_SPLIT))
+        self.assertEqual(rec["rule"], "* ok.example /a%2Fb")
+        self.assertEqual(rec["rule_split"], "* ok.example /a/*")
+        self.assertIn('rule_split="* ok.example /a/*"', log)
 
     def test_a_denied_path_is_recorded_too(self):
         """The split is by CONTENT, not by outcome. A denied path is evidence
@@ -684,8 +724,9 @@ class TestAHeadThatCouldNotBeRead(_Records):
         _log, records = self._drive(b"NOT-A-REQUEST\r\n\r\n")
         self.assertEqual(len(records), 1, records)
         rec = records[0]
-        self.assertEqual(rec["decision"], "drop")
+        self.assertEqual(rec["decision"], "blocked")
         self.assertEqual(rec["reason"], DROP_UNREADABLE_REQUEST)
+        self.assertIsNone(rec["rule"], "no rule was asked")
         self.assertEqual(rec["status"], 400)
         self.assertIsNone(rec["host"])
         self.assertIsNone(rec["path"])
@@ -698,7 +739,7 @@ class TestWhatIsNotARequest(_Records):
     def test_a_guest_that_closes_between_requests_records_nothing(self):
         _log, records = self._drive(
             b"GET / HTTP/1.1\r\nHost: ok.example\r\n\r\n",
-            policy=Policy(tls="splice", hosts=("ok.example",)),
+            policy=OK,
             origin=self._origin())
         # One request, then EOF. The second pass reads nothing and is not one.
         self.assertEqual(len(records), 1, records)
@@ -716,7 +757,7 @@ class TestTheConnectionLevelRecords(_Records):
 
     def test_a_spliced_connection_is_recorded_as_an_exemption(self):
         listener, _out = self._tls_listener(
-            Policy(tls="splice", hosts=("ok.example",)))
+            rules_policy("* ok.example * splice", tls="splice"))
         ours, guest = self._pair()
         from tests.test_inspect_listener import _hello_bytes
         guest.sendall(_hello_bytes(server_name="ok.example"))
@@ -729,14 +770,38 @@ class TestTheConnectionLevelRecords(_Records):
         self.assertEqual(len(records), 1, records)
         rec = records[0]
         self.assertEqual(rec["mode"], "splice")
-        self.assertEqual(rec["decision"], "forward")
+        self.assertEqual(rec["decision"], "spliced")
+        self.assertEqual(rec["rule"], "* ok.example *")
         self.assertEqual(rec["host"], "ok.example")
         self.assertIsNone(rec["path"], "a splice decodes nothing")
         self.assertIsNone(rec["status"])
         self.assertIsNone(rec[LOG_REQ_FIELD])
 
+    def test_a_blocked_name_under_tls_splice_is_recorded_with_its_rule(self):
+        """Closed after the hello, with nothing decrypted to answer in, and
+        the line still says which rule closed it."""
+        listener, _out = self._tls_listener(rules_policy(
+            "* *.ok.example * splice", "* bad.ok.example * block",
+            tls="splice"))
+        ours, guest = self._pair()
+        from tests.test_inspect_listener import _hello_bytes
+        guest.sendall(_hello_bytes(server_name="bad.ok.example"))
+        guest.shutdown(socket.SHUT_WR)
+        with unittest.mock.patch.object(
+                socket, "create_connection",
+                side_effect=AssertionError("a blocked name was dialled")):
+            listener._serve(ours, *_where(TLS_LOCAL, ("192.0.2.1", 1024)))
+        listener.inspection.record.close()
+        records = self._records()
+        self.assertEqual(len(records), 1, records)
+        rec = records[0]
+        self.assertEqual((rec["mode"], rec["decision"], rec["reason"]),
+                         ("splice", "blocked", DROP_BLOCKED))
+        self.assertEqual(rec["rule"], "* bad.ok.example *")
+        self.assertIsNone(rec["status"], "closed, never answered")
+
     def test_an_unreadable_hello_is_recorded(self):
-        listener, _out = self._tls_listener(Policy(tls="splice", hosts=()))
+        listener, _out = self._tls_listener(rules_policy(tls="splice"))
         ours, guest = self._pair()
         guest.sendall(b"\x16\x03\x01\x00\x05rubbish")
         guest.shutdown(socket.SHUT_WR)
@@ -744,7 +809,7 @@ class TestTheConnectionLevelRecords(_Records):
         listener.inspection.record.close()
         records = self._records()
         self.assertEqual(len(records), 1, records)
-        self.assertEqual(records[0]["decision"], "drop")
+        self.assertEqual(records[0]["decision"], "blocked")
         self.assertEqual(records[0]["reason"], DROP_NOT_TLS)
         self.assertIsNone(records[0]["host"])
 

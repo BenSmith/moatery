@@ -20,14 +20,14 @@ class Counters:
     `notes` counts the journal's note lines by kind. `ech.seen` is the ECH
     note's count: the encrypted_client_hello extension wherever it appears,
     which GREASE dominates, so it measures capability. `ech.alarm` counts
-    the extension on a hello whose name matched no list, which is real ECH
-    reaching for somewhere policy refuses. `alpn_offered` counts the
+    the extension on a hello whose name no rule names, which is real ECH
+    reaching for somewhere no one listed. `alpn_offered` counts the
     protocols hellos offered, each once per hello.
 
     `dispositions` is not one unit: a TLS decision is per connection
     (`spliced`, `terminated`) and a cleartext or terminated one per request
-    (`forwarded`); `dropped` is whichever was refused. `drop_reasons` sums
-    to `dropped` exactly, and `suspects` is its SUSPECT_REASONS part.
+    (`allowed`); `blocked` is whichever was refused. `drop_reasons` sums
+    to `blocked` exactly, and `suspects` is its SUSPECT_REASONS part.
     `bumped` is how a refusal was delivered, not a decision, so it stands
     outside `dispositions`.
 
@@ -37,8 +37,8 @@ class Counters:
 
     def __init__(self, policy=None, top_n=STATUS_TOP_N):
         self._lock = threading.Lock()
-        self.dispositions = {"spliced": 0, "terminated": 0, "forwarded": 0,
-                             "dropped": 0}
+        self.dispositions = {"spliced": 0, "terminated": 0, "allowed": 0,
+                             "blocked": 0}
         self.bumped = 0
         # Records the per-request sink could not take. The warning is logged
         # once; this is what shows the record is incomplete.
@@ -67,12 +67,12 @@ class Counters:
         # The per-host DROP_INTERNAL figure, under the key the status
         # document names it by.
         self.internal_refusals = self.per_host[DROP_INTERNAL]
-        # Every list as loaded, which is what this process enforces whatever
+        # Every rule as loaded, which is what this process enforces whatever
         # the file now says.
         self.lists = _lists(policy)
 
     def set_lists(self, policy) -> None:
-        """The lists of a policy reloaded, which is enforced from now."""
+        """The rules of a policy reloaded, which is enforced from now."""
         lists = _lists(policy)
         with self._lock:
             self.lists = lists
@@ -120,17 +120,17 @@ class Counters:
 
     def record_forward(self) -> None:
         with self._lock:
-            self.dispositions["forwarded"] += 1
+            self.dispositions["allowed"] += 1
 
     def record_drop(self, reason: str, host: str = None) -> None:
         """One refused connection or request, by reason, spelled as the
         journal spells it."""
         with self._lock:
-            self.dispositions["dropped"] += 1
+            self.dispositions["blocked"] += 1
             if reason in self.drop_reasons:
                 self.drop_reasons[reason] += 1
             else:
-                # Counted, so drop_reasons still sums to dropped.
+                # Counted, so drop_reasons still sums to blocked.
                 self._unclassified += 1
             if host and reason in self.per_host:
                 self.per_host[reason].add(host)
@@ -186,21 +186,27 @@ class Counters:
 
 
 def _lists(policy):
+    if policy is None:
+        return {"tls": TLS_DEFAULT, "default": None, "rules": [],
+                "credentials": {}, "internal_expected": [],
+                "request_filters": []}
     return {
-        "tls": policy.tls if policy else TLS_DEFAULT,
-        "hosts": list(policy.hosts) if policy else [],
-        "internal_expected": list(policy.internal_expected)
-        if policy else [],
-        "splice": list(policy.splice) if policy else [],
-        "policy": [
-            {"host": e.host,
-             "methods": ["*"] if e.methods is None else list(e.methods),
-             "paths": ["*"] if e.paths is None else list(e.paths),
-             "credential": e.credential}
-            for e in policy.policy
-        ] if policy else [],
+        "tls": policy.tls,
+        "default": _rule(policy.default, ("action", "status")),
+        "rules": [_rule(r, ("method", "host", "path", "action", "status"))
+                  for r in policy.rules],
+        "credentials": dict(policy.credentials),
+        "internal_expected": list(policy.internal_expected),
         "request_filters": [
             {"host": f.host, "run": f.run, "spliced": list(f.spliced)}
             for f in policy.request_filters.filters
-        ] if policy else [],
+        ],
     }
+
+
+def _rule(rule, keys):
+    """A rule as the document spells it, with each block's status."""
+    out = {k: getattr(rule, k) for k in keys}
+    if out["status"] is None:
+        del out["status"]
+    return out

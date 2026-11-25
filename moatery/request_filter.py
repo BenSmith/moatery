@@ -109,16 +109,17 @@ def load_request_filters(path, policy) -> RequestFilters:
         raise ValueError(
             f"{path}: filters with the policy's tls 'splice': a spliced "
             f"connection is never decrypted, so no filter could run")
+    spliced = policy.splice_hosts
     for i, entry in enumerate(filters):
-        for pattern in policy.splice:
+        for pattern in spliced:
             if pattern_covers(pattern, entry.host):
                 raise ValueError(
                     f"{path}: filter {entry.host!r} is covered by the "
-                    f"policy's 'splice' entry {pattern!r}: a spliced host "
+                    f"policy's splice rule for {pattern!r}: a spliced host "
                     f"is never read as an HTTP request, so the filter "
                     f"could never run")
         filters[i] = entry._replace(spliced=tuple(
-            p for p in policy.splice if patterns_overlap(entry.host, p)))
+            p for p in spliced if patterns_overlap(entry.host, p)))
     return RequestFilters(tuple(filters), digest)
 
 

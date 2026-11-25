@@ -14,8 +14,8 @@ import ssl
 from .egress_record import (
     DROP_BROKER_UNREACHABLE, DROP_CLIENT_CERT, DROP_FILTER_FAILED,
     DROP_FILTER_REFUSED, DROP_FILTER_TIMED_OUT, DROP_FILTER_UNAVAILABLE,
-    DROP_MISDIRECTED, DROP_MISDIRECTED_LISTED, DROP_NOT_ALLOWLISTED,
-    DROP_NOT_FILTERABLE, DROP_NOT_PERMITTED, DROP_RELAY_FAILED,
+    DROP_MISDIRECTED, DROP_MISDIRECTED_LISTED,
+    DROP_NOT_FILTERABLE, DROP_RELAY_FAILED,
     DROP_TIMED_OUT, DROP_UNREADABLE_REQUEST, NOTE_H2_PREFACE, NOTE_H2C,
     Record,
 )
@@ -28,10 +28,11 @@ from .http_framing import (
     BodyTooLarge, BudgetSpent, Framing, ReadTimedOut, RequestUnreadable,
     ResetWhileIdle, _Stream, _get_all, _is_count, _split_response_head,
     copy_body, drain, read_body, response_framing, send_response,
+    status_phrase,
 )
 from .http_request import parse_request, rebuild_request
 from .http_target import SCHEME_HTTP, redirect_target
-from .inspect_scope import quoted
+from .inspect_scope import quoted, rule_fields
 from .request_filter import (
     FAILED, FILTER_BODY_MAX, FILTER_TIMEOUT, PASSED, REFUSED, REWROTE,
     TIMED_OUT, UNAVAILABLE, filter_env, run_filter,
@@ -154,22 +155,20 @@ def serve_request(insp, client, conn, where, upstreams, first, rec, *,
     # Read once: a reload between two of its questions would answer them
     # from two documents.
     policy = insp.policy
-    # The guest gets the same bare 403 for an unlisted host and a refused
-    # method or path; only the journal and the record tell them apart.
-    if not policy.admits(req.host):
-        rec.request(req)
-        insp.drop(where, DROP_NOT_ALLOWLISTED, host=req.host, rec=rec,
-                  answered=403)
-        return _refuse(client, conn, req, 403, "Forbidden")
-    if not policy.permits(req.host, req.method, req.path):
-        rec.request(req)
-        insp.drop(where, DROP_NOT_PERMITTED, host=req.host, rec=rec,
-                  answered=403, method=req.method)
-        return _refuse(client, conn, req, 403, "Forbidden")
+    decision = policy.decide(req.method, req.host, req.path)
     rec.request(req)
+    rec.set(rule=decision.rule.name,
+            rule_split=decision.rule_split and decision.rule_split.name)
+    # The guest is answered the rule's status and its phrase alone; only
+    # the journal and the record say which rule.
+    if decision.blocked:
+        insp.drop(where, decision.reason, host=req.host, rec=rec,
+                  answered=decision.status, method=req.method)
+        return _refuse(client, conn, req, decision.status,
+                       status_phrase(decision.status))
     # A brokered request goes to the broker instead of the origin, with the
     # same head; the broker picks the credential by its Host.
-    credential = policy.credential_for(req.host)
+    credential = decision.credential
     if credential:
         rec.set(credential=credential)
     run = policy.request_filters.filter_for(req.host)
@@ -349,9 +348,9 @@ def _forward(insp, client, conn, where, upstreams, rec, req, policy,
                 f"certificate, this is one of the two ways that arrives -- "
                 f"under TLS 1.3 the demand can land after the handshake "
                 f"succeeded, leaving a reset rather than a named alert -- "
-                f"and it must then be spliced: add {req.host} to the "
-                f"policy's `splice` list, and drop any `policy` entry for "
-                f"it, so the guest's own handshake reaches {req.host}.",
+                f"and it must then be spliced: write a `splice` rule for "
+                f"{req.host}, and drop the other rules for it, so the "
+                f"guest's own handshake reaches {req.host}.",
                 host=req.host, rec=rec, answered=502)
             return _refuse(client, conn, req, 502, "Bad Gateway")
         if req.expects_continue:
@@ -366,13 +365,15 @@ def _forward(insp, client, conn, where, upstreams, rec, req, policy,
         else:
             up.sock.sendall(outcome.body)
         insp.counters.record_forward()
-        rec.set(decision="forward")
+        rec.set(decision="allowed")
         filtered = ""
         if outcome is not None:
             insp.counters.record_filtered(outcome.kind)
             filtered = f" filter={outcome.kind} filter_ms={outcome.ms}"
+        named = "".join(f" {k}={v}" for k, v in rule_fields(
+            rec.fields["rule"], rec.fields["rule_split"]))
         insp.log(f"forward {where} host={req.host} method={req.method}"
-                 f"{filtered}")
+                 f"{filtered}{named}")
         if req.withheld:
             insp.note(where, NOTE_H2C,
                       f"the request offered Upgrade: {req.withheld} and "
@@ -498,31 +499,14 @@ def _relay_upgraded(conn, up_sock):
 
 
 def _note_redirect(insp, status, headers, req, where):
-    """Log a redirect off the allowlist. Decides nothing.
+    """Log a redirect the rules will block. Decides nothing.
 
     The guest follows it on a new connection, whose refusal cannot say what
-    sent it there; this is the one place both names are known.
-    """
-    if not 300 <= status < 400:
-        return
-    for value in _get_all(headers, "location"):
-        target, path = redirect_target(value)
-        if not target:
-            continue
-        if not insp.policy.admits(target):
-            insp.log(f"note {where} host={req.host} reason="
-                     + quoted(f"redirected to {target}, which is not "
-                              f"allowlisted"))
-        elif path is not None and insp.policy.governs(target):
-            _note_policy_redirect(insp, status, target, path, req, where)
-
-
-def _note_policy_redirect(insp, status, target, path, req, where):
-    """Log a redirect to an allowlisted host whose policy will refuse it.
-
-    Which method the guest will use is not ours to know, so the note is
-    written only when every reading is refused: 307 and 308 keep the
-    method, 303 is GET, and 301 and 302 are either.
+    sent it there; this is the one place both names are known. Which method
+    the guest will use is not ours to know, so the note is written only
+    when every one the status allows is blocked: 307 and 308 keep the
+    method, 303 is GET, and 301 and 302 are either. Any other 3xx sends
+    the guest nowhere it will go of itself.
     """
     if status in (307, 308):
         methods = (req.method,)
@@ -532,12 +516,31 @@ def _note_policy_redirect(insp, status, target, path, req, where):
         methods = (req.method, "GET")
     else:
         return
-    if any(insp.policy.permits(target, method, path)
-           for method in set(methods)):
-        return
-    insp.log(f"note {where} host={req.host} reason="
-             + quoted(f"redirected to {target}{path}, which its policy "
-                      f"entry does not permit"))
+    policy = insp.policy
+    for value in _get_all(headers, "location"):
+        target, path = redirect_target(value)
+        if not target:
+            continue
+        if path is None:
+            # A path that cannot be read is refused itself; the name alone
+            # says whether anything there could be allowed.
+            if not policy.may_allow(target):
+                _note(insp, where, req, f"redirected to {target}, where "
+                      f"no request is allowed")
+            continue
+        decisions = [policy.decide(m, target, path)
+                     for m in dict.fromkeys(methods)]
+        if all(d.blocked for d in decisions):
+            _note(insp, where, req,
+                  f"redirected to {target}{path}, which "
+                  + " and ".join(dict.fromkeys(
+                      f"{d.rule.name}" if d.rule.default
+                      else f"rule {d.rule.name}" for d in decisions))
+                  + " blocks")
+
+
+def _note(insp, where, req, text):
+    insp.log(f"note {where} host={req.host} reason={quoted(text)}")
 
 
 def _binding_reason(insp, host):
@@ -547,7 +550,7 @@ def _binding_reason(insp, host):
     reach a name it was not given; a listed one is usually a client
     coalescing two names it was.
     """
-    if insp.policy.admits(host):
+    if insp.policy.listed(host):
         return DROP_MISDIRECTED_LISTED
     return DROP_MISDIRECTED
 

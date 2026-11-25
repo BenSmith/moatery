@@ -14,6 +14,7 @@ the guest reads the head this read did.
 """
 
 import email.utils
+import http
 import time
 from typing import NamedTuple
 
@@ -576,14 +577,30 @@ class _Discard:
                 f"a refused body over the {DRAIN_MAX}-byte drain ceiling")
 
 
+def status_phrase(status):
+    """The reason phrase for a status, or "" for one http.HTTPStatus does
+    not name."""
+    try:
+        return http.HTTPStatus(status).phrase
+    except ValueError:
+        return ""
+
+
 def http_response(status, reason, *, close):
     """One refusal of ours, as an origin would write it: the status line,
-    a `Date`, and the reason phrase as the whole body."""
-    body = f"{reason}\n".encode()
+    a `Date`, and the reason phrase as the whole body.
+
+    A 204 or 205 has no body, and a 204 no `Content-Length` (RFC 9110
+    §8.6, §15.3.6).
+    """
+    body = f"{reason}\n".encode() if reason and status not in (
+        204, 205) else b""
+    length = ("" if status == 204
+              else f"Content-Length: {len(body)}\r\n")
+    kind = "Content-Type: text/plain; charset=utf-8\r\n" if body else ""
     head = (f"HTTP/1.1 {status} {reason}\r\n"
             f"Date: {email.utils.formatdate(usegmt=True)}\r\n"
-            "Content-Type: text/plain; charset=utf-8\r\n"
-            f"Content-Length: {len(body)}\r\n"
+            f"{kind}{length}"
             f"Connection: {'close' if close else 'keep-alive'}\r\n"
             "\r\n")
     return head.encode("ascii") + body

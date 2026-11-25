@@ -49,7 +49,7 @@ THE ROWS
   request   from inside, with the placeholder, the provider answers 200 and
             reports that the REAL key arrived; the container's environment
             holds only the placeholder; the inspector's record names the
-            request as forwarded under the credential, and its counters
+            request as allowed under the credential, and its counters
             show it named the caller (SO_ORIGINAL_DST on a host socket whose
             DNAT happened a namespace away must fall back cleanly).
   slash     a scoped package's path, /@types%2fnode, reaches the provider
@@ -141,8 +141,8 @@ from riglib import (  # noqa
 )
 from moatery.egress_ca import ca_cert_path  # noqa
 from moatery.egress_record import (  # noqa
-    DROP_FILTER_FAILED, DROP_FILTER_REFUSED, DROP_FOREIGN_CALLER,
-    DROP_NOT_ALLOWLISTED, DROP_UNREADABLE_REQUEST, NOTE_H2_PREFACE,
+    DROP_BLOCKED, DROP_FILTER_FAILED, DROP_FILTER_REFUSED,
+    DROP_FOREIGN_CALLER, DROP_UNREADABLE_REQUEST, NOTE_H2_PREFACE,
 )
 from moatery.inspect_document import inspect_policy_digest  # noqa
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY  # noqa
@@ -590,10 +590,10 @@ def probe(pid, dns, secret, over_tcp):
     row("request: the broker's journal logged the request",
         after == before + 1, f"ok lines {before} -> {after}")
     forwarded = [r for r in records() if r.get("host") == PROVIDER]
-    hit = next((r for r in forwarded if r.get("decision") == "forward"
+    hit = next((r for r in forwarded if r.get("decision") == "allowed"
                 and r.get("credential") == CREDENTIAL
                 and r.get("status") == 200), None)
-    row("request: the record says forwarded under the credential",
+    row("request: the record says allowed under the credential",
         hit is not None,
         f"{hit}" if hit else f"records for {PROVIDER}: {forwarded}")
 
@@ -668,10 +668,11 @@ def probe(pid, dns, secret, over_tcp):
         rc == 0 and code == "403",
         f"curl rc={rc} http={code!r} body={body.strip()!r} {err}")
     dropped = [r for r in records() if r.get("host") == UNLISTED]
-    hit = next((r for r in dropped if r.get("decision") == "drop"
-                and r.get("reason") == DROP_NOT_ALLOWLISTED
+    hit = next((r for r in dropped if r.get("decision") == "blocked"
+                and r.get("reason") == DROP_BLOCKED
+                and r.get("rule") == "default"
                 and r.get("upstream") is None), None)
-    row("unlisted: the record says dropped, 'not allowlisted', no upstream",
+    row("unlisted: the record says blocked by default, no upstream",
         hit is not None, f"{hit}" if hit else f"records: {dropped}")
 
     riglib.origin_rows(secret)

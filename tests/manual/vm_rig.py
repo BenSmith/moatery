@@ -45,7 +45,7 @@ THE ROWS
   request   from inside the guest, with the placeholder, the provider
             answers 200 and reports the REAL key arrived; the guest's
             environment holds only the placeholder; the broker's journal
-            grew by one; the record says forwarded under the credential.
+            grew by one; the record says allowed under the credential.
   neighbour the container's neighbour table is flushed before the guest's
             first packet, so the dial to the map re-learns the gateway;
             the dns and request rows are the observation.
@@ -89,7 +89,7 @@ from riglib import (  # noqa
     RESOLVE_PORT, RIG, STUB_CERT, UNLISTED, row, run, say,
 )
 from moatery.egress_ca import ca_cert_path  # noqa
-from moatery.egress_record import DROP_FOREIGN_CALLER, DROP_NOT_ALLOWLISTED  # noqa
+from moatery.egress_record import DROP_BLOCKED, DROP_FOREIGN_CALLER  # noqa
 
 HERE = Path(__file__).resolve().parent
 CONTAINER = "moatery-rig-2"
@@ -631,10 +631,10 @@ def probe(pid, reports, secret, broker_before, neigh_empty, base):
         after == broker_before + 1,
         f"ok lines {broker_before} -> {after}")
     forwarded = [r for r in records() if r.get("host") == PROVIDER]
-    hit = next((r for r in forwarded if r.get("decision") == "forward"
+    hit = next((r for r in forwarded if r.get("decision") == "allowed"
                 and r.get("credential") == CREDENTIAL
                 and r.get("status") == 200), None)
-    row("request: the record says forwarded under the credential",
+    row("request: the record says allowed under the credential",
         hit is not None,
         f"{hit}" if hit else f"records for {PROVIDER}: {forwarded}")
 
@@ -668,10 +668,11 @@ def probe(pid, reports, secret, broker_before, neigh_empty, base):
         unl.get("status") == 403,
         f"http={unl.get('status')} {unl.get('error', '')}")
     dropped_rec = [r for r in records() if r.get("host") == UNLISTED]
-    hit = next((r for r in dropped_rec if r.get("decision") == "drop"
-                and r.get("reason") == DROP_NOT_ALLOWLISTED
+    hit = next((r for r in dropped_rec if r.get("decision") == "blocked"
+                and r.get("reason") == DROP_BLOCKED
+                and r.get("rule") == "default"
                 and r.get("upstream") is None), None)
-    row("unlisted: the record says dropped, 'not allowlisted', no upstream",
+    row("unlisted: the record says blocked by default, no upstream",
         hit is not None, f"{hit}" if hit else f"records: {dropped_rec}")
 
     riglib.origin_rows(secret)

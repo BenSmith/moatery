@@ -1,10 +1,9 @@
 """The inspector's policy document: the vocabulary its writer and reader share.
 
-The hostname rule every list is matched by, the two TLS modes, the one
-form a request path is matched in, the shape of a policy entry and how a
-set of them governs a request, the rules and how the one that decides a
-request is found, and the digest that tells the document on disk from the
-one a running listener holds. Nothing about a workload: no config grammar,
+The hostname rule every name is matched by, the two TLS modes, the one
+form a request path is matched in, the rules and how the one that decides
+a request is found, and the digest that tells the document on disk from
+the one a running listener holds. Nothing about a workload: no config grammar,
 no uid, no path. The listener imports this and never a writer, and
 tests/test_closure.py holds that line.
 """
@@ -111,14 +110,14 @@ def pattern_covers(outer: str, inner: str) -> bool:
 #
 # `splice` checks the SNI and relays the connection undecrypted. `inspect`,
 # the default, terminates and authorises every request inside, which is
-# the only mode in which the allowlist holds per request. It needs the
+# the only mode in which a rule holds per request. It needs the
 # guest to trust the workload's CA; `splice` is for a guest that cannot,
 # and is the widest bypass in the document.
 TLS_MODES = ("splice", "inspect")
 TLS_DEFAULT = "inspect"
 
 
-# --- A policy entry, and how a set of them governs a request ---
+# --- A request path's readings ---
 
 def path_readings(path):
     """The paths an origin may serve for a normalised request path.
@@ -267,6 +266,16 @@ BLOCK_STATUS = 403
 DEFAULT_NAME = "default"
 
 RULE_KEYS = ("method", "host", "path", "action", "status")
+
+# The drop reasons a decision gives, here because the decision is made
+# here; egress_record lists them with every other.
+DROP_BLOCKED = "blocked by rule"
+# The two readings of an encoded slash decided differently: the origin
+# chooses between them, so neither decides.
+DROP_READINGS_SPLIT = "path readings decided differently"
+# A brokered name's request allowed by a pattern or `default`, which would
+# carry its key to a rule that never named it.
+DROP_CREDENTIAL_UNNAMED = "brokered host allowed by a pattern"
 DEFAULT_KEYS = ("action", "status")
 
 # RFC 9110 §5.6.2 tchar: what a method is spelled with.
@@ -311,14 +320,20 @@ def host_within(outer: str, inner: str) -> bool:
     return inner.endswith(outer[1:])
 
 
-def _rank(value: str, prefix: bool) -> tuple:
-    """A host's or a path's place in the order: a value above a pattern,
-    a longer pattern above a shorter, and `*` last."""
-    if value == "*":
+def host_rank(host: str) -> tuple:
+    """A rule's host's place in the order: a name above every pattern, a
+    longer `*.` pattern above a shorter, and `*` last."""
+    if host == "*":
         return (0, 0)
-    if value.startswith("*.") if not prefix else value.endswith("/*"):
-        return (1, len(value))
-    return (2, len(value))
+    return (1 if host.startswith("*.") else 2, len(host))
+
+
+def path_rank(path: str) -> tuple:
+    """A rule's path's place in the order: exact above every prefix, a
+    longer prefix above a shorter, and `*` last."""
+    if path == "*":
+        return (0, 0)
+    return (1 if path.endswith("/*") else 2, len(path))
 
 
 class Rule(NamedTuple):
@@ -349,7 +364,7 @@ class Rule(NamedTuple):
         rules matching one request never rank level."""
         if self.default:
             return ((-1, 0), (-1, 0), -1)
-        return (_rank(self.host, False), _rank(self.path, True),
+        return (host_rank(self.host), path_rank(self.path),
                 0 if self.method == "*" else 1)
 
     def matches(self, method: str, host: str, path: str) -> bool:
@@ -635,43 +650,6 @@ def _refuse_unread(rules, tls):
                 f"sit inside a splice")
 
 
-class VmPolicyEntry(NamedTuple):
-    """One policy entry, normalised: a host pattern and what it permits.
-
-    A `methods` holding `"*"` is any method, and `paths` holding `"*"`
-    any path, as a pattern; an empty tuple is none. None is any too: a
-    document cannot say it, but a caller building entries from its own
-    configuration can.
-    """
-
-    host: str
-    methods: tuple | None
-    paths: tuple | None
-    credential: str | None = None
-
-    def permits(self, method: str, path: str) -> bool:
-        """Whether this entry permits one method on one path. `methods` and
-        `paths` are a cross product.
-        """
-        if (self.methods is not None and "*" not in self.methods
-                and method.upper() not in self.methods):
-            return False
-        if self.paths is not None and not any(
-                fnmatch.fnmatchcase(path, pattern) for pattern in self.paths):
-            return False
-        return True
-
-
-def policy_governs(host: str, entries) -> list[VmPolicyEntry]:
-    """The entries governing one hostname, which may be none.
-
-    A host any entry matches is governed by those entries alone and `hosts`
-    is not consulted, or a wildcard in `hosts` would widen every host it
-    covers. Matching entries union among themselves.
-    """
-    return [e for e in entries if hostname_match(host, (e.host,))]
-
-
 # --- The keys the listener reads that are not lists, and the digest ---
 
 # The key the listener reports its loaded document's digest under.
@@ -691,8 +669,8 @@ def inspect_policy_digest(text: str) -> str:
 class RequestFilter(NamedTuple):
     host: str
     run: str
-    # The policy's `splice` patterns that name some of `host`'s hosts: those
-    # are never decrypted, so their requests never reach `run`.
+    # The hosts of the policy's splice rules that name some of `host`'s
+    # hosts: those are never decrypted, so their requests never reach `run`.
     spliced: tuple = ()
 
 

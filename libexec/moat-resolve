@@ -29,7 +29,7 @@ too long for UDP is cut with the truncate bit set, which sends the
 client to TCP, where it is whole.
 
 The policy is the inspector's, read to count and never to answer: a query
-for a name no list admits, and no static entry names, is counted as
+for a name no rule names, and no static entry names, is counted as
 `unlisted`, the signature of something encoding data into names. SIGUSR1
 reads it again, as it does the inspector's; one that cannot be read then
 is logged and the one loaded kept.
@@ -131,7 +131,7 @@ def main(argv=None):
     if not sockets:
         print("error: LISTEN_FDS=0: no sockets were passed", file=sys.stderr)
         return 1
-    policy = Policy(args.address, args.address6, admits=lists.admits,
+    policy = Policy(args.address, args.address6, listed=lists.listed,
                     static=static)
     log(f"  responder for {args.name}: {len(sockets)} socket(s), "
         f"A {args.address}, AAAA {args.address6 or 'none'}, "
@@ -147,7 +147,7 @@ def main(argv=None):
         except (OSError, ValueError) as exc:
             log(f"  WARNING: policy not reloaded: {exc}")
             return
-        policy.readmit(lists.admits)
+        policy.relist(lists.listed)
         log(f"  policy reloaded from {args.policy}")
 
     signal.signal(signal.SIGTERM, lambda *_args: stopping.append(True))

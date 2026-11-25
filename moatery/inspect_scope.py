@@ -13,6 +13,7 @@ import threading
 from .egress_record import SUSPECT_REASONS, Record, RequestLog
 from .egress_upstream import Upstream
 from .inspect_counters import Counters
+from .inspect_document import parse_default
 from .inspect_policy import Policy
 from .request_filter import FILTER_INFLIGHT_MAX, FILTER_PROCESSES_MAX, Budget
 
@@ -26,14 +27,16 @@ class Inspection:
         # An empty policy is a legal configuration and NOT a default: the
         # entrypoint will not construct a Listener without one. The fallback
         # exists so the tests that only exercise the shape need not invent a
-        # policy. `splice`, NOT TLS_DEFAULT. This fallback is a test
+        # policy: a `default` block and no rules. `splice`, NOT TLS_DEFAULT.
+        # This fallback is a test
         # convenience, and the product default terminates -- which needs a CA,
         # a minter and a state directory none of the shape tests have. Naming
         # the weaker mode here is the honest version of that: a Listener built
         # with no policy is explicitly not exercising the default, rather than
         # exercising it with half its machinery missing.
         self.policy = policy if policy is not None else Policy(
-            tls="splice", hosts=())
+            tls="splice", default=parse_default({"action": "block"},
+                                                "splice"))
         # The counters exist whether or not a status file is ever written: a
         # figure that only accumulates when someone is watching is a figure
         # nobody can trust.
@@ -67,29 +70,40 @@ class Inspection:
         self.out.flush()
 
     def drop(self, where, reason, detail=None, *, host=None, mode=None,
-             rec=None, answered=None, verb="drop", **fields):
+             rec=None, answered=None, verb="drop", rule=None,
+             rule_split=None, **fields):
         """One refusal: counted, recorded, and logged.
 
         The record line is `rec`, the request's own, or else a line for the
         whole connection in `mode`; with neither, none is written, which is
         right only for a caller that is not this workload. `answered` is the
-        status the guest was given, if any. The journal line's reason begins
-        with the reason as counted, so a grep for one finds the other.
+        status the guest was given, if any. `rule` and `rule_split` name
+        the rules that decided a connection; a request's are on `rec`
+        already. The journal line's reason begins with the reason as
+        counted, so a grep for one finds the other.
         """
         self.counters.record_drop(reason, host)
+        if rec is None and mode is not None:
+            rec = Record(self.record, where, mode, host=host)
+            rec.set(status=answered)
+            emit = True
+        else:
+            emit = False
         if rec is not None:
-            rec.set(decision="drop", reason=reason)
+            rec.set(decision="blocked", reason=reason)
             if answered is not None:
                 rec.set(status=answered)
-        elif mode is not None:
-            line = Record(self.record, where, mode, host=host)
-            line.set(decision="drop", reason=reason, status=answered)
-            line.emit()
+            if rule is not None:
+                rec.set(rule=rule, rule_split=rule_split)
+            rule, rule_split = rec.fields["rule"], rec.fields["rule_split"]
+            if emit:
+                rec.emit()
         text = reason if detail is None else f"{reason}: {detail}"
         if reason in SUSPECT_REASONS:
             fields["suspect"] = "yes"
         named = "".join(f" {k}={v}" for k, v in
-                        ((("host", host),) + tuple(fields.items()))
+                        ((("host", host),) + tuple(fields.items())
+                         + rule_fields(rule, rule_split))
                         if v is not None)
         self.log(f"{verb} {where}{named} reason={quoted(text)}")
 
@@ -111,6 +125,16 @@ class Inspection:
         self.counters.record_note(kind)
         named = "" if host is None else f" host={host}"
         self.log(f"note {where}{named} reason={quoted(f'{kind}: {detail}')}")
+
+
+def rule_fields(rule, rule_split=None):
+    """The journal's `rule=` and `rule_split=` fields, as (key, value)
+    pairs, from the names of the rules that decided a line."""
+    if rule is None:
+        return ()
+    if rule_split is None:
+        return (("rule", quoted(rule)),)
+    return (("rule", quoted(rule)), ("rule_split", quoted(rule_split)))
 
 
 def quoted(text):

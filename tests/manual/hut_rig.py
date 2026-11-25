@@ -95,7 +95,7 @@ THE ROWS
             leaves no unit active.
   first     at the hut's first start, the workload's first request was
             inspected and brokered: the stub answered 200 and logged its
-            path, and the record says forward under the credential.
+            path, and the record says allowed under the credential.
   premise   root in the hut, by sudo, holds no CAP_NET_ADMIN and is refused
             `ip link add`; the user holds no capability at all; the rules
             are in the pod's namespace, which is the one the netns unit
@@ -173,20 +173,20 @@ THE ROWS
   quic      a UDP send to 443 moves the quic counter, and is dropped.
   ssh       a TCP connect to port 22 times out, and is dropped.
   listed    the provider's 200 reaches the user, the stub logged the path,
-            and the record says forward under the credential.
+            and the record says allowed under the credential.
   unlisted  the inspector's 403, and one more record for the host, saying
-            why, with no upstream.
+            it was blocked by default, with no upstream.
   refused   a request with a body, 20 KB and 600 KB, sent as urllib sends
             it (Connection: close, no Expect), gets its 403 every time and
-            never a reset: a PUT the provider's entry does not permit,
-            refused on the decrypted plane, and a POST to the unlisted
+            never a reset: a PUT no rule allows, blocked by default on the
+            decrypted plane, and a POST to the unlisted
             host, refused after the handshake. The PUT never reaches the
             stub.
   explain   moathut explain's verdict for a PUT and a GET to the provider
             and a GET to the unlisted host is what the inspector does with
             each; the GET's credential is the one the broker attached. With
             the hut's policy changed on disk and not reloaded, explain
-            judges the PUT by the disk's, permitted, and says the inspector
+            judges the PUT by the disk's, allowed, and says the inspector
             holds another policy, which still refuses it; restored, it
             says nothing of the inspector.
   root      root, by sudo, which drops the CA variables, is inspected the
@@ -205,14 +205,14 @@ THE ROWS
             did not.
   counters  every caller was named and none dropped as foreign.
   loop      log --refused counts the unlisted host's 403s and names it
-            among the responder's unlisted names; allow lists it, and
-            reloads the listeners, restarting nothing, and the
-            inspector's status file names the new document; the host is
-            then dialled (a 502, since the host has no address for it)
-            and not refused, and log --refused no longer lists it. A
-            download through the inspector, begun before an allow and
-            still running when it returns, finishes whole. policy with
-            an $EDITOR writing a document the loader refuses exits 1
+            among the responder's unlisted names; allow writes an allow
+            rule for it, and reloads the listeners, restarting nothing,
+            and the inspector's status file names the new document; the
+            host is then dialled (a 502, since the host has no address
+            for it) and not refused, and log --refused no longer lists
+            it. A download through the inspector, begun before an allow
+            and still running when it returns, finishes whole. policy
+            with an $EDITOR writing a document the loader refuses exits 1
             with its reason, changes nothing and restarts nothing; at a
             terminal it asks, opens the editor again, and applies the
             second document; without the credential, the broker stops,
@@ -424,7 +424,7 @@ from moatery.inspect_document import (  # noqa
 )
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY  # noqa
 from moatery.egress_record import (  # noqa
-    DROP_BROKER_UNREACHABLE, DROP_FOREIGN_CALLER, DROP_NOT_ALLOWLISTED,
+    DROP_BLOCKED, DROP_BROKER_UNREACHABLE, DROP_FOREIGN_CALLER,
     DROP_UNREACHABLE,
 )
 from moathut.record import ROTATE_BYTES, rotated  # noqa
@@ -1162,6 +1162,11 @@ def records():
         return []
 
 
+def _allow_rule(host, method="*"):
+    """The allow rule `moathut allow` writes for a host, every path."""
+    return {"method": method, "host": host, "path": "*", "action": "allow"}
+
+
 def record_for(path):
     return next((r for r in records() if r.get("path") == path), None)
 
@@ -1177,12 +1182,12 @@ def stub_logged(path):
 def served(path, code):
     """Whether a request to the provider at `path` went by the inspector
     and the broker: the stub's 200, which it answers only the sealed key,
-    the path in the stub's log, the record's forward under the
+    the path in the stub's log, the record's allow under the
     credential."""
     logged = await_(lambda: stub_logged(path), 5)
     rec = await_(lambda: record_for(path), 5)
     ok = (code == "200" and logged and rec is not None
-          and rec.get("decision") == "forward" and rec.get("status") == 200
+          and rec.get("decision") == "allowed" and rec.get("status") == 200
           and rec.get("credential") == CREDENTIAL)
     seen = "logged" if logged else "never saw"
     return ok, (f"http={code!r}; the stub {seen} {path}; record: "
@@ -1886,8 +1891,9 @@ def request_rows():
         row(f"{'unlisted' if label == 'listed' else label}: {who} gets the "
             f"inspector's 403 for {UNLISTED}, and the record says why",
             got.stdout.strip() == "403" and len(new) == 1
-            and new[0].get("decision") == "drop"
-            and new[0].get("reason") == DROP_NOT_ALLOWLISTED
+            and new[0].get("decision") == "blocked"
+            and new[0].get("reason") == DROP_BLOCKED
+            and new[0].get("rule") == "default"
             and new[0].get("upstream") is None,
             f"http={got.stdout.strip()!r} {got.stderr.strip()}; new "
             f"records: {new}")
@@ -1905,7 +1911,7 @@ def stub_saw(path):
 def refused_rows():
     for host, method, path, why in (
             (PROVIDER, "PUT", f"/refused/{os.urandom(8).hex()}",
-             "the provider's entry does not permit"),
+             "no rule allows"),
             (UNLISTED, "POST", "/", "the inspector refuses after the "
              "handshake")):
         say(f"refused: a {method} with a body to {host}")
@@ -1932,8 +1938,10 @@ def explain_rows():
 
     rc, said = explain(PROVIDER, "--method", "PUT", "--path", put_path)
     code = body_request(f"https://{PROVIDER}{put_path}", "PUT", 1)
-    row("explain: says the provider refuses a PUT, and the inspector does",
-        rc == 0 and f"PUT {put_path}: refused, 403" in said
+    row("explain: says default blocks a PUT to the provider, and the "
+        "inspector does",
+        rc == 0 and f"request     PUT {put_path}" in said
+        and f"blocked, 403: {DROP_BLOCKED}" in said
         and code == "403" and not stub_saw(put_path)
         and "inspector " not in said,
         f"rc={rc}; http={code!r}; {said.strip()!r}")
@@ -1941,25 +1949,26 @@ def explain_rows():
     rc, said = explain(PROVIDER, "--path", get_path)
     code = exec_in([*CURL, f"https://{PROVIDER}{get_path}"]).stdout.strip()
     ok, detail = served(get_path, code)
-    row("explain: says a GET to the provider is permitted under the "
+    row("explain: says a GET to the provider is allowed under the "
         "credential the broker attaches, and it is served so",
-        rc == 0 and f"GET {get_path}: permitted" in said
+        rc == 0 and f"request     GET {get_path}" in said
+        and f"allowed, brokered with {CREDENTIAL}" in said
         and f"credential  {CREDENTIAL}, which the broker attaches" in said
         and ok, f"rc={rc}; {detail}; {said.strip()!r}")
 
     rc, said = explain(UNLISTED, "--path", "/")
     code = exec_in([*CURL, f"https://{UNLISTED}/"]).stdout.strip()
-    row(f"explain: says {UNLISTED} is not admitted, and the inspector "
-        "refuses it",
-        rc == 0 and "GET /: refused, 403: the host is not admitted" in said
+    row(f"explain: says no rule matches {UNLISTED}, so default blocks it, "
+        "and the inspector does",
+        rc == 0 and "rules       none match it, so default decides" in said
+        and "listed      no" in said
+        and f"blocked, 403: {DROP_BLOCKED}" in said
         and code == "403", f"rc={rc}; http={code!r}; {said.strip()!r}")
 
     policy = CONFIG / "policy.json"
     kept = policy.read_bytes()
     doc = json.loads(kept)
-    for entry in doc["policy"]:
-        if entry["host"] == PROVIDER:
-            entry["methods"] = [*entry["methods"], "PUT"]
+    doc["rules"] = [*doc["rules"], _allow_rule(PROVIDER, "PUT")]
     policy.write_text(json.dumps(doc, indent=2) + "\n")
     try:
         rc, said = explain(PROVIDER, "--method", "PUT", "--path", put_path)
@@ -1969,7 +1978,7 @@ def explain_rows():
     row("explain: with the policy changed on disk and not reloaded, it "
         "judges by the disk's and says the inspector holds another, which "
         "still refuses the PUT",
-        rc == 0 and f"PUT {put_path}: permitted" in said
+        rc == 0 and f"allowed, brokered with {CREDENTIAL}" in said
         and "inspector   holds other policy than the hut's" in said
         and code == "403" and not stub_saw(put_path),
         f"rc={rc}; http={code!r}; {said.strip()!r}")
@@ -2074,7 +2083,7 @@ def broker_rows(secret):
     row("broker: stopped, a request is refused 502, never reaches the "
         "provider, and the record says why",
         got.stdout.strip() == "502" and not stub_logged(path)
-        and rec is not None and rec.get("decision") == "drop"
+        and rec is not None and rec.get("decision") == "blocked"
         and rec.get("reason") == DROP_BROKER_UNREACHABLE,
         f"http={got.stdout.strip()!r}; the stub saw it: "
         f"{stub_logged(path)}; record: "
@@ -2209,9 +2218,9 @@ def download_rows():
     rec = await_(lambda: record_for(path), 5)
     whole = out.split()[:1] == [hashlib.sha256(SLOW_BYTES).hexdigest()]
     row("loop: and the download finished whole, every byte in order, and "
-        "the record says forward 200",
+        "the record says allowed 200",
         download.returncode == 0 and whole and rec is not None
-        and rec.get("decision") == "forward" and rec.get("status") == 200,
+        and rec.get("decision") == "allowed" and rec.get("status") == 200,
         f"rc={download.returncode} {err.strip()[-160:]!r}; whole {whole}; "
         "record: " + (f"{rec.get('decision')} {rec.get('status')}"
                       if rec else "none"))
@@ -2256,7 +2265,7 @@ def at_terminal(argv, env, answer, prompt, seconds=60):
 def terminal_rows():
     say("loop: policy at a terminal")
     doc = json.loads((CONFIG / "policy.json").read_text())
-    doc["hosts"] = [*doc.get("hosts", []), TTY_HOST]
+    doc["rules"] = [*doc.get("rules", []), _allow_rule(TTY_HOST)]
     TTY_POLICY.write_text(json.dumps(doc, indent=2) + "\n")
     TTY_RUNS.unlink(missing_ok=True)
     code, said = at_terminal(
@@ -2286,11 +2295,11 @@ def loop_rows():
     listed_name = await_(lambda: UNLISTED in RESOLVE_STATUS.read_text()
                          if RESOLVE_STATUS.exists() else False, 40)
     rc, lines, err = refused_lines()
-    names = lines[lines.index("names asked for that no list admits:") + 1:] \
-        if "names asked for that no list admits:" in lines else []
+    names = lines[lines.index("names asked for that no rule names:") + 1:] \
+        if "names asked for that no rule names:" in lines else []
     row("loop: log --refused counts the unlisted host's refusals, and names "
         "it among the names the responder was asked for",
-        rc == 0 and refused_for(lines, UNLISTED, DROP_NOT_ALLOWLISTED)
+        rc == 0 and refused_for(lines, UNLISTED, DROP_BLOCKED)
         and listed_name and any(line.split()[-1:] == [UNLISTED]
                                 for line in names),
         f"rc={rc} {err} {lines}")
@@ -2298,11 +2307,13 @@ def loop_rows():
     before, started = loop_invocations(), container_started()
     allowed = hut("allow", HUT, UNLISTED)
     doc = json.loads((CONFIG / "policy.json").read_text())
-    row("loop: allow lists the host and says the listeners reloaded",
-        allowed.returncode == 0 and UNLISTED in doc.get("hosts", [])
+    row("loop: allow writes an allow rule for the host and says the "
+        "listeners reloaded",
+        allowed.returncode == 0
+        and _allow_rule(UNLISTED) in doc.get("rules", [])
         and "its inspector and responder reloaded" in allowed.stdout,
         f"rc={allowed.returncode} {allowed.stdout.strip()!r} "
-        f"{allowed.stderr.strip()[-200:]}; hosts: {doc.get('hosts')}")
+        f"{allowed.stderr.strip()[-200:]}; rules: {doc.get('rules')}")
     after = loop_invocations()
     moved = sorted(short(u) for u in before if before[u] != after[u])
     same = container_started() == started
@@ -2324,8 +2335,8 @@ def loop_rows():
         f"http={got.stdout.strip()!r}; new records: "
         f"{[(r.get('status'), r.get('reason')) for r in new]}")
     rc, lines, err = refused_lines()
-    row("loop: log --refused no longer lists it as not allowlisted",
-        rc == 0 and not refused_for(lines, UNLISTED, DROP_NOT_ALLOWLISTED),
+    row("loop: log --refused no longer lists it as blocked",
+        rc == 0 and not refused_for(lines, UNLISTED, DROP_BLOCKED),
         f"rc={rc} {err} {lines}")
     row("loop: the provider is served after the reload",
         *provider_served("loop-allowed"))
@@ -2410,8 +2421,8 @@ def loop_rows():
                 follower.kill()
                 follower.wait(timeout=10)
     row("loop: log follows the record: the request just made is a line, "
-        "forwarded under the credential",
-        line is not None and " forward 200 " in line
+        "allowed under the credential",
+        line is not None and " allowed 200 " in line
         and f"[{CREDENTIAL}]" in line, f"{line!r}")
     tail = FOLLOWED.read_text()
     row("loop: Ctrl-C ends log with status 0, and no traceback",
@@ -2440,7 +2451,7 @@ def loop_rows():
     row("loop: the provider is reached unbrokered now: the stub's 401 to "
         "the placeholder, and the record names no credential",
         got.stdout.strip() == "401" and rec is not None
-        and rec.get("decision") == "forward" and rec.get("status") == 401
+        and rec.get("decision") == "allowed" and rec.get("status") == 401
         and rec.get("credential") is None,
         f"http={got.stdout.strip()!r}; record: "
         + (f"{rec.get('decision')} {rec.get('status')} "
@@ -3402,7 +3413,8 @@ def star_rows():
         "with no key, is recorded as a splice, and the filter never "
         "saw it",
         got.stdout.strip() == "401" and bool(arrived)
-        and [r.get("mode") for r in mine] == ["splice"]
+        and [(r.get("mode"), r.get("decision")) for r in mine]
+        == [("splice", "spliced")]
         and nonce not in excerpts(),
         f"http={got.stdout.strip()!r} {got.stderr.strip()}; the stub "
         f"{'logged' if arrived else 'never saw'} it; records "
@@ -3530,11 +3542,13 @@ def material():
     say("material")
     riglib.make_stub_cert()
     POLICY.write_text(json.dumps({
-        "tls": "inspect", "hosts": [], "internal_expected": [],
-        "splice": [], "policy": [
-            {"host": PROVIDER, "methods": ["GET", "HEAD", "POST"],
-             "paths": ["*"], "credential": CREDENTIAL}]}, indent=2) + "\n")
-    PLAIN_POLICY.write_text(json.dumps({"hosts": [PROVIDER]}) + "\n")
+        "tls": "inspect", "default": {"action": "block"},
+        "rules": [_allow_rule(PROVIDER, m) for m in ("GET", "HEAD", "POST")],
+        "credentials": {PROVIDER: CREDENTIAL},
+        "internal_expected": []}, indent=2) + "\n")
+    PLAIN_POLICY.write_text(json.dumps({
+        "default": {"action": "block"},
+        "rules": [_allow_rule(PROVIDER)]}) + "\n")
     BAD_EDITOR.write_text("#!/bin/sh\nprintf '{\"hosts\": \"x\"}' > \"$1\"\n")
     BAD_EDITOR.chmod(0o755)
     TTY_EDITOR.write_text(
@@ -3578,9 +3592,10 @@ def material():
     STAR_FILTERS.write_text(json.dumps({"filters": [
         {"host": "*", "run": str(LOGGED)}]}) + "\n")
     STAR_POLICY.write_text(json.dumps({
-        "hosts": [SPLICED], "splice": [SPLICED], "policy": [
-            {"host": PROVIDER, "methods": ["*"], "paths": ["*"],
-             "credential": CREDENTIAL}]}) + "\n")
+        "default": {"action": "block"},
+        "rules": [{"method": "*", "host": SPLICED, "path": "*",
+                   "action": "splice"}, _allow_rule(PROVIDER)],
+        "credentials": {PROVIDER: CREDENTIAL}}) + "\n")
     for editor, document in ((STAR_FILTERS_EDITOR, STAR_FILTERS),
                              (STAR_POLICY_EDITOR, STAR_POLICY)):
         editor.write_text(f"#!/bin/sh\ncp '{document}' \"$1\"\n")

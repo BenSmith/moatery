@@ -10,8 +10,12 @@ import time
 from collections import Counter
 
 from moatery.egress_record import (
-    DROP_NOT_ALLOWLISTED, DROP_NOT_PERMITTED, SUSPECT_REASONS,
+    DROP_BLOCKED, DROP_CREDENTIAL_UNNAMED, DROP_READINGS_SPLIT,
+    SUSPECT_REASONS,
 )
+
+# The reasons a rule gives, which the policy on disk is asked again.
+_DECIDED = (DROP_BLOCKED, DROP_READINGS_SPLIT, DROP_CREDENTIAL_UNNAMED)
 
 # How far back the first lines are looked for: a line is under a
 # kilobyte.
@@ -101,6 +105,10 @@ def format_line(doc):
         text += "  suspect"
     if doc.get("credential"):
         text += f"  [{doc['credential']}]"
+    if doc.get("rule"):
+        text += f"  rule={doc['rule']}"
+    if doc.get("rule_split"):
+        text += f"  rule_split={doc['rule_split']}"
     return text
 
 
@@ -161,32 +169,37 @@ def _tail(handle, count):
 def refusals(docs, policy):
     """(count, host, reason, request) for each refusal in the record that
     the policy would still make, the most frequent first. `request` is
-    the method and path of a request the policy's entries refused, and
-    empty for every other reason."""
+    the method and path of a request a rule blocked, and empty for every
+    other reason. A rule's block is asked of the policy on disk again:
+    a request by `decide`, a connection blocked at its ClientHello by
+    `sole`."""
     counts = Counter()
     for doc in docs:
-        if doc.get("decision") != "drop":
+        if doc.get("decision") != "blocked":
             continue
         host, reason = doc.get("host"), doc.get("reason") or "-"
         method, path = doc.get("method"), doc.get("path")
         request = ""
-        if reason == DROP_NOT_ALLOWLISTED:
-            if host and policy.admits(host):
+        if reason in _DECIDED:
+            if not host:
                 continue
-        elif reason == DROP_NOT_PERMITTED:
-            if host and method and path is not None and policy.permits(
-                    host, method, path):
-                continue
-            request = f"{method or '-'} {path or '-'}"
+            if method and path is not None:
+                if not policy.decide(method, host, path).blocked:
+                    continue
+                request = f"{method} {path}"
+            else:
+                sole = policy.sole(host)
+                if sole is None or sole.action != "block":
+                    continue
         counts[(host or "-", reason, request)] += 1
     return sorted(((n, *key) for key, n in counts.items()),
                   key=lambda row: (-row[0], row[1:]))
 
 
 def unlisted(status_path, policy):
-    """The names the responder was asked for that no list admitted, with
-    their counts, less those the policy admits now; empty if it has
-    written no status."""
+    """The names the responder was asked for that no rule named, with
+    their counts, less those a rule names now; empty if it has written
+    no status."""
     try:
         doc = json.loads(status_path.read_text())
     except (OSError, ValueError):
@@ -195,5 +208,5 @@ def unlisted(status_path, policy):
     if not isinstance(names, dict):
         return []
     return sorted(((n, name) for name, n in names.items()
-                   if isinstance(n, int) and not policy.admits(name)),
+                   if isinstance(n, int) and not policy.listed(name)),
                   key=lambda row: (-row[0], row[1]))

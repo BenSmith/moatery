@@ -37,6 +37,7 @@ from moatery.resolve_policy import RESOLVE_TTL, Policy, load_static
 from moatery.sd_listen import NotSocketActivated
 from tests import REPO_ROOT, load_script
 from tests.test_closure import RESOLVER, _closure, _lib_modules
+from tests.policy_document import policy as rules_policy, policy_document
 
 TYPE_A = 1
 TYPE_AAAA = 28
@@ -130,14 +131,14 @@ def _silenced_log():
     return logged
 
 
-def _admits(*patterns):
-    """An inspector policy's `admits`, over `hosts` alone."""
-    from moatery.inspect_document import hostname_match
-    return lambda name: hostname_match(name, patterns)
+def _listed(*hosts, extra=()):
+    """The inspector's `listed`, for a policy allowing each host whole."""
+    return rules_policy(*(f"* {h} * allow" for h in hosts),
+                        *extra).listed
 
 
-def _policy(address6=ADDRESS6, admits=None, static=None):
-    return Policy(ADDRESS, address6, admits=admits or _admits(),
+def _policy(address6=ADDRESS6, listed=None, static=None):
+    return Policy(ADDRESS, address6, listed=listed or _listed(),
                   static=static)
 
 
@@ -532,7 +533,7 @@ class TestLogInjectionViaLabel(unittest.TestCase):
 
     def setUp(self):
         self.logged = _silenced_log()
-        self.policy = _policy(admits=_admits("allowed.example"))
+        self.policy = _policy(listed=_listed("allowed.example"))
 
     def test_a_label_with_a_newline_is_malformed(self):
         with self.assertRaises(resolve_wire.Malformed):
@@ -948,7 +949,7 @@ class TestCounters(unittest.TestCase):
 
     def setUp(self):
         self.logged = _silenced_log()
-        self.policy = _policy(admits=_admits("allowed.example",
+        self.policy = _policy(listed=_listed("allowed.example",
                                              "*.ok.example"))
         self.counters = resolve_serve.Counters()
 
@@ -975,6 +976,25 @@ class TestCounters(unittest.TestCase):
     def test_listed_and_wildcard_names_are_not_unlisted(self):
         self.answer("allowed.example", TYPE_A)
         self.answer("api.ok.example", TYPE_A)
+        self.assertEqual(self.counters.snapshot()["unlisted"], 0)
+
+    def test_a_rule_for_every_host_lists_no_one(self):
+        """`*` names no one: a name only it matches is still the signature
+        `unlisted` counts, whatever the rule does with its requests."""
+        policy = _policy(listed=_listed("allowed.example",
+                                        extra=("* * * allow",)))
+        resolve_wire.build_answer(query("anywhere.example", TYPE_A), policy,
+                                  counters=self.counters)
+        self.assertEqual(self.counters.snapshot()["unlisted"], 1)
+
+    def test_a_block_lists_its_name(self):
+        """Listed is named by a rule, not allowed by one: a blocked name
+        was written down by someone, and is not a name the guest made
+        up."""
+        policy = _policy(listed=rules_policy(
+            "* blocked.example * block").listed)
+        resolve_wire.build_answer(query("blocked.example", TYPE_A), policy,
+                                  counters=self.counters)
         self.assertEqual(self.counters.snapshot()["unlisted"], 0)
 
     def test_the_apex_under_a_wildcard_is_unlisted(self):
@@ -1010,7 +1030,7 @@ class TestCounters(unittest.TestCase):
             "  version.bind TXT CLASS3 -> nodata"])
 
     def test_an_aaaa_with_no_v6_address_is_nodata(self):
-        policy = _policy(address6=None, admits=_admits("allowed.example"))
+        policy = _policy(address6=None, listed=_listed("allowed.example"))
         resolve_wire.build_answer(query("allowed.example", TYPE_AAAA), policy,
                               counters=self.counters)
         snap = self.counters.snapshot()
@@ -1094,7 +1114,7 @@ class TestEntrypoint(unittest.TestCase):
         self.policy = os.path.join(self.dir, "policy.json")
         self.status = os.path.join(self.dir, "status.json")
         Path(self.policy).write_text(json.dumps(
-            {"hosts": ["allowed.example"]}))
+            policy_document("* allowed.example * allow")))
 
     def argv(self, *extra):
         return ["moat-resolve", "--name", "demo", "--address", ADDRESS,
@@ -1129,7 +1149,7 @@ class TestEntrypoint(unittest.TestCase):
 
     def test_usr1_reads_the_policy_again(self):
         """A name counted as unlisted is not once the reloaded policy
-        admits it; a document that does not load keeps the one loaded."""
+        names it; a document that does not load keeps the one loaded."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.addCleanup(sock.close)
         sock.bind(("127.0.0.1", 0))
@@ -1153,7 +1173,8 @@ class TestEntrypoint(unittest.TestCase):
             ask("new.example")
             reload("{", "not reloaded")
             ask("new.example")
-            reload(json.dumps({"hosts": ["new.example"]}), "reloaded from")
+            reload(json.dumps(policy_document("* new.example * allow")),
+                   "reloaded from")
             ask("new.example")
             os.kill(os.getpid(), signal.SIGTERM)
 
@@ -1224,9 +1245,10 @@ class TestEntrypoint(unittest.TestCase):
 
     def test_the_policy_is_the_inspectors_reader(self):
         """Read by inspect_policy.load_policy, so a document the inspector
-        refuses is refused here too, and `admits` is the inspector's."""
+        refuses is refused here too, and `listed` is the inspector's."""
         lists = load_policy(self.policy)
-        self.assertTrue(lists.admits("allowed.example"))
+        self.assertTrue(lists.listed("allowed.example"))
+        self.assertFalse(lists.listed("other.example"))
         Path(self.policy).write_text("{")
         with mock.patch("sys.stderr"):
             self.assertEqual(self.mod.main(self.argv()), 1)

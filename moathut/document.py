@@ -1,65 +1,76 @@
 """The hut's copy of the policy document, and what `allow` writes into it.
 
-`allow` only widens. A host `hosts` admits is left alone, since an entry
-for it would restrict it to the entry; a host entries govern gets
-another entry, since `hosts` is not consulted for it (POLICY.md, the
-composition rule).
+`allow` writes an allow rule for each method and path it is given, `*`
+for the one not given, replacing a rule with the same method, host and
+path. Which rule then decides a request is the document's ranking
+(POLICY.md, "Which rule decides"), so a rule written here never edits a
+broader one.
 """
 
 import json
 
 from moatery.inspect_document import (hostname_bad_character,
-                                      normalize_hostname)
+                                      hostname_empty_label,
+                                      normalize_hostname, parse_rule,
+                                      rule_method, rule_path)
 
 
 class AllowRefused(ValueError):
-    """An allow that would narrow a host, or send a key further than it
-    names."""
+    """An allow that would send a key further than it names, or that the
+    document cannot say."""
 
 
 def host_name(text):
-    """A host name as the lists match it, or raise: a pattern is the
+    """A host name as a rule names one, or raise: a pattern is the
     document's to hold, written with `moathut network-policy`."""
     host = normalize_hostname(text)
-    if not host or hostname_bad_character(host):
+    if (not host or hostname_bad_character(host)
+            or hostname_empty_label(host)):
         raise AllowRefused(f"{text!r} is not a host name; a pattern is "
                            "written with moathut network-policy NAME")
     return host
 
 
 def allow(doc, policy, host, methods=(), paths=()):
-    """The document with HOST allowed, or None if the policy allows what
-    was asked already. `doc` is the parsed document and `policy` the
-    same document loaded; `host` is a host_name."""
-    methods = list(dict.fromkeys(m.upper() for m in methods))
-    paths = list(dict.fromkeys(paths))
-    for path in paths:
-        if not path.startswith(("/", "*")):
-            raise AllowRefused(f"--path {path!r} is matched against a "
-                               "request's path, which begins with /")
-    entry = {"host": host, "methods": methods or ["*"],
-             "paths": paths or ["*"]}
-    doc = json.loads(json.dumps(doc))
-    if policy.governs(host):
-        if not (methods or paths):
-            raise AllowRefused(
-                f"{host} is governed by its policy entries, which hosts "
-                "does not widen: give --method or --path")
-        credential = policy.credential_for(host)
-        if credential and not paths:
-            raise AllowRefused(
-                f"{host} is brokered with {credential}, and an entry "
-                "without --path sends the key to every path")
-        if entry in (doc.get("policy") or []):
-            return None
-        doc["policy"] = (doc.get("policy") or []) + [entry]
-    elif policy.admits(host):
+    """The document with HOST allowed, or None if every rule asked for is
+    an allow already. `doc` is the parsed document and `policy` the same
+    document loaded; `host` is a host_name."""
+    if policy.tls == "splice":
+        raise AllowRefused(
+            "the document's tls is \"splice\", under which nothing is "
+            "decrypted and a name let through is spliced: write a splice "
+            "rule with moathut network-policy NAME")
+    credential = policy.credential_for(host)
+    if credential and not paths:
+        raise AllowRefused(
+            f"{host} is brokered with {credential}, and a rule without "
+            "--path sends the key to every path")
+    try:
+        methods = list(dict.fromkeys(rule_method(m) for m in methods))
+        paths = list(dict.fromkeys(rule_path(p) for p in paths))
+    except ValueError as exc:
+        raise AllowRefused(str(exc)) from None
+    wanted = [(m, host, p) for m in methods or ["*"]
+              for p in paths or ["*"]]
+    held = {rule[:3]: rule.action for rule in policy.rules}
+    if all(held.get(key) == "allow" for key in wanted):
         return None
-    elif methods or paths:
-        doc["policy"] = (doc.get("policy") or []) + [entry]
-    else:
-        doc["hosts"] = (doc.get("hosts") or []) + [host]
+    doc = json.loads(json.dumps(doc))
+    tables = [table for table in doc.get("rules") or []
+              if _key(table) not in wanted]
+    tables += [{"method": m, "host": h, "path": p, "action": "allow"}
+               for m, h, p in wanted]
+    doc["rules"] = tables
     return doc
+
+
+def _key(table):
+    """A rule table's method, host and path, as the loader reads them;
+    None for one it would refuse, which is left for it to refuse."""
+    try:
+        return parse_rule(table)[:3]
+    except ValueError:
+        return None
 
 
 def dumps(doc):

@@ -2,8 +2,9 @@
 broker of every hut whose policy names it.
 
 A credential's hosts are the most it is sent to. A hut's broker holds
-it for those of them the hut's policy brokers with it, so an edited
-policy cannot send a key anywhere its `credential add` did not name.
+it for the names the hut's policy's `credentials` give it, each one of
+those hosts exactly, so an edited policy cannot send a key anywhere its
+`credential add` did not name.
 """
 
 import json
@@ -13,8 +14,6 @@ from typing import NamedTuple
 
 from moatery.broker_profiles import (
     BrokerConfigError, build_profiles, normalize_host)
-from moatery.inspect_document import hostname_match
-
 from .paths import described, valid_name
 
 _VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -47,7 +46,8 @@ class Credential(NamedTuple):
 
 class Broker(NamedTuple):
     """What a hut's broker holds: the credential each host it serves is
-    sent, and those credentials, in the order the policy names them."""
+    sent, and those credentials, in the order the policy's `credentials`
+    give them."""
     hosts: tuple
     credentials: tuple
 
@@ -112,30 +112,15 @@ def read(dirs, credential):
 def brokering(policy, load):
     """The broker a hut with this policy has, or None if it names no
     credential. `load` gives a credential by its id, or raises."""
-    named = list(dict.fromkeys(e.credential for e in policy.policy
-                               if e.credential))
+    named = list(dict.fromkeys(c for _, c in policy.credentials))
     if not named:
         return None
     held = {credential: load(credential) for credential in named}
-    for entry in policy.policy:
-        if entry.credential and not any(
-                hostname_match(host, (entry.host,))
-                for host in held[entry.credential].hosts):
+    for host, credential in policy.credentials:
+        if host not in held[credential].hosts:
             raise CredentialError(
-                f"the entry for {entry.host} names {entry.credential}, "
-                f"a credential for {', '.join(held[entry.credential].hosts)}"
-                " only")
-    # The inspector's own choice of credential for a host, among the hosts
-    # each credential names.
-    hosts = tuple((host, credential) for credential in named
-                  for host in held[credential].hosts
-                  if policy.credential_for(host) == credential)
-    served = {credential for _, credential in hosts}
-    for credential in named:
-        if credential not in served:
-            raise CredentialError(
-                f"{credential} is named, but an earlier entry brokers each "
-                "of its hosts with another credential")
+                f"'credentials' gives {host} {credential}, a credential "
+                f"for {', '.join(held[credential].hosts)} only")
     set_by = {}
     for credential in named:
         env = held[credential].env
@@ -143,4 +128,5 @@ def brokering(policy, load):
             raise CredentialError(f"{set_by[env]} and {credential} both "
                                   f"set {env}")
         set_by[env] = credential
-    return Broker(hosts, tuple(held[c] for c in named))
+    return Broker(tuple(policy.credentials),
+                  tuple(held[c] for c in named))

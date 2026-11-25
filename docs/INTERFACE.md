@@ -22,18 +22,19 @@ moatery.egress_ca         CA_DIR_NAME DENIAL_DIR_NAME LEAF_DIR_NAME
                           ca_openssl_argv denial_dir leaf_dir
 moatery.egress_mint       pem_fingerprint
 moatery.egress_plane      CLEARTEXT PLANES TLS
-moatery.egress_record     DROP_BROKER_UNREACHABLE DROP_MISDIRECTED
-                          DROP_MISDIRECTED_LISTED DROP_NOT_HTTP
+moatery.egress_record     DROP_BLOCKED DROP_BROKER_UNREACHABLE
+                          DROP_MISDIRECTED DROP_MISDIRECTED_LISTED
+                          DROP_NOT_HTTP
                           DROP_NOT_HTTP_POLICY DROP_REASONS
                           LOG_ID_FIELD LOG_REQ_FIELD
                           RECORD_DECISIONS RECORD_MODES
 moatery.egress_status     BoundedCounts OTHER_KEY STATUS_TOP_N
                           clear_status write_status
-moatery.inspect_document  INSPECT_DIGEST_KEY TLS_DEFAULT TLS_MODES
-                          VmPolicyEntry hostname_control_character
-                          hostname_match inspect_policy_digest
-                          normalize_hostname patterns_overlap
-                          policy_governs
+moatery.inspect_document  INSPECT_DIGEST_KEY RULE_ACTIONS Rule
+                          TLS_DEFAULT TLS_MODES
+                          hostname_control_character hostname_match
+                          inspect_policy_digest matching_rules
+                          normalize_hostname
 moatery.request_filter    REQUEST_FILTERS_DIGEST_KEY
                           load_request_filters
 moatery.sd_listen         NotSocketActivated
@@ -55,8 +56,8 @@ policy_digest               the policy's digest, "" for none
 request_filters_digest      the request filters' digest, "" for none
 dispositions.spliced        connections spliced
 dispositions.terminated     connections terminated
-dispositions.forwarded      requests forwarded
-dispositions.dropped        refused; drop_reasons sums to it
+dispositions.allowed        requests allowed and sent upstream
+dispositions.blocked        refused; drop_reasons sums to it
 filtered.passed             forwarded by a request filter, unchanged
 filtered.rewrote            forwarded by a request filter, changed
 drop_reasons                {reason: count}, every DROP_REASONS key
@@ -70,12 +71,12 @@ caller_unresolved           connections whose caller was not named
 credentialed                requests sent to the broker
 credential_unauthorized     of those, answered 401 or 403
 per_credential              {credential: count}, bounded
-lists.policy                the policy entries, as loaded
+lists.rules                 the rules as loaded, with each block's status
 lists.request_filters       the request filters as loaded, with spliced
 record_failures             records the request log could not take
 bumped                      refusals answered inside terminated TLS
 ech.seen                    hellos with the ECH extension
-ech.alarm                   of those, to a name on no list
+ech.alarm                   of those, to a name no rule names
 mint.mints                  mint.* only under tls "inspect"
 mint.hits
 mint.denied_mints

@@ -20,8 +20,8 @@ Break flags, each of which must turn its rows red:
 
   --plant            a decoy token is written in the hut's home and the
                      scan looks for it in place of the host's token.
-  --probe-permitted  the refusal probes go to a route the policy
-                     permits, so no drop is recorded.
+  --probe-permitted  the refusal probes go to a route a rule allows,
+                     so no block is recorded.
 """
 
 import hashlib
@@ -186,7 +186,7 @@ def host_main(argv):
     import argparse
 
     from riglib import CHECKOUT, report, row, run, say
-    from moatery.egress_record import DROP_NOT_PERMITTED
+    from moatery.egress_record import DROP_BLOCKED
     from moathut.paths import Hut, user_dirs, valid_name
     from tests import load_script
 
@@ -240,8 +240,8 @@ def host_main(argv):
         while True:
             rows += [json.loads(ln) for ln in records if ln.strip()]
             drops = {(r.get("method"), r.get("host"), r.get("path"))
-                     for r in rows if r.get("decision") == "drop"
-                     and r.get("reason") == DROP_NOT_PERMITTED
+                     for r in rows if r.get("decision") == "blocked"
+                     and r.get("reason") == DROP_BLOCKED
                      and not r.get("credential")}
             if len(drops) >= len(refusals) or time.monotonic() > deadline:
                 break
@@ -266,7 +266,7 @@ def host_main(argv):
         logged = (method, host, "/" + path) in drops
         row(f"{key} is refused by the policy, in a new record",
             status == 403 and logged,
-            f"status {status}, drop recorded {logged}")
+            f"status {status}, block recorded {logged}")
     row("Copilot answers an inference request", seen["inference"],
         f"marker {'returned' if seen['inference'] else 'missing'}")
     row("the token is in no regular file of the hut's home",

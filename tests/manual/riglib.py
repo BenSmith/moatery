@@ -225,11 +225,11 @@ def make_stub_cert():
 def write_policy(path):
     path.write_text(json.dumps({
         "tls": "inspect",
-        "hosts": [PROVIDER],
+        "default": {"action": "block"},
+        "rules": [{"method": "*", "host": PROVIDER, "path": "*",
+                   "action": "allow"}],
+        "credentials": {PROVIDER: CREDENTIAL},
         "internal_expected": [],
-        "splice": [],
-        "policy": [{"host": PROVIDER, "methods": ["*"], "paths": ["*"],
-                    "credential": CREDENTIAL}],
     }, indent=2) + "\n")
     path.chmod(0o644)
 

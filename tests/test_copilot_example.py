@@ -159,15 +159,29 @@ class TestCopilotRecipe(unittest.TestCase):
         broker = brokering(policy, lambda _: credential)
         self.assertEqual(dict(broker.hosts), {
             host: "copilot" for host in credential.hosts})
+        def allowed(host, method, path):
+            decision = policy.decide(method, host, path)
+            return not decision.blocked and decision.credential == "copilot"
         for host in self.recipe.PROVIDERS:
-            self.assertTrue(policy.permits(host, "POST", "/responses"))
-            self.assertTrue(policy.permits(host, "POST", "/mcp/readonly"))
-            self.assertFalse(policy.permits(host, "POST", "/mcp"))
-            self.assertFalse(policy.permits(host, "POST", "/agents/sessions"))
-            self.assertFalse(policy.permits(host, "POST", "/echo"))
-            self.assertFalse(policy.permits(host, "DELETE", "/models"))
-        self.assertFalse(policy.permits(
+            self.assertTrue(allowed(host, "POST", "/responses"))
+            self.assertTrue(allowed(host, "POST", "/mcp/readonly"))
+            self.assertFalse(allowed(host, "POST", "/mcp"))
+            self.assertFalse(allowed(host, "POST", "/agents/sessions"))
+            self.assertFalse(allowed(host, "POST", "/echo"))
+            self.assertFalse(allowed(host, "DELETE", "/models"))
+        self.assertTrue(allowed("api.github.com", "GET", "/user"))
+        self.assertFalse(allowed(
             "api.github.com", "GET", "/copilot_internal/v2/token"))
+
+    def test_the_experiment_hosts_go_unbrokered(self):
+        path = self.root / "policy.json"
+        path.write_text(json.dumps(self.recipe.policy()))
+        policy = load_policy(path)
+        for host in ("exp.githubcopilot.com",
+                     "exp.business.githubcopilot.com"):
+            decision = policy.decide("GET", host, "/")
+            self.assertFalse(decision.blocked, host)
+            self.assertIsNone(decision.credential)
 
 
 if __name__ == "__main__":

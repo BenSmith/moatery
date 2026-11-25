@@ -50,7 +50,7 @@ THE ROWS
   request   from the workload, with the placeholder, the provider answers
             200 and reports that the REAL key arrived; the workload's
             environment holds the placeholder only; the broker logged one
-            request; the record says forwarded under the credential.
+            request; the record says allowed under the credential.
   neighbour with the pod's neighbour table flushed, the request is served
             again: the programs' dial has to resolve the gateway afresh,
             and the egress chain sees that ARP. The flush stands in for
@@ -117,7 +117,7 @@ from riglib import (  # noqa
     RIG, STUB_CERT, UNLISTED, row, run, say,
 )
 from moatery.egress_ca import ca_key_path  # noqa
-from moatery.egress_record import DROP_FOREIGN_CALLER, DROP_NOT_ALLOWLISTED  # noqa
+from moatery.egress_record import DROP_BLOCKED, DROP_FOREIGN_CALLER  # noqa
 
 POD = "moatery-rig-pod"
 SIDECAR = "moatery-rig-sidecar"
@@ -637,10 +637,10 @@ def probe(sidecar_pid, workload_pid, secret, dns):
     row("request: the broker logged the request",
         after == before + 1, f"ok lines {before} -> {after}")
     forwarded = [r for r in records() if r.get("host") == PROVIDER]
-    hit = next((r for r in forwarded if r.get("decision") == "forward"
+    hit = next((r for r in forwarded if r.get("decision") == "allowed"
                 and r.get("credential") == CREDENTIAL
                 and r.get("status") == 200), None)
-    row("request: the record says forwarded under the credential",
+    row("request: the record says allowed under the credential",
         hit is not None,
         f"{hit}" if hit else f"records for {PROVIDER}: {forwarded}")
     riglib.system_store_rows(lambda argv: exec_in(WORKLOAD, argv))
@@ -687,10 +687,11 @@ def probe(sidecar_pid, workload_pid, secret, dns):
         rc == 0 and code == "403",
         f"curl rc={rc} http={code!r} body={body.strip()!r} {err}")
     dropped = [r for r in records() if r.get("host") == UNLISTED]
-    hit = next((r for r in dropped if r.get("decision") == "drop"
-                and r.get("reason") == DROP_NOT_ALLOWLISTED
+    hit = next((r for r in dropped if r.get("decision") == "blocked"
+                and r.get("reason") == DROP_BLOCKED
+                and r.get("rule") == "default"
                 and r.get("upstream") is None), None)
-    row("unlisted: the record says dropped, 'not allowlisted', no upstream",
+    row("unlisted: the record says blocked by default, no upstream",
         hit is not None, f"{hit}" if hit else f"records: {dropped}")
 
     private_rows(sidecar_pid, dns)

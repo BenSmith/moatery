@@ -82,8 +82,8 @@ def build_parser():
     p.add_argument("name")
     p.add_argument("--refused", action="store_true",
                    help="instead, what the record holds that the hut's "
-                        "policy still refuses, and the names asked for "
-                        "that no list admits")
+                        "policy still blocks, and the names asked for "
+                        "that no rule names")
     p = sub.add_parser("explain", help="what a hut's policy does with a "
                                        "host, or a request to it")
     p.add_argument("name")
@@ -92,16 +92,18 @@ def build_parser():
                                     "GET if only --path is given")
     p.add_argument("--path", help="judge a request for this path; / if "
                                   "only --method is given")
-    p = sub.add_parser("allow", help="let a hut reach a host, or a method "
-                                     "or path on it; its listeners reload")
+    p = sub.add_parser("allow", help="write an allow rule for a host, or a "
+                                     "method or path on it; its listeners "
+                                     "reload")
     p.add_argument("name")
     p.add_argument("host")
     p.add_argument("--method", action="append", default=[],
                    help="a method the host is allowed; repeatable")
     p.add_argument("--path", action="append", default=[],
-                   metavar="PATTERN",
-                   help="a path pattern the host is allowed, where * "
-                        "matches / too; repeatable")
+                   metavar="PATH",
+                   help="a path the host is allowed, or a prefix ending "
+                        "/*, which matches it and everything under it; "
+                        "repeatable")
     p = sub.add_parser("network-policy",
                        help="edit a hut's policy in $EDITOR; its "
                             "listeners reload")
@@ -232,7 +234,7 @@ def print_refused(name, rows, names):
             print(f"  {n:>6}  {host:<{width}}  "
                   + (f"{request}  " if request else "") + f"({reason})")
     if names:
-        print("names asked for that no list admits:")
+        print("names asked for that no rule names:")
         for n, host in names:
             print(f"  {n:>6}  {host}")
     print(f"to allow one: moathut allow {name} HOST "

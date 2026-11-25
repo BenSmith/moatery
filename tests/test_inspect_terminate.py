@@ -39,8 +39,6 @@ from pathlib import Path
 from tests import assert_bare_refusal, load_script
 from tests.test_inspect_listener import _hello_bytes
 from moatery.egress_plane import TLS
-from moatery.inspect_document import VmPolicyEntry
-from moatery.inspect_policy import Policy
 from moatery.egress_ca import (
     ca_cert_path, ca_key_path, ca_openssl_argv, leaf_openssl_argv,
 )
@@ -61,12 +59,13 @@ from moatery.inspect_http import serve_one_request
 from moatery import inspect_tls
 from moatery.inspect_tls import serve_tls
 from moatery.egress_record import (
+    DROP_BLOCKED,
     DROP_BROKER_UNREACHABLE,
     DROP_CLIENT_CERT,
+    DROP_CREDENTIAL_UNNAMED,
     DROP_INTERNAL,
     DROP_NOT_HTTP,
     DROP_NOT_HTTP_POLICY,
-    DROP_NOT_PERMITTED,
     DROP_RELAY_FAILED,
     DROP_TIMED_OUT,
     DROP_UNREACHABLE,
@@ -75,6 +74,7 @@ from moatery.egress_record import (
     LOG_ID_FIELD,
     Where,
 )
+from tests.policy_document import policy as rules_policy
 
 _MOD = None
 
@@ -137,7 +137,8 @@ class _Origin:
 
     Records the request bytes it managed to read, so a test can assert that a
     refused exchange never reached it -- which is the whole claim of catching a
-    client-certificate alert before forwarding anything.
+    client-certificate alert before forwarding anything -- and counts the
+    connections it accepted, so one can assert it was never dialled at all.
     """
 
     def __init__(self, pem, *, client_ca=None, response=None, follow=False,
@@ -164,6 +165,7 @@ class _Origin:
         # that closes on the first recv cannot see them at all.
         self.follow = follow
         self.requests = []
+        self.accepted = 0
         self.sock = socket.socket()
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(("127.0.0.1", 0))
@@ -178,6 +180,7 @@ class _Origin:
                 raw, _ = self.sock.accept()
             except OSError:
                 return
+            self.accepted += 1
             try:
                 conn = self.ctx.wrap_socket(raw, server_side=True)
             except (ssl.SSLError, OSError):
@@ -267,14 +270,13 @@ class TerminationCase(unittest.TestCase):
         from moatery.egress_mint import Minter
         return Minter("demo", self.state, **kwargs)
 
-    def _listener(self, mod, origin, *, hosts=("localhost",), trust=True,
-                  minter=None, entries=()):
+    def _listener(self, mod, origin, *, rules=("* localhost * allow",),
+                  trust=True, minter=None, **document):
+        """A terminating listener for `rules`, spelt as tests.policy_document
+        takes them, with `document`'s other keys (`default`,
+        `credentials`)."""
         out = io.StringIO()
-        # `entries` is the `policy` list as (host, methods, paths) triples.
-        policy = Policy(
-            tls="inspect", hosts=tuple(hosts),
-            policy=tuple(VmPolicyEntry(host=h, methods=m, paths=pa)
-                         for h, m, pa in entries))
+        policy = rules_policy(*rules, **document)
         listener = Listener([unittest.mock.Mock()], out, policy=policy,
                                 minter=minter or self._minter(mod))
         if trust:
@@ -283,6 +285,11 @@ class TerminationCase(unittest.TestCase):
             listener.inspection.upstream._ctx.load_verify_locations(
                 str(self.origin_ca_cert))
         return listener, out
+
+    def _unnamed(self, mod, origin):
+        """A listener on which no rule names localhost: `default` allows
+        it."""
+        return self._listener(mod, origin, rules=(), default="allow")
 
     def _guest_context(self):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -365,7 +372,7 @@ class TestAnAllowlistedHostIsReachedThroughTheInspector(TerminationCase):
         self.assertIn(b"Host: localhost", origin.requests[0])
         self.assertIn("terminate", out.getvalue())
         self.assertEqual(listener.status()["dispositions"]["terminated"], 1)
-        self.assertEqual(listener.status()["dispositions"]["forwarded"], 1)
+        self.assertEqual(listener.status()["dispositions"]["allowed"], 1)
 
     def test_a_second_request_reuses_the_leaf_rather_than_minting(self):
         mod = _mod()
@@ -470,7 +477,8 @@ class TestADeniedNameIsBumpedRatherThanClosed(TerminationCase):
         mod = _mod()
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
-        listener, out = self._listener(mod, origin, hosts=("nothing.example",))
+        listener, out = self._listener(
+            mod, origin, rules=("* nothing.example * allow",))
         response, error = self._exchange(listener, origin)
         self.assertIsNone(error, f"the handshake must succeed: {error}")
         self.assertIn(b"403 Forbidden", response)
@@ -480,8 +488,10 @@ class TestADeniedNameIsBumpedRatherThanClosed(TerminationCase):
                          "a denied name must never reach an origin")
         status = listener.status()
         self.assertEqual(status["bumped"], 1)
-        self.assertEqual(status["drop_reasons"]["not allowlisted"], 1)
+        self.assertEqual(status["drop_reasons"][DROP_BLOCKED], 1)
         self.assertEqual(status["dispositions"]["terminated"], 0)
+        self.assertEqual(origin.accepted, 0,
+                         "a name nothing could allow was dialled")
 
     def test_the_wrapped_socket_is_closed_before_the_handler_returns(self):
         """wrap_socket DETACHES the socket it wraps, so `_serve`'s own close is
@@ -498,7 +508,8 @@ class TestADeniedNameIsBumpedRatherThanClosed(TerminationCase):
         mod = _mod()
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
-        listener, _ = self._listener(mod, origin, hosts=("nothing.example",))
+        listener, _ = self._listener(
+            mod, origin, rules=("* nothing.example * allow",))
         wrapped = []
         real = inspect_tls.wrap_guest
 
@@ -522,8 +533,8 @@ class TestADeniedNameIsBumpedRatherThanClosed(TerminationCase):
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         minter = self._minter(mod)
-        listener, _ = self._listener(mod, origin, hosts=("nothing.example",),
-                                     minter=minter)
+        listener, _ = self._listener(
+            mod, origin, rules=("* nothing.example * allow",), minter=minter)
         self._exchange(listener, origin)
         self.assertEqual(len(minter.denials), 1)
         self.assertEqual(len(minter.working_set), 0)
@@ -533,9 +544,8 @@ class TestABumpedRefusalSaysNothingOfTheInspector(TerminationCase):
     """The refusals written inside a terminated session: a 421 for a name
     the session was not minted for, and the bumped 403 and 502.
 
-    The 421 body named both names in a sentence of ours. The bumped
-    answers are the status's phrase already; all three now carry the
-    `Date` every origin sends.
+    Each is the status's phrase alone, with the `Date` every origin
+    sends, and nothing in it names the inspector.
     """
 
     def test_the_421_is_bare(self):
@@ -555,12 +565,13 @@ class TestABumpedRefusalSaysNothingOfTheInspector(TerminationCase):
         mod = _mod()
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
-        listener, out = self._listener(mod, origin,
-                                       hosts=("nothing.example",))
+        listener, out = self._listener(
+            mod, origin, rules=("* nothing.example * allow",))
         response, error = self._exchange(listener, origin)
         self.assertIsNone(error)
         assert_bare_refusal(self, response, 403, "Forbidden")
-        self.assertIn("matches no `hosts` pattern", out.getvalue())
+        self.assertIn("every request to localhost is blocked by default",
+                      out.getvalue())
 
     def test_the_bumped_502_is_bare(self):
         mod = _mod()
@@ -652,7 +663,7 @@ class TestTheClientCertificateCase(TerminationCase):
         self.assertTrue(response.endswith(b"\r\n\r\nBad Gateway\n"),
                         response)
         self.assertIn("client certificate", out.getvalue())
-        self.assertIn("`splice` list", out.getvalue())
+        self.assertRegex(out.getvalue(), r"splice`? rule for localhost")
         self.assertEqual(origin.requests, [],
                          "the request must not reach an origin that will "
                          "refuse the session")
@@ -693,7 +704,8 @@ class TestTheHostHeaderIsPinnedToTheServerName(TerminationCase):
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         listener, out = self._listener(
-            mod, origin, hosts=("localhost", "other.example"))
+            mod, origin,
+            rules=("* localhost * allow", "* other.example * allow"))
         response, error = self._exchange(
             listener, origin,
             request=b"GET / HTTP/1.1\r\nHost: other.example\r\n"
@@ -724,14 +736,14 @@ class TestTheHostHeaderIsPinnedToTheServerName(TerminationCase):
         reusing a session it was granted to reach a name it never was -- and
         an operator
         reading a merged count could not tell it from the coalescing client
-        above. `admits` decides which figure and nothing else: the request is
-        refused either way, and it is refused BEFORE the allowlist check, so
+        above. `listed` decides which figure and nothing else: the request is
+        refused either way, and it is refused BEFORE any rule is asked, so
         the guest learns no more than the 421 already tells it.
         """
         mod = _mod()
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
-        listener, out = self._listener(mod, origin, hosts=("localhost",))
+        listener, out = self._listener(mod, origin)
         response, error = self._exchange(
             listener, origin,
             request=b"GET / HTTP/1.1\r\nHost: evil.example\r\n"
@@ -753,22 +765,22 @@ class TestTheHostHeaderIsPinnedToTheServerName(TerminationCase):
         self.assertNotIn("(allowlisted)", out.getvalue())
         self.assertEqual(status["suspects"], 1)
 
-    def test_neither_binding_figure_is_a_policy_denial(self):
-        """`not allowlisted` and `not permitted by policy` stay at zero
-        through both, or the binding figure, meant to be read at a glance, is
-        being read out of a bucket three different decisions land in."""
+    def test_neither_binding_figure_is_a_rule_block(self):
+        """`blocked by rule` stays at zero through both, or the binding
+        figure, meant to be read at a glance, is being read out of a bucket
+        two different decisions land in."""
         mod = _mod()
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         listener, _ = self._listener(
-            mod, origin, hosts=("localhost", "other.example"))
+            mod, origin,
+            rules=("* localhost * allow", "* other.example * allow"))
         self._exchange(
             listener, origin,
             request=b"GET / HTTP/1.1\r\nHost: other.example\r\n"
                     b"Connection: close\r\n\r\n")
         reasons = listener.status()["drop_reasons"]
-        self.assertEqual(reasons["not allowlisted"], 0)
-        self.assertEqual(reasons["not permitted by policy"], 0)
+        self.assertEqual(reasons[DROP_BLOCKED], 0)
 
     def test_a_trailing_root_dot_is_the_same_name(self):
         """`localhost.` and `localhost` are one name, and a naive comparison
@@ -837,7 +849,8 @@ class TestTheHostHeaderIsPinnedToTheServerName(TerminationCase):
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         listener, out = self._listener(
-            mod, origin, hosts=("localhost", "other.example"))
+            mod, origin,
+            rules=("* localhost * allow", "* other.example * allow"))
         response, error = self._exchange(
             listener, origin,
             request=b"GET /one HTTP/1.1\r\nHost: localhost\r\n\r\n"
@@ -918,10 +931,10 @@ class TestUpgradesAreRelayedAfterThePolicyCheck(TerminationCase):
                       "ever answer 101")
         self.assertIn(b"Connection: upgrade", upstream)
 
-    def test_a_policy_entry_decides_which_endpoint_may_be_upgraded(self):
+    def test_a_rule_decides_which_endpoint_may_be_upgraded(self):
         """`Upgrade:` is an ordinary HTTP request -- method, path and Host are
-        all plain text -- so `paths` still decides WHICH endpoint may be
-        upgraded, which is most of its value.
+        all plain text -- so a rule's path still decides WHICH endpoint may
+        be upgraded, which is most of its value.
 
         The origin is the same one that answers 101 to anything, so a listener
         that let the request through would produce a 101 here. It never sees
@@ -935,7 +948,7 @@ class TestUpgradesAreRelayedAfterThePolicyCheck(TerminationCase):
                      b"Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
         self.addCleanup(origin.close)
         listener, out = self._listener(
-            mod, origin, entries=(("localhost", None, ("/ws/allowed",)),))
+            mod, origin, rules=("* localhost /ws/allowed allow",))
         response, error = self._exchange(
             listener, origin,
             request=b"GET /ws/other HTTP/1.1\r\nHost: localhost\r\n"
@@ -947,7 +960,7 @@ class TestUpgradesAreRelayedAfterThePolicyCheck(TerminationCase):
         self.assertEqual(origin.requests, [])
         self.assertNotIn("policy no longer applies", out.getvalue())
         self.assertEqual(
-            listener.status()["drop_reasons"]["not permitted by policy"], 1)
+            listener.status()["drop_reasons"][DROP_BLOCKED], 1)
 
     def test_the_permitted_endpoint_still_upgrades(self):
         """The other half of the same rule, or the test above would pass on a
@@ -959,7 +972,7 @@ class TestUpgradesAreRelayedAfterThePolicyCheck(TerminationCase):
                      b"Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
         self.addCleanup(origin.close)
         listener, out = self._listener(
-            mod, origin, entries=(("localhost", None, ("/ws/allowed",)),))
+            mod, origin, rules=("* localhost /ws/allowed allow",))
         response, error = self._exchange(
             listener, origin,
             request=b"GET /ws/allowed HTTP/1.1\r\nHost: localhost\r\n"
@@ -1043,15 +1056,16 @@ class TestARedirectOffTheAllowlistIsNamedWhereBothNamesAreKnown(
         response, error = self._exchange(listener, origin)
         self.assertIn(b"302 Found", response)
         line = out.getvalue()
-        self.assertIn("cdn.elsewhere", line)
-        self.assertIn("not allowlisted", line)
+        self.assertIn("redirected to cdn.elsewhere/x, which default blocks",
+                      line)
         self.assertIn("host=localhost", line)
 
     def test_a_redirect_that_stays_on_the_list_is_silent(self):
         mod = _mod()
         origin = self._redirecting_origin("https://other.example/x")
         listener, out = self._listener(
-            mod, origin, hosts=("localhost", "other.example"))
+            mod, origin,
+            rules=("* localhost * allow", "* other.example * allow"))
         self._exchange(listener, origin)
         self.assertNotIn("redirected to", out.getvalue())
 
@@ -1065,49 +1079,42 @@ class TestARedirectOffTheAllowlistIsNamedWhereBothNamesAreKnown(
         self.assertEqual(redirect_target("https://cdn.elsewhere:8443/x")[0],
                          "cdn.elsewhere")
 
-    # --- the target its own policy entry will refuse ---
+    # --- the target a rule of its own will block ---
 
-    def _policy_listener(self, mod, origin, methods=None, paths=("/ok/*",)):
+    def _policy_listener(self, mod, origin, methods=("*",),
+                         paths=("/ok/*",)):
+        """`localhost` allowed whole, and `other.example` only on `paths`
+        with `methods`, beside a block of its `/blocked`."""
         return self._listener(
-            mod, origin, hosts=("localhost",),
-            entries=(("other.example", methods, paths),))
+            mod, origin,
+            rules=("* localhost * allow", "* other.example /blocked block")
+            + tuple(f"{m} other.example {p} allow"
+                    for m in methods for p in paths))
 
-    def test_a_target_its_policy_entry_refuses_names_both_hosts(self):
-        """The other half. The target IS allowlisted, so the
-        `not allowlisted` note stays silent, and the guest's next connection
-        ends in a 403 naming a host and a path with nothing tying either back
-        to the site that sent it there."""
+    def test_a_target_a_rule_blocks_names_both_hosts_and_the_rule(self):
+        """The target is listed, and the guest's next connection ends in a
+        403 naming a host and a path with nothing tying either back to the
+        site that sent it there."""
         mod = _mod()
         origin = self._redirecting_origin("https://other.example/blocked")
         listener, out = self._policy_listener(mod, origin)
         self._exchange(listener, origin)
         line = out.getvalue()
         self.assertIn("host=localhost", line)
-        self.assertIn("other.example/blocked", line)
-        self.assertIn("policy entry does not permit", line)
-        self.assertNotIn("not allowlisted", line)
+        self.assertIn("redirected to other.example/blocked, which rule "
+                      "* other.example /blocked blocks", line)
 
-    def test_a_target_its_policy_entry_permits_is_silent(self):
+    def test_a_target_its_rules_allow_is_silent(self):
         mod = _mod()
         origin = self._redirecting_origin("https://other.example/ok/x")
         listener, out = self._policy_listener(mod, origin)
         self._exchange(listener, origin)
         self.assertNotIn("redirected to", out.getvalue())
 
-    def test_an_allowlisted_target_no_entry_governs_is_silent(self):
-        """`hosts` alone permits every path on it, so there is no verdict to
-        predict and a note would send the operator to a file with nothing in
-        it to change."""
-        mod = _mod()
-        origin = self._redirecting_origin("https://other.example/blocked")
-        listener, out = self._listener(
-            mod, origin, hosts=("localhost", "other.example"))
-        self._exchange(listener, origin)
-        self.assertNotIn("redirected to", out.getvalue())
-
     def test_a_307_is_read_with_the_method_the_guest_used(self):
         """307 preserves the method, so the POST is the request the guest is
-        about to repeat and `methods = ["GET"]` is what will refuse it."""
+        about to repeat, and a rule allowing GET alone is what will refuse
+        it."""
         mod = _mod()
         origin = self._redirecting_origin("https://other.example/ok/x",
                                           307, "Temporary Redirect")
@@ -1116,13 +1123,14 @@ class TestARedirectOffTheAllowlistIsNamedWhereBothNamesAreKnown(
             listener, origin,
             request=b"POST /p HTTP/1.1\r\nHost: localhost\r\n"
                     b"Content-Length: 0\r\nConnection: close\r\n\r\n")
-        self.assertIn("policy entry does not permit", out.getvalue())
+        self.assertIn("redirected to other.example/ok/x, which default "
+                      "blocks", out.getvalue())
 
     def test_a_302_says_nothing_when_either_reading_permits(self):
         """301 and 302 have two live readings -- the RFC preserves the method,
         every real client rewrites a non-GET to GET -- so a note is emitted
-        only when the entry refuses BOTH. Silent here because the GET reading
-        is permitted, and a note claiming otherwise would send an operator to
+        only when the rules block BOTH. Silent here because the GET reading
+        is allowed, and a note claiming otherwise would send an operator to
         edit a rule that was never going to fire."""
         mod = _mod()
         origin = self._redirecting_origin("https://other.example/ok/x")
@@ -1141,7 +1149,7 @@ class TestARedirectOffTheAllowlistIsNamedWhereBothNamesAreKnown(
                                           304, "Not Modified")
         listener, out = self._policy_listener(mod, origin)
         self._exchange(listener, origin)
-        self.assertNotIn("`policy`", out.getvalue())
+        self.assertNotIn("redirected to", out.getvalue())
 
     def test_the_path_is_normalised_the_way_the_request_side_will(self):
         """The note predicts a verdict the guest's NEXT connection will get,
@@ -1167,6 +1175,150 @@ class TestARedirectOffTheAllowlistIsNamedWhereBothNamesAreKnown(
         self.assertEqual(redirect_target("https://h/a%2fb"), ("h", "/a%2Fb"))
 
 
+class TestARuleDecidesBeforeAnythingIsSent(TerminationCase):
+    """What a rule blocks reaches nothing: not the origin, not the broker,
+    and, where no request to a name could be allowed, not even a dial.
+
+    Each asserts on what must not happen, so each goes red with its guard
+    removed: the per-request decision, may_allow at the front, sole's
+    splice and bump, and the brokered name's exact host.
+    """
+
+    def _no_dial(self, listener):
+        """The upstream's dials, replaced by mocks that refuse, so a test
+        can say none was made."""
+        upstream = listener.inspection.upstream
+        dials = {}
+        for name in ("dial_tls", "dial_broker"):
+            mock = unittest.mock.Mock(side_effect=OSError(f"{name} called"))
+            patcher = unittest.mock.patch.object(upstream, name, mock)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+            dials[name] = mock
+        return dials
+
+    def test_a_blocked_request_never_reaches_the_origin_and_gets_its_202(
+            self):
+        mod = _mod()
+        origin = _Origin(self.origin_pem)
+        self.addCleanup(origin.close)
+        listener, out = self._listener(
+            mod, origin,
+            rules=("* localhost * allow", "POST localhost /logs block 202"))
+        response, error = self._exchange(
+            listener, origin,
+            request=b"POST /logs HTTP/1.1\r\nHost: localhost\r\n"
+                    b"Content-Length: 4\r\nConnection: close\r\n\r\n"
+                    b"data")
+        self.assertIsNone(error)
+        assert_bare_refusal(self, response, 202, "Accepted")
+        self.assertEqual(origin.requests, [],
+                         "a blocked request reached the origin")
+        self.assertIn('rule="POST localhost /logs"', out.getvalue())
+        self.assertEqual(
+            listener.status()["drop_reasons"][DROP_BLOCKED], 1)
+
+    def test_a_name_nothing_could_allow_is_terminated_with_no_dial(self):
+        """The telemetry shape: every request it could make is blocked, one
+        path at a time, so the connection is terminated to answer each and
+        its origin is never dialled."""
+        mod = _mod()
+        origin = _Origin(self.origin_pem)
+        self.addCleanup(origin.close)
+        minter = self._minter(mod)
+        listener, _ = self._listener(
+            mod, origin,
+            rules=("POST *.datadoghq.com /api/v2/logs block 202",),
+            minter=minter)
+        dials = self._no_dial(listener)
+        host = "http-intake.logs.us5.datadoghq.com"
+        response, error = self._exchange(
+            listener, origin, host=host,
+            request=f"POST /api/v2/logs HTTP/1.1\r\nHost: {host}\r\n"
+                    f"Content-Length: 2\r\nConnection: close\r\n\r\n"
+                    f"{{}}".encode())
+        self.assertIsNone(error)
+        self.assertTrue(response.startswith(b"HTTP/1.1 202 Accepted\r\n"),
+                        response)
+        dials["dial_tls"].assert_not_called()
+        self.assertEqual(origin.accepted, 0)
+        status = listener.status()
+        self.assertEqual(status["dispositions"]["terminated"], 1)
+        self.assertEqual(status["bumped"], 0)
+        self.assertEqual(len(minter.denials), 1,
+                         "a name nothing allows mints from the denial set")
+
+    def test_a_block_inside_a_splice_is_bumped_and_the_rest_spliced(self):
+        """`* tracking.apple.com * block` beside `* *.apple.com * splice`:
+        that one name is refused through a handshake of ours, every other
+        name under it relayed undecrypted."""
+        mod = _mod()
+        origin = _Origin(self.origin_pem)
+        self.addCleanup(origin.close)
+        rules = ("* *.apple.com * splice", "* tracking.apple.com * block")
+        listener, out = self._listener(mod, origin, rules=rules)
+        dials = self._no_dial(listener)
+        response, error = self._exchange(listener, origin,
+                                         host="tracking.apple.com")
+        self.assertIsNone(error)
+        assert_bare_refusal(self, response, 403, "Forbidden")
+        dials["dial_tls"].assert_not_called()
+        self.assertIn('rule="* tracking.apple.com *"', out.getvalue())
+
+        hello = _hello_bytes(server_name="gs.apple.com")
+        dialled, far_ends = [], []
+
+        def dial(addr, timeout=None):
+            near, far = socket.socketpair()
+            self.addCleanup(near.close)
+            self.addCleanup(far.close)
+            dialled.append(addr[0])
+            far_ends.append(far)
+            return near
+
+        ours, guest = _tcp_pair()
+        self.addCleanup(ours.close)
+        self.addCleanup(guest.close)
+        guest.sendall(hello)
+        guest.shutdown(socket.SHUT_WR)
+        ours.settimeout(3.0)
+        with unittest.mock.patch.object(socket, "create_connection",
+                                        side_effect=dial):
+            serve_tls(listener.inspection, ours, _where("tls"))
+        self.assertEqual(dialled, ["gs.apple.com"])
+        far_ends[0].settimeout(3.0)
+        self.assertEqual(far_ends[0].recv(len(hello) + 1), hello,
+                         "the guest's own hello is what the origin reads")
+        status = listener.status()
+        self.assertEqual(status["dispositions"]["spliced"], 1)
+        self.assertEqual(status["bumped"], 1)
+        self.assertEqual(status["drop_reasons"][DROP_BLOCKED], 1)
+        self.assertIn('splice id=', out.getvalue())
+        self.assertIn('rule="* *.apple.com *"', out.getvalue())
+
+    def test_an_open_default_never_carries_a_key(self):
+        """A brokered name's request goes only where a rule naming it
+        allows; `default` allowing it is blocked before the broker is
+        dialled."""
+        mod = _mod()
+        origin = _Origin(self.origin_pem)
+        self.addCleanup(origin.close)
+        listener, out = self._listener(mod, origin, rules=(),
+                                       default="allow",
+                                       credentials={"localhost": "gh"})
+        dials = self._no_dial(listener)
+        response, error = self._exchange(listener, origin)
+        self.assertIsNone(error)
+        assert_bare_refusal(self, response, 403, "Forbidden")
+        dials["dial_broker"].assert_not_called()
+        dials["dial_tls"].assert_not_called()
+        self.assertEqual(origin.requests, [])
+        status = listener.status()
+        self.assertEqual(status["drop_reasons"][DROP_CREDENTIAL_UNNAMED], 1)
+        self.assertEqual(status["credentialed"], 0)
+        self.assertIn('rule="default"', out.getvalue())
+
+
 class TestARefusedBodyIsReadBeforeTheClose(TerminationCase):
     """urllib's POST to a refused path, sent with `Connection: close`,
     must read the 403. Left unread, the body makes the close a reset,
@@ -1177,7 +1329,7 @@ class TestARefusedBodyIsReadBeforeTheClose(TerminationCase):
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         listener, _ = self._listener(
-            mod, origin, entries=(("localhost", ("GET",), ("*",)),))
+            mod, origin, rules=("GET localhost * allow",))
         body = b"x" * 20000
         response, error = self._exchange(
             listener, origin,
@@ -1193,7 +1345,8 @@ class TestARefusedBodyIsReadBeforeTheClose(TerminationCase):
         mod = _mod()
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
-        listener, _ = self._listener(mod, origin, hosts=("nothing.example",))
+        listener, _ = self._listener(
+            mod, origin, rules=("* nothing.example * allow",))
         body = b"x" * 20000
         response, error = self._exchange(
             listener, origin,
@@ -1207,10 +1360,10 @@ class TestARefusedBodyIsReadBeforeTheClose(TerminationCase):
         mod = _mod()
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
-        for kwargs in ({"hosts": ("nothing.example",)},
-                       {"entries": (("localhost", ("GET",), ("*",)),)}):
-            with self.subTest(**kwargs):
-                listener, _ = self._listener(mod, origin, **kwargs)
+        for rules in (("* nothing.example * allow",),
+                      ("GET localhost * allow",)):
+            with self.subTest(rules=rules):
+                listener, _ = self._listener(mod, origin, rules=rules)
                 started = time.monotonic()
                 response, error = self._exchange(
                     listener, origin,
@@ -1235,12 +1388,12 @@ class TestTheStartRefusesWhatItCannotDo(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(FileNotFoundError) as caught:
                 build_minter("demo", Path(tmp),
-                             Policy(tls="inspect", hosts=("a.example",)))
+                             rules_policy("* a.example * allow"))
         self.assertIn("egress CA", str(caught.exception))
 
     def test_splice_needs_no_minter(self):
         self.assertIsNone(
-            build_minter("demo", "/nonexistent", Policy(tls="splice", hosts=())))
+            build_minter("demo", "/nonexistent", rules_policy(tls="splice")))
 
     def test_a_terminating_listener_with_no_minter_drops_loudly(self):
         """Unreachable through main(), and it still must not be silent.
@@ -1250,8 +1403,7 @@ class TestTheStartRefusesWhatItCannotDo(unittest.TestCase):
         """
         out = io.StringIO()
         listener = Listener([unittest.mock.Mock()], out,
-                                policy=Policy(tls="inspect",
-                                                  hosts=("a.example",)))
+                            policy=rules_policy("* a.example * allow"))
         ours, guest = _tcp_pair()
         self.addCleanup(ours.close)
         self.addCleanup(guest.close)
@@ -1507,27 +1659,27 @@ class TestNonHttpInsideATerminatedSessionIsClosed(TerminationCase):
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         mod = _mod()
-        listener, _ = self._listener(mod, origin)
+        listener, _ = self._unnamed(mod, origin)
         self._exchange(listener, origin, request=self.NOT_HTTP)
         reasons = listener.status()["drop_reasons"]
         self.assertEqual(reasons[DROP_NOT_HTTP], 1)
         self.assertEqual(reasons[DROP_UNREADABLE_REQUEST], 0)
         self.assertEqual(reasons[DROP_TIMED_OUT], 0)
 
-    def test_the_remedy_it_names_is_the_PER_HOST_key(self):
+    def test_the_remedy_it_names_is_the_PER_HOST_rule(self):
         """`"tls": "splice"` gives up inspection for every OTHER name on the
-        workload to fix one host. The `splice` list fixes the one, and the
+        workload to fix one host. A splice rule for the one fixes it, and the
         line has to name it -- an operator does what the log tells them, so a
         line naming the wrong hatch
         is how a workload ends up spliced whole."""
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         mod = _mod()
-        listener, out = self._listener(mod, origin)
+        listener, out = self._unnamed(mod, origin)
         self._exchange(listener, origin, request=self.NOT_HTTP)
         line = out.getvalue()
-        self.assertIn("`splice`", line)
-        self.assertIn("localhost", line)
+        self.assertIn("splice rule for localhost", line)
+        self.assertNotIn("tls", line.split("reason=", 1)[1])
 
     def test_a_malformed_but_recognisable_request_still_gets_its_400(self):
         """The check must not swallow the case it looks most like. A request
@@ -1580,24 +1732,23 @@ class TestTheNonHttpRefusalIsSplitByPolicy(TerminationCase):
     different remedies -- and the second remedy includes a DELETION the first
     does not.
 
-    A host with no policy entry needs one line: put it in the `splice` list.
-    A host with a policy entry needs that line AND the entry removed,
-    because load_policy refuses a host that is in both. Merged
-    into one count an operator can see that something needs splicing but not
-    that some of their method and path rules never ran, and nothing at startup
-    could have told them -- whether a host speaks HTTP is not knowable from the
-    file, which is why this is a runtime report rather than a refusal at
-    start.
+    A name no rule names needs one line: a splice rule for it. A name some
+    rule has as its exact host needs that line AND those rules removed,
+    because load_policy refuses another rule at or inside a splice's host.
+    Merged into one count an operator can see that something needs splicing
+    but not that some of their method and path rules never ran, and nothing
+    at startup could have told them -- whether a host speaks HTTP is not
+    knowable from the file, which is why this is a runtime report rather
+    than a refusal at start.
     """
 
     NOT_HTTP = bytes(range(32)) + b"\x00" * 8
 
     def _governed(self, mod, origin):
-        return self._listener(
-            mod, origin,
-            entries=(("localhost", ("GET",), ("/v1/*",)),))
+        return self._listener(mod, origin,
+                              rules=("GET localhost /v1/* allow",))
 
-    def test_a_governed_host_lands_in_the_policy_bucket_not_the_plain_one(self):
+    def test_a_named_host_lands_in_the_policy_bucket_not_the_plain_one(self):
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         mod = _mod()
@@ -1607,32 +1758,32 @@ class TestTheNonHttpRefusalIsSplitByPolicy(TerminationCase):
         self.assertEqual(reasons[DROP_NOT_HTTP_POLICY], 1)
         self.assertEqual(reasons[DROP_NOT_HTTP], 0)
 
-    def test_an_ungoverned_host_stays_in_the_plain_bucket(self):
+    def test_an_unnamed_host_stays_in_the_plain_bucket(self):
         """The other half of the same guard. A split that put everything in one
         bucket would pass the test above on its own."""
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         mod = _mod()
-        listener, _ = self._listener(mod, origin)
+        listener, _ = self._unnamed(mod, origin)
         self._exchange(listener, origin, request=self.NOT_HTTP)
         reasons = listener.status()["drop_reasons"]
         self.assertEqual(reasons[DROP_NOT_HTTP], 1)
         self.assertEqual(reasons[DROP_NOT_HTTP_POLICY], 0)
 
-    def test_a_WILDCARD_policy_entry_governs_the_name_it_covers(self):
-        """The split is asked of the policy's matcher, not of a literal host
-        string. An entry written `*.example` governs `api.example`, and a check
-        comparing names would put that host in the wrong bucket -- the same
-        defect the composition rule's widening trap is about, one plane
-        along."""
+    def test_a_pattern_rule_leaves_the_name_in_the_plain_bucket(self):
+        """The split is by exact host. A rule whose host is a pattern may
+        sit beside a splice of a name it matches, so that name's remedy is
+        the one line and deletes nothing; telling the operator to delete a
+        pattern rule would widen what every other name it matches is
+        decided by."""
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         mod = _mod()
-        listener, _ = self._listener(
-            mod, origin, entries=(("*host", ("GET",), ("/",)),))
+        listener, _ = self._listener(mod, origin, rules=("GET * / allow",))
         self._exchange(listener, origin, request=self.NOT_HTTP)
-        self.assertEqual(
-            listener.status()["drop_reasons"][DROP_NOT_HTTP_POLICY], 1)
+        reasons = listener.status()["drop_reasons"]
+        self.assertEqual(reasons[DROP_NOT_HTTP], 1)
+        self.assertEqual(reasons[DROP_NOT_HTTP_POLICY], 0)
 
     def test_both_are_per_host_so_the_operator_gets_names_not_totals(self):
         origin = _Origin(self.origin_pem)
@@ -1645,9 +1796,9 @@ class TestTheNonHttpRefusalIsSplitByPolicy(TerminationCase):
                          {"localhost": 1})
         self.assertEqual(per_host[DROP_NOT_HTTP], {})
 
-    def test_the_governed_line_names_the_deletion_as_well_as_the_key(self):
+    def test_the_named_line_names_the_deletion_as_well_as_the_rule(self):
         """Half the remedy is the trap. An operator told only to splice adds
-        the entry, `validate` refuses the file, and the message that sent them
+        the rule, the load refuses the file, and the message that sent them
         there said nothing about why."""
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
@@ -1655,24 +1806,25 @@ class TestTheNonHttpRefusalIsSplitByPolicy(TerminationCase):
         listener, out = self._governed(mod, origin)
         self._exchange(listener, origin, request=self.NOT_HTTP)
         line = out.getvalue()
-        self.assertIn("`splice`", line)
-        self.assertIn("`policy` entry", line)
-        self.assertIn("deleted", line)
+        self.assertIn("splice rule for localhost", line)
+        self.assertIn("rules for localhost", line)
+        self.assertIn("refused beside", line)
 
-    def test_the_ungoverned_line_does_NOT_mention_policy(self):
-        """A remedy that names a key the operator has not written sends them
-        looking for a file they do not have."""
+    def test_the_unnamed_line_does_NOT_mention_rules_to_delete(self):
+        """A remedy that names rules the operator has not written sends them
+        looking for lines they do not have."""
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         mod = _mod()
-        listener, out = self._listener(mod, origin)
+        listener, out = self._unnamed(mod, origin)
         self._exchange(listener, origin, request=self.NOT_HTTP)
-        self.assertNotIn("policy", out.getvalue())
+        self.assertNotIn("rules for", out.getvalue())
+        self.assertNotIn("replace", out.getvalue())
 
     def test_the_guest_still_gets_a_close_and_the_origin_still_gets_nothing(
             self):
-        """Tier 6 changed the accounting and the sentence. It must not have
-        changed the disposition -- these bytes reach no origin either way."""
+        """The split is accounting and a sentence, never the disposition:
+        these bytes reach no origin either way."""
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         mod = _mod()
@@ -1681,10 +1833,10 @@ class TestTheNonHttpRefusalIsSplitByPolicy(TerminationCase):
         self.assertEqual(response, b"")
         self.assertEqual(origin.requests, [])
 
-    def test_a_governed_host_that_DOES_speak_http_is_not_counted_at_all(self):
+    def test_a_named_host_that_DOES_speak_http_is_not_counted_at_all(self):
         """The bucket is for connections that never became requests. A request
-        the policy denies is `not permitted by policy`, which is a different
-        reason with a different meaning -- one says the rules did not run, the
+        the rules block is `blocked by rule`, which is a different reason
+        with a different meaning -- one says the rules did not run, the
         other says they ran and said no."""
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
@@ -1696,7 +1848,7 @@ class TestTheNonHttpRefusalIsSplitByPolicy(TerminationCase):
         reasons = listener.status()["drop_reasons"]
         self.assertEqual(reasons[DROP_NOT_HTTP_POLICY], 0)
         self.assertEqual(reasons[DROP_NOT_HTTP], 0)
-        self.assertEqual(reasons[DROP_NOT_PERMITTED], 1)
+        self.assertEqual(reasons[DROP_BLOCKED], 1)
 
 
 @unittest.skipUnless(_have_openssl(), "openssl is not installed")
@@ -1740,7 +1892,7 @@ class TestBothLegsAreHttp11(TerminationCase):
                  if line.startswith("note ")]
         self.assertIn("host=localhost", note)
         self.assertIn('reason="h2 only: ', note)
-        self.assertIn("splice localhost", note)
+        self.assertIn("splice rule for localhost", note)
         self.assertEqual(listener.status()["notes"]["h2 only"], 1)
 
     def test_a_guest_opening_with_the_h2_preface_is_noted(self):
@@ -1807,7 +1959,8 @@ class TestWhatTheStatusFileCarriesFromARealExchange(TerminationCase):
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         mod = _mod()
-        listener, _ = self._listener(mod, origin, hosts=("elsewhere.example",))
+        listener, _ = self._listener(
+            mod, origin, rules=("* elsewhere.example * allow",))
         self._exchange(listener, origin)
         mint = listener.status()["mint"]
         self.assertEqual((mint["mints"], mint["denied_mints"]), (1, 1))
@@ -1896,8 +2049,9 @@ class TestARedialThatCannotBeVerifiedSaysSo(TerminationCase):
     which flavour of unreachable to call it.
     """
 
-    def _drive(self, mod, exc):
-        listener, out = self._listener(mod, _Origin(self.origin_pem))
+    def _drive(self, mod, exc, **document):
+        listener, out = self._listener(mod, _Origin(self.origin_pem),
+                                       **document)
         ours, guest = _tcp_pair()
         self.addCleanup(ours.close)
         self.addCleanup(guest.close)
@@ -1948,10 +2102,9 @@ class TestARedialThatCannotBeVerifiedSaysSo(TerminationCase):
         """The broker sentence names the broker and its --listen -- facts
         about the sandbox. It reached the guest's body once."""
         mod = _mod()
-        with unittest.mock.patch.object(
-                Policy, "credential_for", return_value="api-key"):
-            _, response, log = self._drive(
-                mod, ConnectionRefusedError("connection refused"))
+        _, response, log = self._drive(
+            mod, ConnectionRefusedError("connection refused"),
+            credentials={"localhost": "api-key"})
         self.assertTrue(response.endswith(b"\r\n\r\nBad Gateway\n"),
                         response)
         self.assertIn(DROP_BROKER_UNREACHABLE, log)
@@ -1959,7 +2112,7 @@ class TestARedialThatCannotBeVerifiedSaysSo(TerminationCase):
         self.assertIn("--listen", log)
 
     def test_a_head_that_never_left_is_named_in_the_journal(self):
-        """The client-certificate sentence names the `splice` list."""
+        """The client-certificate sentence names a splice rule."""
         mod = _mod()
         up = unittest.mock.Mock()
         up.sock.sendall.side_effect = ConnectionResetError("reset")
@@ -1981,7 +2134,7 @@ class TestARedialThatCannotBeVerifiedSaysSo(TerminationCase):
         self.assertTrue(response.endswith(b"\r\n\r\nBad Gateway\n"),
                         response)
         self.assertIn("was not delivered", out.getvalue())
-        self.assertIn("`splice` list", out.getvalue())
+        self.assertRegex(out.getvalue(), r"splice`? rule for localhost")
 
     def test_an_alert_on_the_first_read_is_answered_and_named(self):
         """The head went up and the alert is what the first read finds.
@@ -2107,8 +2260,7 @@ class TestALeafNamesTheHostNotThePattern(TerminationCase):
         minter = unittest.mock.Mock()
         minter.leaf.side_effect = egress_mint.MintFailed("stop here")
         listener = Listener([unittest.mock.Mock()], io.StringIO(),
-                            policy=Policy(tls="inspect",
-                                          hosts=("*.example.com",)),
+                            policy=rules_policy("* *.example.com * allow"),
                             minter=minter)
         ours, guest = _tcp_pair()
         self.addCleanup(ours.close)

@@ -32,11 +32,14 @@ from moatery.inspect_document import (
     inspect_policy_digest,
     hostname_match,
     normalize_hostname,
+    DROP_BLOCKED,
+    DROP_CREDENTIAL_UNNAMED,
+    DROP_READINGS_SPLIT,
+    Rule,
     path_readings,
-    VmPolicyEntry,
 )
 from moatery.egress_plane import CLEARTEXT, TLS, plane_for_port
-from tests.policy_document import policy_document
+from tests.policy_document import policy as make_policy, policy_document
 from moatery.inspect_policy import Policy, load_policy
 from moatery.request_filter import load_request_filters
 from moatery.sd_listen import NotSocketActivated
@@ -74,9 +77,7 @@ from moatery.egress_record import (
     DROP_FOREIGN_CALLER,
     DROP_MISDIRECTED,
     DROP_MISDIRECTED_LISTED,
-    DROP_NOT_ALLOWLISTED,
     DROP_NOT_HTTP,
-    DROP_NOT_PERMITTED,
     DROP_REASONS,
     DROP_UNCLASSIFIED,
     DROP_UNVERIFIED,
@@ -208,6 +209,19 @@ def _serve_line(test, local, peer=("192.0.2.1", 1024)):
 # test_every_key_the_helper_writes_is_a_key_the_listener_reads. The request
 # filters are a document of their own.
 NON_DOCUMENT_FIELDS = {"digest", "request_filters"}
+
+
+def _spliced(hosts):
+    """A whole-workload splice policy: each host a splice rule, every other
+    name blocked."""
+    return make_policy(*(f"* {h} * splice" for h in hosts), tls="splice")
+
+
+def _allowed(hosts, *rules, tls="inspect", **kwargs):
+    """A terminating policy: each host allowed whole, beside `rules`, every
+    other name blocked."""
+    return make_policy(*(f"* {h} * allow" for h in hosts), *rules, tls=tls,
+                       **kwargs)
 
 class TestPlaneDetection(unittest.TestCase):
     """The plane is the accepting port, from getsockname() on the inherited fd.
@@ -341,7 +355,7 @@ class TestCeiling(unittest.TestCase):
             listener._handle(_mock_conn(), ("192.0.2.1", 1024),
                              _listener_with(local))
         snap = listener.status()
-        self.assertEqual(snap["dispositions"]["dropped"], 2)
+        self.assertEqual(snap["dispositions"]["blocked"], 2)
         self.assertEqual(snap["drop_reasons"]["connection ceiling reached"], 2)
         self.assertEqual(snap["concurrency"]["refused"], 2)
 
@@ -358,7 +372,7 @@ class TestCeiling(unittest.TestCase):
         listener.inspection.record.close()
         [line] = [json.loads(x) for x in record.read_text().splitlines()]
         self.assertEqual((line["decision"], line["reason"], line["mode"]),
-                         ("drop", "connection ceiling reached", "forward"))
+                         ("blocked", "connection ceiling reached", "forward"))
 
     def test_releasing_an_admission_opens_a_slot(self):
         ceiling = Ceiling(1)
@@ -778,8 +792,8 @@ class _FakeSocket:
 
 
 class TestHostnameMatching(unittest.TestCase):
-    """One matcher, shared with the cleartext plane and with the `hosts` list
-    the retired proxy matched the same way."""
+    """One matcher for the fnmatch host patterns a request filter is keyed
+    by, normalising both sides before it compares."""
 
     def test_a_name_differing_only_in_case_matches(self):
         """DNS is case-insensitive and fnmatchcase is not, which is exactly
@@ -794,10 +808,9 @@ class TestHostnameMatching(unittest.TestCase):
         self.assertTrue(hostname_match("example.com.", ["example.com"]))
 
     def test_the_apex_trap_is_preserved(self):
-        """`*.example.com` does not authorise `example.com`. Documented in
-        three tracked files and was matched this way by the retired proxy: widening
-        it here would silently grant every existing config a destination its
-        operator did not write down."""
+        """`*.example.com` does not match `example.com`, as a rule's
+        `*.example.com` does not: widening either would grant a
+        destination its operator did not write down."""
         self.assertFalse(hostname_match("example.com", ["*.example.com"]))
         self.assertTrue(hostname_match("a.example.com", ["*.example.com"]))
 
@@ -806,7 +819,7 @@ class TestHostnameMatching(unittest.TestCase):
 
 
 class TestPolicyLoading(unittest.TestCase):
-    """The lists are read once, at start, out of the runtime directory."""
+    """The rules are read at start, out of the runtime directory."""
 
     def _write(self, doc):
         d = tempfile.mkdtemp()
@@ -819,22 +832,24 @@ class TestPolicyLoading(unittest.TestCase):
     def test_the_document_the_helper_writes_is_the_one_the_listener_reads(self):
         """The two halves are tested against each other, not against a literal:
         a listener reading a key the helper does not write is a policy that
-        loads clean and authorises nothing."""
+        loads clean and decides nothing."""
         path = self._write(json.dumps(policy_document(
-            {"hosts": ["example.com"], "tls": "splice"})))
+            "* example.com * splice", tls="splice")))
         policy = load_policy(path)
-        self.assertEqual(policy.hosts, ("example.com",))
+        self.assertEqual(policy.rules,
+                         (Rule("*", "example.com", "*", "splice"),))
+        self.assertEqual(policy.default.action, "block")
         self.assertEqual(policy.tls, "splice")
 
     def test_every_key_the_helper_writes_is_a_key_the_listener_reads(self):
         """The forward half of the sentence above, which the per-key tests
         below do not cover.
 
-        Each of those asserts that a key the LISTENER reads survives the trip,
-        so a helper that stopped writing one fails. Nothing asserted the other
-        direction: `load_policy` reads by `doc.get(...)` and ignores what it
-        does not know, so a key added to vm_inspect_policy and never wired into
-        the listener loads clean and authorises nothing -- silently, across two
+        Each of those asserts that a key the LISTENER reads survives the
+        trip, so a helper that stopped writing one fails. This is the other
+        direction: a key added to the document and never wired into the
+        listener would be refused as unknown at start, or, were the refusal
+        ever loosened, load clean and decide nothing -- across two
         processes, which is the seam a unit gate is least likely to see.
 
         Policy._fields is the source of truth for the reader, the way
@@ -855,12 +870,10 @@ class TestPolicyLoading(unittest.TestCase):
         comparison against the file on disk would then have to know to
         ignore one of its own keys.
         """
-        doc = policy_document({
-            "hosts": ["example.com"],
-            "internal": [{"host": "nas.example.com", "reason": "nas"}],
-            "splice": [{"host": "pinned.example.com", "reason": "pinned"}],
-            "policy": [{"host": "api.example.com", "methods": ["GET"],
-                        "paths": ["*"]}]})
+        doc = policy_document(
+            "GET api.example.com * allow", "* pinned.example.com * splice",
+            credentials={"api.example.com": "k"},
+            internal_expected=["nas.example.com"])
         self.assertEqual(set(doc), set(Policy._fields) - NON_DOCUMENT_FIELDS)
         # The other direction of the exemption: a digest that leaked INTO the
         # document would pass the line above unnoticed.
@@ -888,7 +901,7 @@ class TestPolicyLoading(unittest.TestCase):
                     inspect_listener, "Minter",
                     lambda name, state_dir, **kw: built.update(
                         name=name, state_dir=state_dir, **kw)):
-            build_minter("w", state, Policy(tls="inspect", hosts=()))
+            build_minter("w", state, make_policy(tls="inspect"))
         self.assertEqual(built["state_dir"], state)
         self.assertEqual(built["name"], "w")
         # Name and state directory, and nothing about the guest: no hook,
@@ -897,90 +910,81 @@ class TestPolicyLoading(unittest.TestCase):
         self.assertEqual(set(built), {"name", "state_dir"}, built)
 
     def test_the_document_carries_the_internal_list_through(self):
-        """The listener's copy of `internal` authorises nothing --
-        it is what tells a wildcard-trap refusal apart from a host that is
+        """The listener's copy of `internal_expected` allows nothing -- it
+        is what tells a wildcard-trap refusal apart from a host that is
         simply down. Dropped on load, every internal-destination refusal is
         misfiled as 'upstream unreachable' and the counter that exists to name
         the wildcard trap never moves."""
-        path = self._write(json.dumps(policy_document({
-            "hosts": ["nas.example.com"], "tls": "splice",
-            "internal": [{"host": "nas.example.com"}]})))
+        path = self._write(json.dumps(policy_document(
+            "* nas.example.com * splice", tls="splice",
+            internal_expected=["nas.example.com"])))
         policy = load_policy(path)
         self.assertEqual(policy.internal_expected, ("nas.example.com",))
 
-    def test_the_document_carries_the_policy_entries_through(self):
+    def test_the_document_carries_the_rules_through(self):
         """Both halves against each other, not against a literal: a listener
-        reading a key the helper does not write governs nothing while the
+        reading a key the helper does not write decides nothing while the
         config says every request is constrained."""
-        path = self._write(json.dumps(policy_document({
-            "hosts": ["a.example"],
-            "policy": [{"host": "a.example", "methods": ["GET"],
-                        "paths": ["/v2/*"]}]})))
-        entry, = load_policy(path).policy
-        self.assertEqual(entry.host, "a.example")
-        self.assertEqual(entry.methods, ("GET",))
-        self.assertEqual(entry.paths, ("/v2/*",))
-
-    def test_a_star_is_any_and_an_empty_list_none(self):
-        """`["*"]` and `[]` are different answers and the loader keeps them
-        apart: `tuple(methods or ())` would read correct and turn every
-        unconstrained entry into one that permits nothing, quietly."""
-        path = self._write(json.dumps(policy_document({"policy": [
-            {"host": "a.example", "methods": ["*"], "paths": ["*"]},
-            {"host": "b.example", "methods": [], "paths": ["*"]}]})))
-        any_, none = load_policy(path).policy
-        self.assertTrue(any_.permits("DELETE", "/anything"))
-        self.assertFalse(none.permits("GET", "/"))
+        path = self._write(json.dumps(policy_document(
+            "GET a.example /v2/* allow",
+            "POST a.example /v2/logs block 202", default="allow")))
+        loaded = load_policy(path)
+        self.assertEqual(
+            set(loaded.rules),
+            {Rule("GET", "a.example", "/v2/*", "allow"),
+             Rule("POST", "a.example", "/v2/logs", "block", 202)})
+        self.assertEqual(loaded.default.action, "allow")
 
     def test_an_http2_list_is_an_unknown_key(self):
         """HTTP/2 is not relayed, so there is no list of its hosts; an
         empty one is refused as any other unknown key is."""
         for value in ([], ["grpc.example.com"]):
             with self.subTest(value=value):
-                path = self._write(json.dumps({"hosts": [], "http2": value}))
+                path = self._write(json.dumps(
+                    {"default": {"action": "block"}, "http2": value}))
                 with self.assertRaises(ValueError) as cm:
                     load_policy(path)
                 self.assertIn("'http2'", str(cm.exception))
 
-    def test_a_malformed_policy_entry_is_an_error(self):
+    def test_a_malformed_rule_is_an_error(self):
         with self.assertRaises(ValueError):
-            load_policy(self._write('{"hosts": [], "policy": "a.example"}'))
+            load_policy(self._write(
+                '{"default": {"action": "block"}, "rules": "a.example"}'))
         with self.assertRaises(ValueError):
-            load_policy(self._write('{"hosts": [], "policy": [{"m": 1}]}'))
+            load_policy(self._write(
+                '{"default": {"action": "block"}, "rules": [{"m": 1}]}'))
 
     def test_a_lowercase_method_in_the_document_is_normalised_on_load(self):
-        """The reader normalises as well as the writer, which is the
-        convention `internal` and the responder's static map already hold.
-        VmPolicyEntry.permits compares `method.upper()` against these, so a
-        document carrying `["get"]` would deny every GET on that host -- fails
-        closed, and therefore in silence, on a file that reads as permitting
-        it."""
+        """The reader normalises as well as the writer. A request's method
+        is matched uppercase, so a document carrying `get` would block
+        every GET on that host -- fails closed, and therefore in silence,
+        on a file that reads as allowing it."""
         path = self._write(json.dumps({
-            "tls": "inspect", "hosts": ["a.example"],
-            "policy": [{"host": "a.example", "methods": ["get"],
-                        "paths": ["/v1/*"]}]}))
-        policy = load_policy(path)
-        self.assertEqual(policy.policy[0].methods, ("GET",))
-        self.assertTrue(policy.permits("a.example", "GET", "/v1/x"))
+            "tls": "inspect", "default": {"action": "block"},
+            "rules": [{"method": "get", "host": "a.example",
+                       "path": "/v1/*", "action": "allow"}]}))
+        loaded = load_policy(path)
+        self.assertEqual(loaded.rules[0].method, "GET")
+        self.assertFalse(loaded.decide("GET", "a.example", "/v1/x").blocked)
 
-    def test_a_non_string_in_methods_or_paths_is_refused_not_carried(self):
-        """Carried, it reaches fnmatchcase and raises TypeError out of the
-        request path; dropped, it narrows the entry to something the file
-        does not say. Refused at start, naming it, like every other key of
-        the wrong type."""
+    def test_a_non_string_method_is_refused_not_carried(self):
+        """Carried, it reaches a comparison and raises out of the request
+        path; dropped, it changes the rule to something the file does not
+        say. Refused at start, naming it, like every other key of the wrong
+        type."""
         path = self._write(json.dumps({
-            "tls": "inspect", "hosts": ["a.example"],
-            "policy": [{"host": "a.example", "methods": ["GET", 7],
-                        "paths": ["/v1/*"]}]}))
+            "tls": "inspect", "default": {"action": "block"},
+            "rules": [{"method": 7, "host": "a.example",
+                       "path": "/v1/*", "action": "allow"}]}))
         with self.assertRaises(ValueError) as caught:
             load_policy(path)
         self.assertIn("7", str(caught.exception))
 
     def test_a_missing_document_is_an_error_not_an_empty_policy(self):
-        """An empty `hosts` list is a legal configuration, so a listener that
-        fell back to one could not tell "the operator allowed nothing" from
-        "the file was not there" -- and would enforce the strictest reading of
-        a policy it never read while reporting itself healthy."""
+        """A document with no rules is a legal configuration, so a listener
+        that fell back to one could not tell "the operator allowed nothing"
+        from "the file was not there" -- and would enforce the strictest
+        reading of a policy it never read while reporting itself healthy."""
         with self.assertRaises(OSError):
             load_policy("/nonexistent/inspect.json")
 
@@ -988,7 +992,7 @@ class TestPolicyLoading(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_policy(self._write("[]"))
         with self.assertRaises(ValueError):
-            load_policy(self._write('{"hosts": "example.com"}'))
+            load_policy(self._write('{"default": "block"}'))
 
     def test_main_refuses_without_its_flags(self):
         """The flags are how the listener knows which policy is its own and
@@ -1054,13 +1058,15 @@ class TestPolicyLoading(unittest.TestCase):
 class TestPolicyRefusals(unittest.TestCase):
     """What load_policy refuses at start rather than reading.
 
-    Every case here is a document that loaded clean and then did something
-    other than it says: spliced everything under a misspelled mode, relayed
-    a policed host without reading a request, or killed each connection on
-    the first hostname comparison. The reader is the only check between a
+    Every case here is a document that would load clean and then do
+    something other than it says: splice everything under a misspelled
+    mode, read a key as absent, or carry the vocabulary of a document this
+    reader does not take. The reader is the only check between a
     hand-written document and the listener, so each is refused, naming
-    what it found.
+    what it found. The rule grammar's own refusals are tests/test_rules.py's.
     """
+
+    BLOCK = {"action": "block"}
 
     def _load(self, doc):
         d = tempfile.mkdtemp()
@@ -1075,241 +1081,107 @@ class TestPolicyRefusals(unittest.TestCase):
             self._load(doc)
         for word in words:
             self.assertIn(word, str(ctx.exception))
+        return str(ctx.exception)
 
     def test_an_unknown_tls_is_refused_naming_it(self):
         """The case that splices everything: `tls != "inspect"` skips the
         missing-CA refusal and then takes the splice branch."""
         for tls in ("Inspect", "inspct", "", 5, True):
             with self.subTest(tls=tls):
-                self._refused({"tls": tls, "hosts": []}, repr(tls))
+                self._refused({"tls": tls, "default": self.BLOCK},
+                              repr(tls))
 
     def test_an_absent_tls_is_the_default(self):
-        self.assertEqual(self._load({"hosts": []}).tls, TLS_DEFAULT)
+        self.assertEqual(self._load({"default": self.BLOCK}).tls,
+                         TLS_DEFAULT)
 
-    def test_a_name_list_holding_a_non_string_is_refused(self):
-        for key in ("hosts", "internal_expected", "splice"):
-            for bad in (443, None, "", "  ", ["a.example"]):
+    def test_a_missing_default_is_refused(self):
+        """The document says plainly whether the hut is open; a reader that
+        assumed either answer would decide every unmatched request on a
+        guess."""
+        self._refused({"tls": "inspect", "rules": []}, "'default'")
+
+    def test_the_retired_keys_are_refused_pointing_at_rules(self):
+        """A document still written in `hosts`, `policy` or `splice` is told
+        what the document is, before it is told any key is unknown: read as
+        absent, each would leave a policy that allows nothing it lists."""
+        for key, value in (("hosts", ["a.example"]),
+                           ("policy", [{"host": "a.example",
+                                        "methods": ["*"], "paths": ["*"]}]),
+                           ("splice", ["a.example"])):
+            with self.subTest(key=key):
+                message = self._refused(
+                    {"tls": "inspect", key: value, "comment": "x"},
+                    repr(key), "'rules'", "POLICY.md")
+                self.assertNotIn("'comment'", message)
+
+    def test_internal_expected_holding_a_non_string_is_refused(self):
+        for bad in (443, None, "", "  ", ["a.example"]):
+            with self.subTest(bad=bad):
+                self._refused({"default": self.BLOCK,
+                               "internal_expected": [bad]},
+                              "'internal_expected'", repr(bad))
+
+    def test_a_key_of_the_wrong_type_is_refused_even_when_falsy(self):
+        """`{}`, `""`, `0` and `false` would read as empty."""
+        for key, bads in (("internal_expected", ({}, "", 0, False)),
+                          ("rules", ({}, "", 0, False)),
+                          ("credentials", ([], "", 0, False))):
+            for bad in bads:
                 with self.subTest(key=key, bad=bad):
-                    self._refused({"tls": "splice", key: [bad]},
-                                  repr(key), repr(bad))
+                    self._refused({"default": self.BLOCK, key: bad},
+                                  repr(key))
 
-    def test_a_list_key_of_the_wrong_type_is_refused_even_when_falsy(self):
-        """`{}`, `""`, `0` and `false` were read as an empty list."""
-        for key in ("hosts", "internal_expected", "splice", "policy"):
-            for bad in ({}, "", 0, False):
-                with self.subTest(key=key, bad=bad):
-                    self._refused({"tls": "inspect", key: bad}, repr(key))
-
-    def test_an_absent_or_null_list_is_empty(self):
-        policy = self._load({"hosts": None, "policy": None})
-        self.assertEqual((policy.hosts, policy.policy), ((), ()))
-
-    def test_a_non_string_method_or_path_is_refused(self):
-        """Dropped in silence, `["GET", 1]` read as `["GET"]` and `[1]` as
-        `[]`, an entry permitting nothing."""
-        for key, bad in (("methods", 1), ("methods", ""), ("paths", None),
-                         ("paths", ["/a"])):
-            with self.subTest(key=key, bad=bad):
-                self._refused(
-                    {"tls": "inspect",
-                     "policy": [{"host": "a.example", "methods": ["*"],
-                                 "paths": ["*"], key: ["x", bad]}]},
-                    repr(key), repr(bad))
+    def test_absent_lists_are_empty(self):
+        loaded = self._load({"default": self.BLOCK})
+        self.assertEqual(
+            (loaded.rules, loaded.credentials, loaded.internal_expected),
+            ((), (), ()))
 
     def test_an_unknown_key_is_refused_naming_it(self):
-        """A misspelt `methods` read as absent, which permits any method:
-        `"method": ["GET"]` loaded clean and permitted DELETE."""
+        """A misspelt key read as absent says something the file does not:
+        `"rule"` for `"rules"` loads a document with no rules at all."""
+        rule_ = {"method": "*", "host": "a.example", "path": "*",
+                 "action": "allow"}
         for doc, word in (
-                ({"policy": [{"host": "a.example", "method": ["GET"]}]},
-                 "'method'"),
-                ({"policy": [{"host": "a.example", "path": ["/v1/*"]}]},
-                 "'path'"),
-                ({"policy": [{"host": "a.example", "credentials": "k"}]},
-                 "'credentials'"),
-                ({"host": ["a.example"]}, "'host'"),
-                ({"hosts": ["a.example"], "comment": "x"}, "'comment'")):
+                ({"default": self.BLOCK, "rule": [rule_]}, "'rule'"),
+                ({"default": self.BLOCK, "comment": "x"}, "'comment'"),
+                ({"default": {"action": "block", "reason": "x"}},
+                 "'reason'"),
+                ({"default": self.BLOCK,
+                  "rules": [dict(rule_, methods=["GET"])]}, "'methods'")):
             with self.subTest(doc=doc):
                 self._refused(doc, word)
 
+    def test_a_refusal_names_the_file(self):
+        message = self._refused({"default": {"action": "deny"}})
+        self.assertIn("inspect.json", message)
+
     def test_every_known_key_loads(self):
-        policy = self._load(
-            {"tls": "inspect", "hosts": ["a.example"],
-             "internal_expected": ["a.example"], "splice": ["c.example"],
-             "policy": [{"host": "b.example", "methods": ["GET"],
-                         "paths": ["/"], "credential": "k"}]})
-        self.assertEqual(policy.credential_for("b.example"), "k")
+        loaded = self._load(
+            {"tls": "inspect", "default": {"action": "block", "status": 451},
+             "rules": [{"method": "GET", "host": "b.example", "path": "/",
+                        "action": "allow"}],
+             "credentials": {"b.example": "k"},
+             "internal_expected": ["a.example"]})
+        self.assertEqual(loaded.credential_for("b.example"), "k")
+        self.assertEqual(loaded.default.status, 451)
+        self.assertEqual(loaded.internal_expected, ("a.example",))
 
-    def test_an_entry_with_an_empty_host_is_refused(self):
-        self._refused({"tls": "inspect", "policy": [{"host": " "}]}, "host")
+    def test_the_rules_are_read_under_the_document_s_tls(self):
+        """The loader hands its `tls` to the rules' reading: under splice
+        nothing is decrypted, so an allow there would say something the
+        record never shows. The same rule loads under inspect."""
+        doc = {"default": self.BLOCK,
+               "rules": [{"method": "*", "host": "a.example", "path": "*",
+                          "action": "allow"}]}
+        self._load(dict(doc, tls="inspect"))
+        self._refused(dict(doc, tls="splice"), "'splice'")
 
-    def test_an_absent_or_null_methods_or_paths_is_refused(self):
-        """Absent read as any, so a misspelt `methods` widened its entry
-        to every method. Both are stated now, `["*"]` for any."""
-        for key in ("methods", "paths"):
-            for entry in ({"host": "a.example", key: ["*"]},
-                          {"host": "a.example", key: ["*"],
-                           ("paths" if key == "methods" else "methods"):
-                           None}):
-                with self.subTest(entry=entry):
-                    self._refused({"policy": [entry]}, '["*"]')
-
-    def test_a_credential_that_names_none_is_refused(self):
-        """Dropped, it sent the host unbrokered: the workload's placeholder
-        went to the origin, which answered 401 for what was a typo."""
-        for bad in (7, "", "  ", None, True, ["k"]):
-            with self.subTest(bad=bad):
-                self._refused(
-                    {"policy": [{"host": "a.example", "methods": ["*"],
-                                 "paths": ["*"], "credential": bad}]},
-                    "'credential'", repr(bad))
-
-    def test_methods_or_paths_as_a_string_is_refused(self):
-        for key in ("methods", "paths"):
-            with self.subTest(key=key):
-                self._refused(
-                    {"tls": "inspect",
-                     "policy": [{"host": "a.example", "methods": ["*"],
-                                 "paths": ["*"], key: "GET"}]},
-                    repr(key))
-
-    def test_policy_entries_under_whole_workload_splice_are_refused(self):
-        self._refused({"tls": "splice",
-                       "policy": [{"host": "a.example", "methods": ["*"],
-                                   "paths": ["*"]}]}, "splice")
-
-    def test_a_policy_host_in_the_splice_list_is_refused(self):
-        for pattern in ("a.example", "*.example", "A.Example."):
-            with self.subTest(pattern=pattern):
-                self._refused(
-                    {"tls": "inspect", "splice": [pattern],
-                     "policy": [{"host": "a.example",
-                                 "methods": ["GET"], "paths": ["*"]}]},
-                    "'a.example'", repr(pattern), "'splice'")
-
-    def test_lists_that_do_not_overlap_the_policy_still_load(self):
-        policy = self._load(
-            {"tls": "inspect", "splice": ["cdn.example"],
-             "policy": [{"host": "api.example", "methods": ["GET"],
-                         "paths": ["*"]}]})
-        self.assertTrue(policy.splices("cdn.example"))
-        self.assertFalse(policy.splices("api.example"))
-
-    def test_a_governed_host_is_never_spliced(self):
-        """The guard for what the overlap test cannot see. Two wildcards
-        that match each other as literals in neither direction still share
-        `ab.example.com`; the document loads, and the governed name is
-        terminated and policed rather than spliced."""
-        policy = self._load(
-            {"tls": "inspect", "splice": ["*b.example.com"],
-             "policy": [{"host": "a*.example.com", "methods": ["GET"],
-                         "paths": ["*"]}]})
-        self.assertTrue(policy.governs("ab.example.com"))
-        self.assertFalse(policy.splices("ab.example.com"))
-        self.assertTrue(policy.splices("xb.example.com"))
-
-
-class TestPolicyComposition(unittest.TestCase):
-    """The composition rule, asked of the Policy the listener consults.
-
-    A host with any matching `policy` entry is governed by `policy` ALONE;
-    membership in `hosts` allowlists it and contributes no rules. Among the
-    governing entries it is union, not precedence. Each policy here is
-    written by the test writer and read back by load_policy, so the rule is
-    measured on what the listener holds at run time.
-    """
-
-    def _policy(self, *entries, hosts=()):
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        path = os.path.join(d, "inspect.json")
-        with open(path, "w") as f:
-            json.dump(policy_document(
-                {"tls": "inspect", "hosts": list(hosts),
-                 "policy": list(entries)}), f)
-        return load_policy(path)
-
-    def test_hosts_does_not_union_into_policy(self):
-        """Under the union reading a `hosts` entry is a `policy` entry with
-        no keys, so one wildcard written for an unrelated reason --
-        `*.github.com` for git over HTTPS -- contributes "any method, any
-        path" to `api.github.com` and the path restriction is gone."""
-        policy = self._policy({"host": "api.github.com",
-                               "methods": ["GET", "POST"],
-                               "paths": ["/repos/myorg/*"]},
-                              hosts=["*.github.com"])
-        self.assertFalse(policy.permits("api.github.com", "GET", "/user"))
-        self.assertTrue(policy.permits(
-            "api.github.com", "GET", "/repos/myorg/thing"))
-        self.assertTrue(policy.permits("codeload.github.com", "GET", "/x"))
-
-    def test_a_host_no_entry_governs_falls_back_to_hosts(self):
-        policy = self._policy({"host": "api.example.com"},
-                              hosts=["cdn.example.com"])
-        self.assertTrue(policy.permits("cdn.example.com", "DELETE", "/x"))
-        self.assertFalse(policy.permits("other.example", "GET", "/"))
-
-    def test_methods_and_paths_inside_one_entry_are_a_cross_product(self):
-        policy = self._policy({"host": "r.example",
-                               "methods": ["GET", "POST"],
-                               "paths": ["/v2/*", "/token"]})
-        for method in ("GET", "POST"):
-            for path in ("/v2/x", "/token"):
-                self.assertTrue(policy.permits("r.example", method, path),
-                                (method, path))
-        self.assertFalse(policy.permits("r.example", "DELETE", "/token"))
-        self.assertFalse(policy.permits("r.example", "GET", "/other"))
-
-    def test_entries_union_so_reordering_cannot_change_what_is_allowed(self):
-        """What lets a reviewer approve an added entry by asking whether IT
-        is acceptable, never whether it silently disabled a neighbour."""
-        a = {"host": "api.example.com", "methods": ["POST"],
-             "paths": ["/v1/messages"]}
-        b = {"host": "api.example.com", "methods": ["GET"],
-             "paths": ["/v1/models", "/v1/models/*"]}
-        for order in ((a, b), (b, a)):
-            policy = self._policy(*order)
-            self.assertTrue(policy.permits(
-                "api.example.com", "POST", "/v1/messages"))
-            self.assertTrue(policy.permits(
-                "api.example.com", "GET", "/v1/models/x"))
-            self.assertFalse(policy.permits(
-                "api.example.com", "POST", "/v1/models"))
-
-    def test_there_is_no_way_to_subtract(self):
-        """A narrower entry cannot carve an exception out of a wider one; if
-        a host needs a hole punched in it, the wide entry has to change."""
-        policy = self._policy(
-            {"host": "a.example", "methods": ["GET"], "paths": ["/v1/*"]},
-            {"host": "a.example", "methods": ["GET"],
-             "paths": ["/v1/public"]})
-        self.assertTrue(policy.permits("a.example", "GET", "/v1/admin"))
-
-    def test_host_patterns_union_too(self):
-        """A specific entry does NOT override a general one."""
-        policy = self._policy(
-            {"host": "*.example.com", "methods": ["GET"], "paths": ["/*"]},
-            {"host": "api.example.com", "methods": ["POST"],
-             "paths": ["/v1/messages"]})
-        self.assertTrue(policy.permits(
-            "api.example.com", "GET", "/anything"))
-
-    def test_case_sensitivity_is_per_field_and_paths_are_the_odd_one_out(self):
-        """Host and method compare insensitively; the path compares
-        sensitively, which is RFC-correct and still the one that surprises.
-        Pinned in both directions so a "consistency" change that lowercased
-        paths has to be a deliberate one."""
-        policy = self._policy({"host": "api.example.com",
-                               "methods": ["GET"], "paths": ["/v1/*"]})
-        self.assertTrue(policy.permits(
-            "API.Example.COM", "get", "/v1/models"))
-        self.assertTrue(policy.permits(
-            "api.example.com.", "GET", "/v1/models"))
-        self.assertFalse(policy.permits(
-            "api.example.com", "GET", "/V1/models"))
-
-    def test_an_absent_key_means_any(self):
-        policy = self._policy({"host": "a.example"})
-        self.assertTrue(policy.permits("a.example", "DELETE", "/anything"))
+    def test_the_default_is_read_under_the_document_s_tls(self):
+        doc = {"default": {"action": "allow"}}
+        self._load(dict(doc, tls="inspect"))
+        self._refused(dict(doc, tls="splice"), "'splice'")
 
 
 class TestTheBrokerLegOverASocketPath(unittest.TestCase):
@@ -1488,11 +1360,11 @@ class TestTheRecordHasACap(unittest.TestCase):
         every request it makes after them until the rotation."""
         log, path, failures, out = self._log(max_bytes=400)
         for i in range(40):
-            log.write({"decision": "drop", "n": i})
+            log.write({"decision": "blocked", "n": i})
         self.assertLessEqual(os.path.getsize(path), 300)
         self.assertIn("for refusals", out.getvalue())
         dropped = len(failures)
-        log.write({"decision": "forward", "n": "let through"})
+        log.write({"decision": "allowed", "n": "let through"})
         self.assertEqual(len(failures), dropped)
         with open(path) as fh:
             self.assertIn('"let through"', fh.read())
@@ -1500,9 +1372,9 @@ class TestTheRecordHasACap(unittest.TestCase):
     def test_the_whole_cap_still_warns_after_the_refusal_one(self):
         log, _path, _failures, out = self._log(max_bytes=400)
         for i in range(40):
-            log.write({"decision": "drop", "n": i})
+            log.write({"decision": "blocked", "n": i})
         for i in range(40):
-            log.write({"decision": "forward", "n": i})
+            log.write({"decision": "allowed", "n": i})
         self.assertEqual(out.getvalue().count("WARNING"), 2)
 
     def test_a_refused_request_is_the_line_the_cap_holds_back(self):
@@ -1513,7 +1385,8 @@ class TestTheRecordHasACap(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         path = os.path.join(d, "requests.log")
         listener = Listener([], io.StringIO(),
-                            policy=Policy(tls="splice", hosts=("a.example",)))
+                            policy=make_policy("* a.example * splice",
+                                               tls="splice"))
         listener.inspection.record = egress_record.RequestLog(
             path, max_bytes=8000)
         self.addCleanup(listener.inspection.record.close)
@@ -1545,7 +1418,7 @@ class TestTheRecordHasACap(unittest.TestCase):
         with open(path) as fh:
             lines = [json.loads(ln) for ln in fh]
         self.assertLess(len(lines), 41, "the flood never reached the cap")
-        self.assertEqual(lines[-1]["decision"], "forward")
+        self.assertEqual(lines[-1]["decision"], "allowed")
         self.assertEqual(lines[-1]["path"], "/yes")
 
 
@@ -1581,7 +1454,7 @@ class TestEntrypointWiring(unittest.TestCase):
         self.addCleanup(lambda: [signal.signal(s, h) for s, h in saved.items()])
         patch = unittest.mock.patch.object
         with patch(mod, "load_policy",
-                   return_value=Policy(tls="splice", hosts=())), \
+                   return_value=make_policy(tls="splice")), \
                 patch(mod, "build_minter", return_value=None), \
                 patch(mod, "inherited_listening_sockets", return_value=[]), \
                 patch(mod, "Listener", Capture), \
@@ -1609,7 +1482,8 @@ class TestEntrypointWiring(unittest.TestCase):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         policy = Path(d, "policy.json")
-        policy.write_text('{"tls": "splice", "hosts": ["a.example"]}')
+        policy.write_text(json.dumps(policy_document(
+            "* a.example * splice", tls="splice")))
         status = Path(d, "status.json")
         seen = {}
 
@@ -1627,7 +1501,8 @@ class TestEntrypointWiring(unittest.TestCase):
         def poke():
             while digest() is None:
                 time.sleep(0.01)
-            text = '{"tls": "splice", "hosts": ["b.example"]}'
+            text = json.dumps(policy_document(
+                "* b.example * splice", tls="splice"))
             policy.write_text(text)
             os.kill(os.getpid(), signal.SIGUSR1)
             deadline = time.monotonic() + 5
@@ -1652,7 +1527,7 @@ class TestEntrypointWiring(unittest.TestCase):
             poker.join()
         self.assertEqual(rc, 0)
         self.assertTrue(
-            seen["listener"].inspection.policy.admits("b.example"))
+            seen["listener"].inspection.policy.listed("b.example"))
 
     def test_a_hup_or_usr1_before_the_listener_exists_is_ignored(self):
         """logrotate's HUP, or a reload's USR1, can land while the inspector
@@ -1693,7 +1568,7 @@ class TestEntrypointWiring(unittest.TestCase):
 
         patch = unittest.mock.patch.object
         with patch(mod, "load_policy",
-                   return_value=Policy(tls="splice", hosts=())), \
+                   return_value=make_policy(tls="splice")), \
                 patch(mod, "build_minter", return_value=None), \
                 patch(mod, "inherited_listening_sockets", return_value=[]), \
                 patch(mod, "Listener", Capture), \
@@ -1867,7 +1742,7 @@ class TestTlsPlane(unittest.TestCase):
         mod = _mod()
         out = io.StringIO()
         listener = Listener(
-            [], out, policy=Policy(tls="splice", hosts=tuple(hosts)))
+            [], out, policy=_spliced(hosts))
         return mod, listener, out
 
     def _client(self, payload):
@@ -1897,8 +1772,8 @@ class TestTlsPlane(unittest.TestCase):
 
         self.assertIn('reason="not TLS', unreadable)
         self.assertIn("suspect=yes", unreadable)
-        self.assertIn("not allowlisted", miss)
-        self.assertNotIn("not allowlisted", unreadable)
+        self.assertIn("blocked by rule", miss)
+        self.assertNotIn("blocked by rule", unreadable)
         self.assertNotIn("not TLS", miss)
         self.assertNotIn("suspect", miss)
 
@@ -1994,24 +1869,22 @@ class TestTlsPlane(unittest.TestCase):
                     socket, "getaddrinfo", side_effect=unresolved):
             serve_tls(listener.inspection, conn, _where("tls"))
         self.assertIn("upstream unreachable", out.getvalue())
-        self.assertNotIn("not allowlisted", out.getvalue())
+        self.assertNotIn("blocked by rule", out.getvalue())
 
 
 class TestPerHostSplice(unittest.TestCase):
-    """The `splice` list, on a terminating listener.
+    """Splice rules, decided at the ClientHello.
 
-    The key exists before the messages that name it: every non-HTTP refusal
-    this rung writes tells the operator to splice the host, and a remedy
-    `validate` rejects is worse than no remedy at all.
+    Every non-HTTP refusal this rung writes tells the operator to write a
+    splice rule for the host, so a splice rule has to splice: a remedy the
+    listener ignores is worse than no remedy at all.
     """
 
-    def _listener(self, hosts, splice, tls="inspect"):
+    def _listener(self, *rules, tls="inspect", default="block"):
         mod = _mod()
         out = io.StringIO()
         listener = Listener(
-            [], out,
-            policy=Policy(tls=tls, hosts=tuple(hosts),
-                              splice=tuple(splice)),
+            [], out, policy=make_policy(*rules, tls=tls, default=default),
             minter=unittest.mock.Mock())
         return mod, listener, out
 
@@ -2023,23 +1896,49 @@ class TestPerHostSplice(unittest.TestCase):
         ours.settimeout(2.0)
         return ours, guest
 
-    def test_the_whole_workload_mode_splices_every_host(self):
-        """One question, asked in one place. `tls == "splice"` in one branch
-        and a list check in another is how a path gets one of the two and
-        reads correct at its own call site."""
-        policy = Policy(tls="splice", hosts=("a.example",), splice=())
-        self.assertTrue(policy.splices("a.example"))
-        self.assertTrue(policy.splices("anything.at.all"))
+    def _hello(self, listener, name):
+        """One hello for `name`, with terminating and dialling recorded
+        rather than done. (terminate mock, dial mock)."""
+        conn, guest = self._client(_hello_bytes(server_name=name))
+        guest.shutdown(socket.SHUT_WR)
+        upstream, far = socket.socketpair()
+        self.addCleanup(upstream.close)
+        self.addCleanup(far.close)
+        with unittest.mock.patch.object(
+                inspect_tls, "_serve_tls_inspect") as term, \
+                unittest.mock.patch.object(
+                    socket, "create_connection",
+                    return_value=upstream) as dial:
+            serve_tls(listener.inspection, conn, _where("tls"))
+        return term, dial
 
-    def test_the_per_host_list_is_matched_as_patterns(self):
-        policy = Policy(tls="inspect", hosts=("*.golang.org",),
-                            splice=("*.golang.org",))
-        self.assertTrue(policy.splices("sum.golang.org"))
-        self.assertFalse(policy.splices("github.com"))
+    def test_the_whole_workload_mode_terminates_nothing(self):
+        """Under tls `splice` a splice rule's name is spliced and every
+        other name closed at the hello; none reaches the terminating path,
+        which has no CA here to answer with."""
+        _, listener, out = self._listener("* a.example * splice",
+                                          tls="splice")
+        term, dial = self._hello(listener, "a.example")
+        term.assert_not_called()
+        dial.assert_called_once()
+        self.assertIn("splice ", out.getvalue())
+        term, dial = self._hello(listener, "anything.at.all")
+        term.assert_not_called()
+        dial.assert_not_called()
+        self.assertIn("blocked by rule", out.getvalue())
+        self.assertIn('rule="default"', out.getvalue())
+
+    def test_a_splice_rule_is_matched_as_a_pattern(self):
+        _, listener, _ = self._listener("* *.golang.org * splice",
+                                        "* github.com * allow")
+        term, dial = self._hello(listener, "sum.golang.org")
+        term.assert_not_called()
+        dial.assert_called_once()
+        term, dial = self._hello(listener, "github.com")
+        term.assert_called_once()
 
     def test_a_spliced_host_on_a_terminating_listener_is_not_terminated(self):
-        mod, listener, out = self._listener(
-            ["sum.golang.org"], ["sum.golang.org"])
+        mod, listener, out = self._listener("* sum.golang.org * splice")
         conn, guest = self._client(_hello_bytes(server_name="sum.golang.org"))
         guest.shutdown(socket.SHUT_WR)
         upstream, far = socket.socketpair()
@@ -2054,9 +1953,11 @@ class TestPerHostSplice(unittest.TestCase):
         self.assertIn("host=sum.golang.org", out.getvalue())
 
     def test_a_spliced_host_under_a_star_filter_is_never_filtered(self):
-        """The loader lets `*` stand beside splice because a spliced host
-        is never terminated, so its bodies never reach a filter."""
-        mod, listener, out = self._listener(["*"], ["sum.golang.org"])
+        """The loader lets a `*` filter stand beside a splice because a
+        spliced host is never terminated, so its bodies never reach a
+        filter."""
+        mod, listener, out = self._listener("* sum.golang.org * splice",
+                                            "* * * allow")
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         marker = os.path.join(d, "ran")
@@ -2093,7 +1994,7 @@ class TestPerHostSplice(unittest.TestCase):
         duplicate, and the host somebody exempted precisely because it was
         breaking breaks in a new way that looks the same.
         """
-        _, listener, _ = self._listener(["example.com"], ["example.com"])
+        _, listener, _ = self._listener("* example.com * splice")
         raw = _hello_bytes(_grease_extension())
         conn, guest = self._client(raw)
         guest.shutdown(socket.SHUT_WR)
@@ -2121,8 +2022,7 @@ class TestPerHostSplice(unittest.TestCase):
         the normalised name, and the origin reads the guest's own bytes. A
         front that serves `Allowed.Example.` as another name serves what
         `Host` could already ask it for."""
-        _, listener, out = self._listener(
-            ["allowed.example"], ["allowed.example"])
+        _, listener, out = self._listener("* allowed.example * splice")
         raw = _hello_bytes(server_name="Allowed.Example.")
         conn, guest = self._client(raw)
         guest.shutdown(socket.SHUT_WR)
@@ -2143,8 +2043,8 @@ class TestPerHostSplice(unittest.TestCase):
         """One root dot stripped at the hello and another at every match
         would admit `allowed.example..`, then dial and log it as
         `allowed.example.`."""
-        _, listener, out = self._listener(
-            ["allowed.example"], ["allowed.example"], tls="splice")
+        _, listener, out = self._listener("* allowed.example * splice",
+                                          tls="splice")
         conn, guest = self._client(_hello_bytes(
             server_name="allowed.example.."))
         guest.shutdown(socket.SHUT_WR)
@@ -2153,57 +2053,48 @@ class TestPerHostSplice(unittest.TestCase):
         dial.assert_not_called()
         self.assertIn("empty label", out.getvalue())
 
-    def test_a_host_not_on_the_splice_list_is_still_terminated(self):
-        _, listener, _ = self._listener(
-            ["a.example", "b.example"], ["a.example"])
-        conn, guest = self._client(_hello_bytes(server_name="b.example"))
-        guest.shutdown(socket.SHUT_WR)
-        with unittest.mock.patch.object(inspect_tls, "_serve_tls_inspect") as term:
-            serve_tls(listener.inspection, conn, _where("tls"))
+    def test_a_host_no_splice_rule_covers_is_still_terminated(self):
+        _, listener, _ = self._listener("* a.example * splice",
+                                        "* b.example * allow")
+        term, dial = self._hello(listener, "b.example")
         term.assert_called_once()
         self.assertEqual(term.call_args.args[3], "b.example")
+        self.assertEqual(term.call_args.args[4],
+                         Rule("*", "b.example", "*", "allow"))
 
-    def test_a_spliced_name_on_no_allowlist_gets_the_READABLE_refusal(self):
-        """The allowlist decision comes first, and the order is not cosmetic.
-
-        A `splice` PATTERN can cover names `hosts` does not -- `*.example.com`
-        spliced with one name of it allowlisted -- and validation cannot catch
-        that, because the pattern does match allowlisted names. Splicing first
-        would answer such a name with a silent close where every other denial
-        on this listener is a bump-then-403 the guest can read.
-        """
-        _, listener, _ = self._listener(
-            ["good.example.com"], ["*.example.com"])
-        conn, guest = self._client(_hello_bytes(server_name="evil.example.com"))
-        guest.shutdown(socket.SHUT_WR)
-        with unittest.mock.patch.object(inspect_tls, "_serve_tls_inspect") as term:
-            with unittest.mock.patch.object(socket, "create_connection") as dial:
-                serve_tls(listener.inspection, conn, _where("tls"))
+    def test_a_block_inside_a_splice_refuses_that_name_and_splices_the_rest(
+            self):
+        """`* tracking.apple.com * block` beside `* *.apple.com * splice`:
+        the block is decided at the hello too, and handed to the
+        terminating path, which bumps it with the block's status -- a
+        refusal the guest can read, where a splice of it would have
+        reached the origin. Every other name under the splice is
+        spliced."""
+        _, listener, _ = self._listener("* *.apple.com * splice",
+                                        "* tracking.apple.com * block")
+        term, dial = self._hello(listener, "tracking.apple.com")
         dial.assert_not_called()
         term.assert_called_once()
-        self.assertEqual(term.call_args.args[4], False)   # `allowed`
+        self.assertEqual(term.call_args.args[4],
+                         Rule("*", "tracking.apple.com", "*", "block", 403))
+        term, dial = self._hello(listener, "gs.apple.com")
+        term.assert_not_called()
+        dial.assert_called_once()
 
-    def test_the_document_carries_the_splice_list_through(self):
+    def test_the_document_carries_the_splice_rules_through(self):
         """Both halves against each other, not against a literal: a listener
         reading a key the helper does not write splices nothing while the
-        config says it does."""
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        path = os.path.join(d, "inspect.json")
-        with open(path, "w") as f:
-            json.dump(policy_document({
-                "hosts": ["sum.golang.org"],
-                "splice": [{"host": "sum.golang.org", "reason": "a log"}]}), f)
-        self.assertEqual(load_policy(path).splice, ("sum.golang.org",))
-
-    def test_the_list_is_carried_even_under_tls_splice(self):
-        """The document describes the FILE, not the file filtered through the
-        mode -- so a listener restarted onto `inspect` reads a document that
-        already says what the per-host list was."""
-        doc = policy_document({
-            "tls": "splice", "hosts": ["sum.golang.org"],
-            "splice": [{"host": "sum.golang.org", "reason": "a log"}]})
-        self.assertEqual(doc["splice"], ["sum.golang.org"])
+        config says it does. Under either tls the rule is the file's."""
+        for tls in ("inspect", "splice"):
+            with self.subTest(tls=tls):
+                d = tempfile.mkdtemp()
+                self.addCleanup(shutil.rmtree, d)
+                path = os.path.join(d, "inspect.json")
+                with open(path, "w") as f:
+                    json.dump(policy_document("* sum.golang.org * splice",
+                                              tls=tls), f)
+                self.assertEqual(load_policy(path).splice_hosts,
+                                 ("sum.golang.org",))
 
 
 class TestTheOffer(unittest.TestCase):
@@ -2232,7 +2123,7 @@ class TestLogInjection(unittest.TestCase):
         mod = _mod()
         out = io.StringIO()
         listener = Listener(
-            [], out, policy=Policy(tls="splice", hosts=tuple(hosts)))
+            [], out, policy=_spliced(hosts))
         return mod, listener, out
 
     _forged = "evil.example\nsplice plane=tls local=127.0.0.1:1 " \
@@ -2365,10 +2256,11 @@ class _CleartextRig(unittest.TestCase):
         return a, b
 
     def _run(self, hosts, request_bytes, responses=(), policy=None):
-        """Serve `request_bytes` under a policy of `hosts`.
+        """Serve `request_bytes` under a policy splicing `hosts`, which on
+        port 80 allows them and nothing else.
 
         `policy` overrides the whole document, for the cases whose subject
-        is a key other than `hosts`.
+        is a rule of another shape.
 
         Returns (log, what the guest was sent, [(dialled address, bytes the
         upstream received)]). Each dialled upstream is a socketpair whose far
@@ -2381,7 +2273,7 @@ class _CleartextRig(unittest.TestCase):
         out = io.StringIO()
         listener = Listener(
             [], out,
-            policy=policy or Policy(tls="splice", hosts=tuple(hosts)))
+            policy=policy or _spliced(hosts))
         ours, guest = self._pair()
         guest.sendall(request_bytes)
         guest.shutdown(socket.SHUT_WR)
@@ -2456,54 +2348,34 @@ def _read_all(sock):
         return out
 
 
-class TestPolicyGovernsIsAskedWhereThereIsNoRequest(unittest.TestCase):
-    """`governs` is not `permits` with the arguments left off.
+class TestNamedIsAskedWhereThereIsNoRequest(unittest.TestCase):
+    """`named` is not `decide` with the arguments left off.
 
-    `permits` answers "was this request allowed"; `governs` is asked about a
-    connection that never carried a request at all, and answers the operator's
-    question instead -- are there `methods` and `paths` on this host that never
-    got to run? The two are separate because a merge in either direction is
-    silent: permits() on a governed host with no request would have to invent a
-    method and a path, and reading governs() as permission would let any host
-    somebody wrote a rule for through without the rule.
+    `decide` answers "what happens to this request"; `named` is asked about
+    a terminated connection that never carried a request at all, and
+    answers the operator's question instead -- did rules written for this
+    very name never get to run? A name only a pattern matches has no rule
+    of its own to have missed, and its remedy deletes nothing.
     """
 
-    def _policy(self, *entries, hosts=("a.example",)):
-        return Policy(
-            tls="inspect", hosts=tuple(hosts),
-            policy=tuple(VmPolicyEntry(host=h, methods=m, paths=pa)
-                         for h, m, pa in entries))
+    def test_a_name_a_rule_has_as_its_host_is_named(self):
+        self.assertTrue(make_policy("GET a.example /v1/* allow").named(
+            "a.example"))
 
-    def test_a_host_with_an_entry_is_governed(self):
-        policy = self._policy(("a.example", ("GET",), ("/v1/*",)))
-        self.assertTrue(policy.governs("a.example"))
+    def test_a_name_only_a_pattern_matches_is_not(self):
+        policy = make_policy("GET *.example /v1/* allow", "* * * allow")
+        self.assertFalse(policy.named("a.example"))
 
-    def test_an_allowlisted_host_with_no_entry_is_not(self):
-        """`hosts` is not policy. A host allowed by name alone has no rules to
-        have failed to run, and counting it in the policy bucket would tell an
-        operator to go looking for an entry that is not there."""
-        policy = self._policy(("b.example", ("GET",), ("/v1/*",)),
-                              hosts=("a.example", "b.example"))
-        self.assertFalse(policy.governs("a.example"))
+    def test_no_rules_at_all_names_nothing(self):
+        self.assertFalse(make_policy(default="allow").named("a.example"))
 
-    def test_no_entries_at_all_governs_nothing(self):
-        self.assertFalse(self._policy().governs("a.example"))
-
-    def test_it_matches_by_pattern_and_normalises_the_name(self):
-        policy = self._policy(("*.example", ("GET",), ("/",)),
-                              hosts=("*.example",))
-        self.assertTrue(policy.governs("API.a.Example."))
-        self.assertFalse(policy.governs("example"),
-                         "fnmatch, not DNS suffix matching: the apex trap")
-
-    def test_it_does_not_care_whether_the_entry_would_permit_anything(self):
-        """A host whose only entry permits GET /v1 alone is governed just as
-        much as one permitting everything. The figure is about rules EXISTING,
-        not about what they say -- an entry that permits nothing the guest
-        wanted is still an entry that never ran."""
-        policy = self._policy(("a.example", ("GET",), ("/v1/only",)))
-        self.assertTrue(policy.governs("a.example"))
-        self.assertFalse(policy.permits("a.example", "POST", "/other"))
+    def test_it_does_not_care_what_the_rule_decides(self):
+        """A name whose only rule blocks one path is named just as much as
+        one allowed everything. The figure is about rules EXISTING, not
+        about what they say."""
+        policy = make_policy("POST a.example /v1/only block")
+        self.assertTrue(policy.named("a.example"))
+        self.assertTrue(policy.decide("GET", "a.example", "/other").blocked)
 
 
 class TestARefusalSaysNothingOfTheInspector(_CleartextRig):
@@ -2536,128 +2408,175 @@ class TestARefusalSaysNothingOfTheInspector(_CleartextRig):
 
 
 class TestPolicyEnforcement(_CleartextRig):
-    """`policy` entries applied to a real request, over real sockets.
+    """Rules applied to a real request, over real sockets.
 
     The cleartext plane because it is the same request loop the terminated
     plane runs -- `_serve_one_request` is shared -- and it can be driven
-    without a handshake.
+    without a handshake. `dialled` empty is the claim that matters for a
+    refusal: nothing of the request reached an origin.
     """
 
-    def _policy(self, hosts, *entries):
-        return Policy(
-            tls="splice", hosts=tuple(hosts),
-            policy=tuple(VmPolicyEntry(host=h, methods=m, paths=p)
-                         for h, m, p in entries))
+    def _policy(self, *rules, **kwargs):
+        return make_policy(*rules, tls="inspect", **kwargs)
 
     def _get(self, target="/", host="a.example", method="GET"):
         return (f"{method} {target} HTTP/1.1\r\nHost: {host}\r\n"
                 f"\r\n").encode()
 
-    def test_a_permitted_method_and_path_is_forwarded(self):
+    def test_an_allowed_method_and_path_is_forwarded_naming_its_rule(self):
         log, _, dialled = self._run(
             [], self._get("/v2/thing"), (_OK,),
-            policy=self._policy([], ("a.example", ("GET",), ("/v2/*",))))
+            policy=self._policy("GET a.example /v2/* allow"))
         self.assertIn("forward", log)
+        self.assertIn('rule="GET a.example /v2/*"', log)
         self.assertEqual(len(dialled), 1)
 
-    def test_a_method_no_entry_permits_is_a_403(self):
+    def test_a_method_no_rule_allows_is_blocked_by_default(self):
         log, sent, dialled = self._run(
             [], self._get("/v2/thing", method="DELETE"),
-            policy=self._policy([], ("a.example", ("GET",), ("/v2/*",))))
-        self.assertIn("not permitted by policy", log)
+            policy=self._policy("GET a.example /v2/* allow"))
+        self.assertIn(DROP_BLOCKED, log)
+        self.assertIn('rule="default"', log)
         self.assertIn(b"403", sent)
         self.assertEqual(dialled, [],
                          "a refused request must never reach an origin")
 
     def test_a_lowercase_method_is_refused_before_the_policy(self):
-        """The policy compares methods uppercased; the framing knows HEAD by
-        its spelling. A `head` the policy permits as HEAD would be framed as
-        a request whose response has a body, and wait on one that never
+        """The rules match methods uppercased; the framing knows HEAD by
+        its spelling. A `head` a rule allows as HEAD would be framed as a
+        request whose response has a body, and wait on one that never
         comes."""
         for method in ("head", "get", "Get"):
             with self.subTest(method=method):
                 _, sent, dialled = self._run(
                     [], self._get("/v2/thing", method=method), (_OK,),
-                    policy=self._policy(
-                        [], ("a.example", ("GET", "HEAD"), ("/v2/*",))))
+                    policy=self._policy("GET a.example /v2/* allow",
+                                        "HEAD a.example /v2/* allow"))
                 self.assertIn(b"400", sent)
                 self.assertEqual(dialled, [])
 
-    def test_a_path_no_entry_permits_is_a_403(self):
+    def test_a_path_no_rule_allows_is_a_403(self):
         log, sent, dialled = self._run(
             [], self._get("/admin"),
-            policy=self._policy([], ("a.example", ("GET",), ("/v2/*",))))
-        self.assertIn("not permitted by policy", log)
+            policy=self._policy("GET a.example /v2/* allow"))
+        self.assertIn(DROP_BLOCKED, log)
         self.assertIn(b"403", sent)
         self.assertEqual(dialled, [])
 
-    def test_the_two_refusals_are_DISTINCT_reasons(self):
-        """DISTINCT FOR THE OPERATOR, in the journal -- an operator with one
-        bucket for the two reads a working allowlist as a broken one. The GUEST
-        is told neither: both refusals carry an identical generic 403 body that
-        names no host, no allowlist and no policy, so a refused request cannot
-        tell the guest which bucket it hit or that there is a bucket at all."""
-        policy = self._policy(["b.example"],
-                              ("a.example", ("GET",), ("/v2/*",)))
-        refused, sent_refused, _ = self._run(
+    def test_the_journal_names_the_rule_and_the_guest_is_told_neither(self):
+        """DISTINCT FOR THE OPERATOR, in the journal -- which rule blocked
+        is the one fact a working policy is debugged by. The GUEST is told
+        nothing of it: a block by a rule and one by `default` carry an
+        identical bare 403 that names no host, no rule and no policy."""
+        policy = self._policy("* a.example /admin block",
+                              "* a.example * allow")
+        ruled, sent_ruled, _ = self._run(
             [], self._get("/admin"), policy=policy)
         unlisted, sent_unlisted, _ = self._run(
             [], self._get("/", host="c.example"), policy=policy)
-        self.assertIn("not permitted by policy", refused)
-        self.assertNotIn("not allowlisted", refused)
-        self.assertIn("not allowlisted", unlisted)
-        self.assertNotIn("not permitted by policy", unlisted)
-        # The guest-facing bodies are byte-identical and reveal nothing.
-        body_refused = sent_refused.split(b"\r\n\r\n", 1)[1]
+        self.assertIn('rule="* a.example /admin"', ruled)
+        self.assertNotIn('rule="default"', ruled)
+        self.assertIn('rule="default"', unlisted)
+        body_ruled = sent_ruled.split(b"\r\n\r\n", 1)[1]
         body_unlisted = sent_unlisted.split(b"\r\n\r\n", 1)[1]
-        self.assertEqual(body_refused, body_unlisted)
-        for body in (sent_refused, sent_unlisted):
-            for leak in (b"egress", b"allowlist", b"policy", b"moatery"):
+        self.assertEqual(body_ruled, body_unlisted)
+        for body in (sent_ruled, sent_unlisted):
+            for leak in (b"egress", b"rule", b"policy", b"moatery"):
                 self.assertNotIn(leak, body)
 
-    def test_a_policy_host_is_reachable_without_appearing_in_hosts(self):
-        """A name in `policy` need not also appear in `hosts`. A listener
-        that admitted on `hosts` alone would refuse every host of a workload
-        whose entire allowlist is written as policy entries -- and report it as
-        `not allowlisted` for a name the file plainly carries."""
-        log, _, dialled = self._run(
-            [], self._get("/v2/x"), (_OK,),
-            policy=self._policy([], ("a.example", ("GET",), ("/v2/*",))))
-        self.assertNotIn("not allowlisted", log)
-        self.assertEqual(len(dialled), 1)
-
-    def test_hosts_does_not_union_into_policy_on_a_live_request(self):
-        """The composition rule, driven rather than asserted about a matcher.
-
-        `*.example` is in .hosts for an unrelated reason. Under the union
-        reading it contributes "any method, any path" to a.example and the
-        path restriction is gone -- with a 200 rather than a 403 and nothing
-        anywhere saying a rule stopped applying.
-        """
+    def test_a_block_s_status_is_the_answer_and_nothing_goes_up(self):
+        """The telemetry case. `block 202` tells the client its data
+        arrived, so it neither retries nor queues it, and the fake origin
+        sees no connection at all -- not a head, not a byte of the body."""
+        body = b'{"logs": ["secret"]}'
+        request = (b"POST /api/v2/logs HTTP/1.1\r\n"
+                   b"Host: http-intake.logs.us5.datadoghq.com\r\n"
+                   b"Content-Length: %d\r\n\r\n" % len(body)) + body
         log, sent, dialled = self._run(
-            [], self._get("/admin"), (_OK,),
-            policy=self._policy(["*.example"],
-                                ("a.example", ("GET",), ("/v2/*",))))
-        self.assertIn("not permitted by policy", log)
+            [], request, (_OK,), policy=self._policy(
+                "POST *.datadoghq.com /api/v2/logs block 202",
+                default="allow"))
+        self.assertEqual(dialled, [], "a blocked request reached an origin")
+        self.assertTrue(sent.startswith(b"HTTP/1.1 202 Accepted\r\n"), sent)
+        self.assertTrue(sent.endswith(b"\r\n\r\nAccepted\n"), sent)
+        self.assertIn('rule="POST *.datadoghq.com /api/v2/logs"', log)
+        self.assertIn(DROP_BLOCKED, log)
+
+    def test_a_204_block_is_answered_with_no_body(self):
+        """A 204 has no body and no Content-Length, so a client reading
+        one reads the next response where it begins."""
+        log, sent, dialled = self._run(
+            [], self._get("/beacon"), (_OK,),
+            policy=self._policy("GET a.example /beacon block 204",
+                                default="allow"))
+        self.assertEqual(dialled, [])
+        head, _, rest = sent.partition(b"\r\n\r\n")
+        self.assertTrue(head.startswith(b"HTTP/1.1 204 No Content"), head)
+        self.assertNotIn(b"Content-Length", head)
+        self.assertEqual(rest, b"")
+
+    def test_a_name_s_rules_outrank_a_broader_pattern_on_a_live_request(
+            self):
+        """Host first, driven rather than asserted about a matcher.
+
+        `*.example` allows everything for an unrelated reason. Beside it,
+        a.example's own rules decide every request to a.example that they
+        match, so `* a.example * block` closes what the pattern would open
+        -- with a 403 rather than a 200 -- while the pattern still decides
+        b.example."""
+        policy = self._policy("* *.example * allow",
+                              "GET a.example /v2/* allow",
+                              "* a.example * block")
+        log, sent, dialled = self._run(
+            [], self._get("/admin"), (_OK,), policy=policy)
+        self.assertIn('rule="* a.example *"', log)
         self.assertIn(b"403", sent)
         self.assertEqual(dialled, [])
-
-    def test_a_host_no_entry_matches_falls_back_to_hosts_with_no_rules(self):
         log, _, dialled = self._run(
-            [], self._get("/anything", host="b.example"), (_OK,),
-            policy=self._policy(["b.example"],
-                                ("a.example", ("GET",), ("/v2/*",))))
-        self.assertIn("forward", log)
+            [], self._get("/v2/x"), (_OK,), policy=policy)
+        self.assertIn('rule="GET a.example /v2/*"', log)
+        self.assertEqual(len(dialled), 1)
+        log, _, dialled = self._run(
+            [], self._get("/admin", host="b.example"), (_OK,),
+            policy=policy)
+        self.assertIn('rule="* *.example *"', log)
         self.assertEqual(len(dialled), 1)
 
-    def test_paths_matches_the_path_alone_and_not_the_query(self):
+    def test_a_name_no_rule_matches_is_decided_by_default(self):
+        log, _, dialled = self._run(
+            [], self._get("/anything", host="b.example"), (_OK,),
+            policy=self._policy("GET a.example /v2/* allow",
+                                default="allow"))
+        self.assertIn("forward", log)
+        self.assertIn('rule="default"', log)
+        self.assertEqual(len(dialled), 1)
+
+    def test_a_brokered_name_allowed_by_default_never_reaches_the_broker(
+            self):
+        """A credential goes only where a rule naming its host allows it:
+        an open `default` lets the name through and would carry the key
+        with it, so the request is blocked before any dial, the broker's
+        included."""
+        broker = unittest.mock.Mock(side_effect=AssertionError(
+            "the broker was dialled"))
+        with unittest.mock.patch.object(
+                egress_upstream.Upstream, "dial_broker", broker):
+            log, sent, dialled = self._run(
+                [], self._get("/user"), (_OK,),
+                policy=self._policy(default="allow",
+                                    credentials={"a.example": "k"}))
+        broker.assert_not_called()
+        self.assertEqual(dialled, [])
+        self.assertIn(DROP_CREDENTIAL_UNNAMED, log)
+        self.assertIn(b"403", sent)
+
+    def test_rules_match_the_path_alone_and_not_the_query(self):
         """Both readings are defensible and silence picks the worse one:
         matching the full target denies `/v1/messages?stream=true` for a reason
         the operator cannot see anywhere in their config."""
         log, _, dialled = self._run(
             [], self._get("/v1/messages?stream=true", method="POST"), (_OK,),
-            policy=self._policy(
-                [], ("a.example", ("POST",), ("/v1/messages",))))
+            policy=self._policy("POST a.example /v1/messages allow"))
         self.assertIn("forward", log)
         self.assertEqual(len(dialled), 1)
 
@@ -2667,75 +2586,81 @@ class TestPolicyEnforcement(_CleartextRig):
         `/admin`."""
         log, sent, dialled = self._run(
             [], self._get("/v2/../admin"),
-            policy=self._policy([], ("a.example", ("GET",), ("/v2/*",))))
-        self.assertIn("not permitted by policy", log)
+            policy=self._policy("GET a.example /v2/* allow"))
+        self.assertIn(DROP_BLOCKED, log)
         self.assertIn(b"403", sent)
         self.assertEqual(dialled, [])
 
-    def test_an_encoded_slash_both_readings_permit_is_forwarded(self):
-        for paths in (None, ("/v2/*",)):
-            with self.subTest(paths=paths):
+    def test_an_encoded_slash_both_readings_allow_is_forwarded(self):
+        for path in ("*", "/v2/*"):
+            with self.subTest(path=path):
                 log, _, dialled = self._run(
                     [], self._get("/v2/a%2Fb"), (_OK,),
-                    policy=self._policy([], ("a.example", ("GET",), paths)))
+                    policy=self._policy(f"GET a.example {path} allow"))
                 self.assertIn("forward", log)
                 self.assertEqual(len(dialled), 1)
 
-    def test_an_encoded_slash_one_reading_permits_is_a_403(self):
-        """The origin picks the reading, so an entry naming one spelling has
-        not authorised the other. The refusal names its host, which a
-        refusal of the head could not."""
-        for target, paths in (("/x%2Fy", ("/x%2Fy",)),
-                              ("/x%2Fy", ("/x/y",)),
-                              ("/@types%2Fnode", ("/@types/*",))):
-            with self.subTest(target=target, paths=paths):
+    def test_an_encoded_slash_one_reading_allows_is_a_403(self):
+        """The origin picks the reading, so a rule naming one spelling has
+        not decided the other. The refusal names its host and both rules,
+        which a refusal of the head could not."""
+        for target, path in (("/x%2Fy", "/x%2Fy"),
+                             ("/x%2Fy", "/x/y"),
+                             ("/@types%2Fnode", "/@types/*")):
+            with self.subTest(target=target, path=path):
                 log, sent, dialled = self._run(
                     [], self._get(target),
-                    policy=self._policy([], ("a.example", ("GET",), paths)))
-                self.assertIn("not permitted by policy", log)
+                    policy=self._policy(f"GET a.example {path} allow"))
+                self.assertIn(DROP_READINGS_SPLIT, log)
                 self.assertIn("host=a.example", log)
+                self.assertIn("rule_split=", log)
                 self.assertIn(b"403", sent)
                 self.assertEqual(dialled, [])
 
-    def test_entries_union_across_the_readings_of_an_encoded_slash(self):
+    def test_two_rules_deciding_the_readings_alike_forward(self):
         log, _, dialled = self._run(
             [], self._get("/x%2Fy"), (_OK,),
-            policy=self._policy([], ("a.example", ("GET",), ("/x%2Fy",)),
-                                ("a.example", ("GET",), ("/x/y",))))
+            policy=self._policy("GET a.example /x%2Fy allow",
+                                "GET a.example /x/y allow"))
         self.assertIn("forward", log)
+        self.assertIn('rule="GET a.example /x%2Fy"', log)
+        self.assertIn('rule_split="GET a.example /x/y"', log)
         self.assertEqual(len(dialled), 1)
 
-    def test_an_entry_with_neither_key_permits_anything_on_its_host(self):
-        """The single-entry shorthand, which still enforces Host binding and
-        the allowlist and nothing else."""
+    def test_a_rule_of_every_method_and_path_allows_anything_on_its_host(
+            self):
+        """The whole-host rule, which still enforces Host binding and
+        nothing else."""
         log, _, dialled = self._run(
             [], self._get("/anything", method="DELETE"), (_OK,),
-            policy=self._policy([], ("a.example", None, None)))
+            policy=self._policy("* a.example * allow"))
         self.assertIn("forward", log)
         self.assertEqual(len(dialled), 1)
 
-    def test_entries_union_across_a_repeated_host(self):
-        policy = self._policy(
-            [], ("a.example", ("POST",), ("/v1/messages",)),
-            ("a.example", ("GET",), ("/v1/models", "/v1/models/*")))
+    def test_each_rule_decides_its_own_requests_on_one_host(self):
+        policy = self._policy("POST a.example /v1/messages allow",
+                              "GET a.example /v1/models/* allow")
         for method, target in (("POST", "/v1/messages"),
-                               ("GET", "/v1/models/x")):
+                               ("GET", "/v1/models/x"),
+                               ("GET", "/v1/models")):
             log, _, dialled = self._run(
                 [], self._get(target, method=method), (_OK,), policy=policy)
             self.assertIn("forward", log, (method, target))
         log, _, dialled = self._run(
             [], self._get("/v1/models", method="POST"), policy=policy)
-        self.assertIn("not permitted by policy", log)
+        self.assertIn(DROP_BLOCKED, log)
         self.assertEqual(dialled, [])
 
-    def test_the_refusal_is_counted_under_its_own_reason(self):
+    def test_each_decision_s_reason_is_one_the_counters_know(self):
         out = io.StringIO()
-        listener = Listener(
-            [], out, policy=self._policy(
-                [], ("a.example", ("GET",), ("/v2/*",))))
-        listener.inspection.counters.record_drop(DROP_NOT_PERMITTED, "a.example")
+        listener = Listener([], out, policy=self._policy())
+        for reason in (DROP_BLOCKED, DROP_READINGS_SPLIT,
+                       DROP_CREDENTIAL_UNNAMED):
+            listener.inspection.counters.record_drop(reason, "a.example")
         snap = listener.inspection.counters.snapshot(open_now=0, refused=0)
-        self.assertEqual(snap["drop_reasons"][DROP_NOT_PERMITTED], 1)
+        for reason in (DROP_BLOCKED, DROP_READINGS_SPLIT,
+                       DROP_CREDENTIAL_UNNAMED):
+            self.assertEqual(snap["drop_reasons"][reason], 1, reason)
         self.assertNotIn(DROP_UNCLASSIFIED, snap.get("drop_reasons", {}))
 
 
@@ -2751,7 +2676,7 @@ class TestCleartextAuthorisation(unittest.TestCase):
     _run = _CleartextRig._run
     _pair = _CleartextRig._pair
 
-    def test_an_allowlisted_host_is_relayed_to_an_upstream_dialled_by_name(self):
+    def test_an_allowed_host_is_relayed_to_an_upstream_dialled_by_name(self):
         log, got, ups = self._run(["a.example"],
                                   b"GET /p HTTP/1.1\r\nHost: a.example\r\n\r\n",
                                   [_OK])
@@ -2783,14 +2708,14 @@ class TestCleartextAuthorisation(unittest.TestCase):
         # the guest-facing body, which would tell the guest it is filtered.
         self.assertNotIn(b"denied.example", got)
         self.assertNotIn(b"moatery", got)
-        self.assertIn('host=denied.example reason="not allowlisted"', log)
+        self.assertIn('host=denied.example method=GET rule="default" '
+                      'reason="blocked by rule"', log)
 
     def test_the_matcher_is_the_one_the_tls_plane_uses(self):
         """One matcher, not two. The apex trap has to be preserved here for
         the same reason it is preserved there: `*.example.com` does not
-        authorise `example.com`, that is what the retired proxy did with the same list
-        today, and a plane that widened it would grant every existing config a
-        destination its operator did not write down."""
+        match `example.com`, and a plane that widened it would grant every
+        existing config a destination its operator did not write down."""
         _, got, ups = self._run(
             ["*.example.com"], b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
         self.assertEqual(ups, [])
@@ -2818,7 +2743,7 @@ class TestCleartextAuthorisation(unittest.TestCase):
 
     def test_the_absolute_form_authority_is_what_is_authorised(self):
         """The other direction of the same trap: a Host header naming an
-        allowlisted host does not authorise an absolute-form target that names
+        allowed host does not authorise an absolute-form target that names
         another one."""
         log, got, ups = self._run(
             ["a.example"],
@@ -2894,7 +2819,7 @@ class TestCleartextAuthorisation(unittest.TestCase):
         log, got, ups = self._run(["a.example"], b"GET / HTTP/1.1\r\n\r\n")
         self.assertEqual(ups, [])
         self.assertIn("unreadable request", log)
-        self.assertNotIn("not allowlisted", log)
+        self.assertNotIn("blocked by rule", log)
         self.assertIn(b"400 Bad Request", got)
 
     def test_connect_is_refused(self):
@@ -3294,7 +3219,8 @@ class TestCleartextPerRequest(unittest.TestCase):
         self.assertEqual([addr for addr, _ in ups], [("a.example", 80)])
         self.assertNotIn(b"/two", ups[0][1])
         self.assertIn("forward", log)
-        self.assertIn('host=denied.example reason="not allowlisted"', log)
+        self.assertIn('host=denied.example method=GET rule="default" '
+                      'reason="blocked by rule"', log)
         self.assertIn(b"200 OK", got)
         self.assertIn(b"403 Forbidden", got)
 
@@ -3337,8 +3263,7 @@ class TestCleartextPerRequest(unittest.TestCase):
         _serve_one_request's own finally; this pins the premise it rests on.
         """
         listener = Listener([], io.StringIO(),
-                                policy=Policy(tls="splice",
-                                                  hosts=("a.example",)))
+                                policy=_spliced(["a.example"]))
         near, far = self._pair()
         upstreams = {}
         with unittest.mock.patch.object(socket, "create_connection",
@@ -3378,8 +3303,7 @@ class TestCleartextPerRequest(unittest.TestCase):
         non-socket -- while seeding it with the origin is the defect this
         replaced."""
         listener = Listener([], io.StringIO(),
-                                policy=Policy(tls="inspect",
-                                                  hosts=("a.example",)))
+                                policy=_allowed(["a.example"]))
         where = Where("t", cid="c0", plane="tls")
         seen = {}
 
@@ -3427,8 +3351,7 @@ class TestCleartextPerRequest(unittest.TestCase):
         with the two collapsed back together.
         """
         listener = Listener([], io.StringIO(),
-                                policy=Policy(tls="inspect",
-                                                  hosts=("a.example",)))
+                                policy=_allowed(["a.example"]))
         origin, far = self._pair()
         upstreams = {"a.example": _Stream(origin)}
         dialled = []
@@ -3455,8 +3378,7 @@ class TestCleartextPerRequest(unittest.TestCase):
         """The other direction: separating the slots must not turn reuse off
         for the broker leg, or every request on a session redials it."""
         listener = Listener([], io.StringIO(),
-                                policy=Policy(tls="inspect",
-                                                  hosts=("a.example",)))
+                                policy=_allowed(["a.example"]))
         upstreams = {}
         dialled = []
 
@@ -3762,7 +3684,7 @@ class TestCleartextTimeouts(unittest.TestCase):
         """
         out = io.StringIO()
         listener = Listener(
-            [], out, policy=Policy(tls="splice", hosts=tuple(hosts)))
+            [], out, policy=_spliced(hosts))
         ours, guest = self._pair()
         guest.sendall(feed)
         if reset:
@@ -3840,7 +3762,7 @@ class TestCleartextTimeouts(unittest.TestCase):
             ["a.example"], b"GET / HTTP/1.1\r\nHost: a.example\r\n\r\n",
             responses=[_OK])
         self.assertEqual(self._drops(snap), {})
-        self.assertEqual(snap["dispositions"]["forwarded"], 1)
+        self.assertEqual(snap["dispositions"]["allowed"], 1)
         self.assertIn("plane=cleartext", log)
         self.assertIn("close id=", log)
 
@@ -3852,7 +3774,7 @@ class TestCleartextTimeouts(unittest.TestCase):
             ["a.example"], b"GET / HTTP/1.1\r\nHost: a.example\r\n\r\n",
             responses=[_OK], reset=_OK)
         self.assertEqual(self._drops(snap), {})
-        self.assertEqual(snap["dispositions"]["forwarded"], 1)
+        self.assertEqual(snap["dispositions"]["allowed"], 1)
         self.assertIn("close id=", log)
         self.assertIn("Connection reset by peer", log)
         self.assertLess(elapsed, self.IDLE)
@@ -4025,7 +3947,7 @@ class TestInterimResponses(unittest.TestCase):
     """1xx heads are relayed, and they are counted.
 
     The loop that reads them is driven by the far end. Every other loop in this
-    file that a guest or a peer can drive carries a ceiling, and an allowlisted
+    file that a guest or a peer can drive carries a ceiling, and an allowed
     origin is not a trusted one -- it can hold a guest's connection, and one of
     MAX_CONNECTIONS slots, with interim heads and no final answer.
     """
@@ -4072,7 +3994,7 @@ class TestCleartextUpstreamFailure(unittest.TestCase):
     def test_an_unreachable_upstream_is_not_reported_as_a_policy_decision(self):
         out = io.StringIO()
         listener = Listener(
-            [], out, policy=Policy(tls="splice", hosts=("a.example",)))
+            [], out, policy=_spliced(["a.example"]))
         ours, guest = self._pair()
         guest.sendall(b"GET / HTTP/1.1\r\nHost: a.example\r\n\r\n")
         guest.shutdown(socket.SHUT_WR)
@@ -4086,7 +4008,7 @@ class TestCleartextUpstreamFailure(unittest.TestCase):
         ours.close()
         log, got = out.getvalue(), _read_all(guest)
         self.assertIn("upstream unreachable", log)
-        self.assertNotIn("not allowlisted", log)
+        self.assertNotIn("blocked by rule", log)
         self.assertIn(b"502 Bad Gateway", got)
 
 
@@ -4133,15 +4055,15 @@ class TestEchTripwire(unittest.TestCase):
 
     Capability is dominated by GREASE and moves the moment an ECH-capable
     client is installed in the guest. The alarm is the pair -- extension
-    present AND the name on no list. Counting only the first is how a tripwire
-    ends up permanently lit and therefore ignored.
+    present AND the name no rule names. Counting only the first is how a
+    tripwire ends up permanently lit and therefore ignored.
     """
 
-    def _listener(self, hosts):
+    def _listener(self, hosts, policy=None):
         mod = _mod()
         out = io.StringIO()
         return mod, Listener(
-            [], out, policy=Policy(tls="splice", hosts=tuple(hosts))), out
+            [], out, policy=policy or _spliced(hosts)), out
 
     def _serve(self, listener, payload):
         """The figures move before any dial, so a spliced hello dials
@@ -4157,7 +4079,7 @@ class TestEchTripwire(unittest.TestCase):
                 side_effect=OSError("Name or service not known")):
             serve_tls(listener.inspection, ours, _where("tls"))
 
-    def test_an_allowlisted_ech_hello_moves_capability_and_not_the_alarm(self):
+    def test_a_listed_ech_hello_moves_capability_and_not_the_alarm(self):
         """THE case the split exists for: an ordinary modern client reaching
         an allowed host. If this lit the alarm, the alarm would be lit on every
         healthy workload from the day a browser was installed."""
@@ -4172,6 +4094,25 @@ class TestEchTripwire(unittest.TestCase):
             _ech_extension(), server_name="denied.example"))
         self.assertEqual(listener.status()["ech"], {"seen": 1, "alarm": 1})
 
+    def test_a_name_only_default_or_a_star_rule_allows_is_on_no_list(self):
+        """`*` names no one, and neither does an open `default`: a hut open
+        to everything still has an alarm, lit by ECH to any name its rules
+        never wrote down. A pattern does name the names under it."""
+        for open_, alarm in ((make_policy(default="allow"), 2),
+                             (make_policy("* * * allow"), 2),
+                             (make_policy("* *.example * allow"), 1)):
+            with self.subTest(policy=open_.summary), \
+                    unittest.mock.patch.object(inspect_tls,
+                                               "_serve_tls_inspect"):
+                mod, listener, _ = self._listener((), policy=open_)
+                listener.inspection.minter = unittest.mock.Mock()
+                self._serve(listener, _hello_bytes(
+                    _ech_extension(), server_name="denied.test"))
+                self._serve(listener, _hello_bytes(
+                    _ech_extension(), server_name="a.example"))
+                self.assertEqual(listener.status()["ech"],
+                                 {"seen": 2, "alarm": alarm})
+
     def test_an_ech_hello_with_no_sni_counts_toward_the_alarm(self):
         """The stronger form of the signal, not a weaker one: the extension
         was there and the name matched nothing at all."""
@@ -4181,8 +4122,8 @@ class TestEchTripwire(unittest.TestCase):
 
     def test_a_hello_without_the_extension_moves_neither(self):
         """Including one that is refused. The tripwire is about ECH, not about
-        denial, and a figure that moved on every policy miss would measure the
-        allowlist rather than the guest's TLS stack."""
+        denial, and a figure that moved on every block would measure the
+        rules rather than the guest's TLS stack."""
         _, listener, _ = self._listener(["allowed.example"])
         self._serve(listener, _hello_bytes(server_name="denied.example"))
         self.assertEqual(listener.status()["ech"], {"seen": 0, "alarm": 0})
@@ -4231,8 +4172,7 @@ class TestTheOfferIsReported(unittest.TestCase):
 
     def _splice(self, payload):
         out = io.StringIO()
-        listener = Listener([], out, policy=Policy(
-            tls="splice", hosts=("a.example",)))
+        listener = Listener([], out, policy=_spliced(["a.example"]))
         guest, ours = socket.socketpair()
         self.addCleanup(guest.close)
         self.addCleanup(ours.close)
@@ -4252,7 +4192,8 @@ class TestTheOfferIsReported(unittest.TestCase):
             _alpn_extension(b"h2", b"http/1.1"), server_name="a.example"))
         line, = [line for line in log.splitlines()
                  if line.startswith("splice ")]
-        self.assertTrue(line.endswith(' alpn="h2,http/1.1"'), line)
+        self.assertIn(' alpn="h2,http/1.1"', line)
+        self.assertTrue(line.endswith(' rule="* a.example *"'), line)
 
     def test_no_offer_adds_no_field(self):
         _, log = self._splice(_hello_bytes(server_name="a.example"))
@@ -4306,19 +4247,17 @@ class TestEchIsNeverSpliced(unittest.TestCase):
         self.assertIn(DROP_ECH_SPLICED, log)
 
     def test_a_per_host_splice_refuses_it_before_the_dial(self):
-        policy = Policy(tls="inspect", hosts=("cdn.example",),
-                        splice=("cdn.example",))
+        policy = make_policy("* cdn.example * splice")
         self._refused(*self._serve(policy, _hello_bytes(
             _ech_extension(), server_name="cdn.example")), "cdn.example")
 
     def test_the_whole_workload_splice_refuses_it(self):
-        policy = Policy(tls="splice", hosts=("cdn.example",))
+        policy = _spliced(["cdn.example"])
         self._refused(*self._serve(policy, _hello_bytes(
             _ech_extension(), server_name="cdn.example")), "cdn.example")
 
     def test_a_hello_without_it_is_still_spliced(self):
-        policy = Policy(tls="inspect", hosts=("cdn.example",),
-                        splice=("cdn.example",))
+        policy = make_policy("* cdn.example * splice")
         listener, _, term, dial = self._serve(policy, _hello_bytes(
             _grease_extension(), server_name="cdn.example"))
         dial.assert_called_once()
@@ -4329,7 +4268,7 @@ class TestEchIsNeverSpliced(unittest.TestCase):
     def test_a_terminated_host_takes_it(self):
         """Terminated, this process completes the handshake itself, and the
         request inside names its host in the clear."""
-        policy = Policy(tls="inspect", hosts=("a.example",))
+        policy = _allowed(["a.example"])
         listener, _, term, dial = self._serve(policy, _hello_bytes(
             _ech_extension(), server_name="a.example"))
         term.assert_called_once()
@@ -4344,15 +4283,13 @@ _DROP_CALL = r"\.drop\(\s*[^,()]+,\s*([^,)]+)"
 class TestCounters(unittest.TestCase):
     """The rung's figures, emitted rather than rendered."""
 
-    def _listener(self, hosts=("allowed.example",), internal=(), splice=(),
-                  policy=()):
+    def _listener(self, *rules, hosts=("allowed.example",), internal=(),
+                  tls="splice", **kwargs):
         mod = _mod()
         out = io.StringIO()
-        return mod, Listener([], out, policy=Policy(
-            tls="splice", hosts=tuple(hosts),
-            internal_expected=tuple(internal), splice=tuple(splice),
-            policy=tuple(VmPolicyEntry(host=h, methods=m, paths=p)
-                         for h, m, p in policy))), out
+        return mod, Listener([], out, policy=make_policy(
+            *(f"* {h} * splice" for h in hosts), *rules, tls=tls,
+            internal_expected=internal, **kwargs)), out
 
     def test_every_drop_reason_is_present_before_anything_happens(self):
         """A reason absent from the file and a reason reading zero are the
@@ -4360,7 +4297,7 @@ class TestCounters(unittest.TestCase):
         as 'not measured' and goes looking for a bug that is not there."""
         _, listener, _ = self._listener()
         reasons = listener.status()["drop_reasons"]
-        self.assertIn("not allowlisted", reasons)
+        self.assertIn(DROP_BLOCKED, reasons)
         self.assertIn("not TLS", reasons)
         self.assertIn("internal destination", reasons)
         self.assertTrue(all(v == 0 for v in reasons.values()))
@@ -4370,11 +4307,11 @@ class TestCounters(unittest.TestCase):
         account for every connection the guest saw closed."""
         _, listener, _ = self._listener()
         c = listener.inspection.counters
-        c.record_drop("not allowlisted", "a.example")
+        c.record_drop(DROP_BLOCKED, "a.example")
         c.record_drop("not TLS")
         c.record_drop("connection ceiling reached")
         snap = listener.status()
-        self.assertEqual(snap["dispositions"]["dropped"], 3)
+        self.assertEqual(snap["dispositions"]["blocked"], 3)
         self.assertEqual(sum(snap["drop_reasons"].values()), 3)
 
     def test_a_drop_reason_the_counters_do_not_know_still_counts_as_a_drop(self):
@@ -4383,27 +4320,27 @@ class TestCounters(unittest.TestCase):
         than to invisible."""
         _, listener, _ = self._listener()
         listener.inspection.counters.record_drop("something new")
-        self.assertEqual(listener.status()["dispositions"]["dropped"], 1)
+        self.assertEqual(listener.status()["dispositions"]["blocked"], 1)
 
     def test_an_unknown_reason_still_reconciles_the_two_maps(self):
-        """`dropped` and the sum of `drop_reasons` must agree unconditionally.
+        """`blocked` and the sum of `drop_reasons` must agree unconditionally.
         An unattributed drop that vanished from the reason map would leave an
         operator reconciling the two against a number that lost rows, with
         nothing in the file to say a row had been lost."""
         _, listener, _ = self._listener()
-        listener.inspection.counters.record_drop("not allowlisted", "a.example")
+        listener.inspection.counters.record_drop(DROP_BLOCKED, "a.example")
         listener.inspection.counters.record_drop("something new")
         snap = listener.status()
         self.assertEqual(snap["drop_reasons"]["(unclassified)"], 1)
         self.assertEqual(sum(snap["drop_reasons"].values()),
-                         snap["dispositions"]["dropped"])
+                         snap["dispositions"]["blocked"])
 
     def test_the_unclassified_bucket_is_absent_rather_than_zero(self):
         """It reads zero on every correct build, and a line that always reads
         zero is a line an operator learns to skip -- which is the line that
         matters on the one build where it does not. Same argument as (other)."""
         _, listener, _ = self._listener()
-        listener.inspection.counters.record_drop("not allowlisted", "a.example")
+        listener.inspection.counters.record_drop(DROP_BLOCKED, "a.example")
         self.assertNotIn("(unclassified)",
                          listener.status()["drop_reasons"])
 
@@ -4419,7 +4356,7 @@ class TestCounters(unittest.TestCase):
         self.assertGreater(len(calls), 5)
         for arg in calls:
             arg = arg.strip()
-            if arg == "reason" or "(" in arg:
+            if arg == "reason" or "(" in arg or arg == "decision.reason":
                 continue          # chosen above the call site, by name
             self.assertFalse(arg.startswith(('"', "'")),
                              f"record_drop called with the literal {arg}")
@@ -4481,6 +4418,12 @@ class TestCounters(unittest.TestCase):
         # shape as the `return` pattern above -- the name appears where the
         # DECISION is taken, not where the counter is bumped.
         named |= set(re.findall(r"reason = (DROP_\w+)", source))
+        # And the reasons a rule's decision gives, which the request loop
+        # spends as `decision.reason`: named where Policy.decide builds its
+        # Decision.
+        decide = (ROOT / "moatery" / "inspect_policy.py").read_text()
+        named |= {n for call in re.findall(r"Decision\(([^)]*)\)", decide)
+                  for n in re.findall(r"DROP_\w+", call)}
         self.assertEqual({getattr(egress_record, n) for n in named},
                          set(DROP_REASONS))
 
@@ -4490,53 +4433,53 @@ class TestCounters(unittest.TestCase):
         _, listener, _ = self._listener(hosts=["a.example", "b.example"],
                                         internal=["nas.internal"])
         lists = listener.status()["lists"]
-        self.assertEqual(lists["hosts"], ["a.example", "b.example"])
+        self.assertEqual(
+            lists["rules"],
+            [{"method": "*", "host": h, "path": "*", "action": "splice"}
+             for h in ("a.example", "b.example")])
+        self.assertEqual(lists["default"],
+                         {"action": "block", "status": 403})
         self.assertEqual(lists["internal_expected"], ["nas.internal"])
         self.assertEqual(lists["tls"], "splice")
 
-    def test_every_list_that_decides_something_is_reported(self):
-        """Two of these decide on their own -- `splice` exempts a host from
-        termination, `policy` decides individual requests. Reporting `hosts`
-        and `internal` alone answers 'what is this process enforcing' with a
-        subset, in the one file whose purpose is that the answer is not a
-        guess."""
+    def test_every_rule_and_what_it_decides_is_reported(self):
+        """Which names have rules is half the question; what the rules
+        decide -- a block's status, a credential's name -- is the half an
+        operator reads this file for. Reporting less answers 'what is this
+        process enforcing' with a subset, in the one file whose purpose is
+        that the answer is not a guess."""
         _, listener, _ = self._listener(
-            splice=("pinned.example",),
-            policy=(("api.example", ("GET",), ("/v1/*",)),))
+            "GET api.example /v1/* allow",
+            "POST api.example /v1/logs block 202",
+            hosts=(), tls="inspect", default="allow",
+            credentials={"api.example": "k"})
         lists = listener.status()["lists"]
-        self.assertEqual(lists["splice"], ["pinned.example"])
-        self.assertEqual(lists["policy"],
-                         [{"host": "api.example", "methods": ["GET"],
-                           "paths": ["/v1/*"], "credential": None}])
-
-    def test_the_reported_policy_carries_the_rules_and_not_just_the_names(self):
-        """Which hosts are governed is half the question; what they are
-        governed BY is the half an operator reads this file for. An entry
-        built with None, which no document can say, reports `["*"]`, the
-        document's own word for it, and not [], which means none."""
-        _, listener, _ = self._listener(
-            policy=(("api.example", None, ("/v1/*",)),))
-        entry, = listener.status()["lists"]["policy"]
-        self.assertEqual(entry["methods"], ["*"])
-        self.assertEqual(entry["paths"], ["/v1/*"])
+        self.assertEqual(
+            sorted(lists["rules"], key=lambda r: r["method"]),
+            [{"method": "GET", "host": "api.example", "path": "/v1/*",
+              "action": "allow"},
+             {"method": "POST", "host": "api.example", "path": "/v1/logs",
+              "action": "block", "status": 202}])
+        self.assertEqual(lists["default"], {"action": "allow"})
+        self.assertEqual(lists["credentials"], {"api.example": "k"})
 
     def test_the_lists_key_names_every_list_the_policy_holds(self):
-        """The drift guard for the three above: a list added to Policy and not
+        """The drift guard for the two above: a list added to Policy and not
         to `lists` is reported by nothing, and every existing assertion here
         still passes.
 
-        Derived from which fields HOLD a list rather than from Policy._fields
-        whole, so that a future scalar on Policy -- a timeout, a limit -- is
-        not dragged into a key that says `lists` on the tin. `tls` is named
-        separately for that reason: it is the mode the lists are read under,
-        which an operator needs beside them, and it is the one key here with no
-        list behind it.
+        Derived from which fields HOLD a tuple -- a list, or a rule -- rather
+        than from Policy._fields whole, so that a future scalar on Policy --
+        a timeout, a limit -- is not dragged into a key that says `lists` on
+        the tin. `tls` is named separately for that reason: it is the mode
+        the rules are read under, which an operator needs beside them, and
+        it is the one key here with no tuple behind it.
         """
         mod, listener, _ = self._listener()
         policy = listener.inspection.policy
         lists = {f for f in Policy._fields
                  if isinstance(getattr(policy, f), tuple)}
-        self.assertIn("policy", lists)      # the derivation found something
+        self.assertIn("rules", lists)      # the derivation found something
         self.assertEqual(set(listener.status()["lists"]), lists | {"tls"})
 
     def test_concurrency_reports_live_and_refused_together(self):
@@ -4575,19 +4518,20 @@ class TestCounters(unittest.TestCase):
             self.assertEqual(per_host[reason], {"named.example": 1}, reason)
 
     def test_the_reasons_an_operator_acts_on_by_name_are_the_ones_split(self):
-        """`not allowlisted` deliberately gets NO per-host map: the guest picks
-        those names, there is no bound on how many it invents, and the answer is
-        the allowlist itself rather than a list to read."""
+        """A block deliberately gets NO per-host map: the guest picks those
+        names, there is no bound on how many it invents, and what decided
+        each is in the record, with the method and path a name alone
+        lacks."""
         mod, listener, _ = self._listener()
-        self.assertNotIn(DROP_NOT_ALLOWLISTED, PER_HOST_REASONS)
-        self.assertNotIn(DROP_MISDIRECTED, PER_HOST_REASONS)
-        listener.inspection.counters.record_drop(DROP_NOT_ALLOWLISTED, "a.example")
-        self.assertNotIn(DROP_NOT_ALLOWLISTED,
-                         listener.status()["per_host"])
+        for reason in (DROP_BLOCKED, DROP_READINGS_SPLIT,
+                       DROP_CREDENTIAL_UNNAMED, DROP_MISDIRECTED):
+            self.assertNotIn(reason, PER_HOST_REASONS)
+        listener.inspection.counters.record_drop(DROP_BLOCKED, "a.example")
+        self.assertNotIn(DROP_BLOCKED, listener.status()["per_host"])
 
     def test_the_allowlisted_half_of_the_binding_rejection_is_named(self):
         """The key space is this workload's own file, so unlike the
-        un-allowlisted half there is no unbounded set of guest-chosen names --
+        unlisted half there is no unbounded set of guest-chosen names --
         and WHICH pair of names a client is coalescing is the whole question."""
         mod, listener, _ = self._listener()
         self.assertIn(DROP_MISDIRECTED_LISTED, PER_HOST_REASONS)
@@ -4601,7 +4545,7 @@ class TestCounters(unittest.TestCase):
         """A non-zero binding count is either an attack or a broken
         assumption about coalescing, and one bucket cannot say which. Both
         are counted, both under their own reason, and neither lands on a
-        policy figure."""
+        rule's figure."""
         mod, listener, _ = self._listener()
         listener.inspection.counters.record_drop(DROP_MISDIRECTED, "evil.example")
         listener.inspection.counters.record_drop(DROP_MISDIRECTED_LISTED,
@@ -4609,8 +4553,7 @@ class TestCounters(unittest.TestCase):
         reasons = listener.status()["drop_reasons"]
         self.assertEqual(reasons[DROP_MISDIRECTED], 1)
         self.assertEqual(reasons[DROP_MISDIRECTED_LISTED], 1)
-        self.assertEqual(reasons[DROP_NOT_ALLOWLISTED], 0)
-        self.assertEqual(reasons[DROP_NOT_PERMITTED], 0)
+        self.assertEqual(reasons[DROP_BLOCKED], 0)
 
     def test_both_binding_reasons_are_found_by_one_grep(self):
         """The `not HTTP` convention one tier earlier: an operator who greps
@@ -4622,7 +4565,7 @@ class TestCounters(unittest.TestCase):
             "the split reason must carry the original as its prefix")
 
     def test_the_splice_candidates_are_countable_per_host(self):
-        """The two reasons whose remedy is `tls = "splice"` on the workload."""
+        """The two reasons whose remedy is a splice rule for the host."""
         mod, listener, _ = self._listener()
         listener.inspection.counters.record_drop(DROP_CLIENT_CERT, "mtls.example")
         listener.inspection.counters.record_drop(DROP_NOT_HTTP, "pg.example")
@@ -4659,8 +4602,8 @@ class TestInternalAttribution(unittest.TestCase):
     """
 
     def _internal(self, internal=()):
-        return Policy(tls="splice", hosts=("host.example",),
-                      internal_expected=tuple(internal)).internal_expected
+        return _spliced(["host.example"])._replace(
+            internal_expected=tuple(internal)).internal_expected
 
     def test_a_name_resolving_into_private_space_is_an_internal_refusal(self):
         internal = self._internal()
@@ -4711,6 +4654,10 @@ class TestInternalAttribution(unittest.TestCase):
                 "upstream unreachable")
 
 
+_SPLICE_A = policy_document("* a.example * splice", tls="splice")
+_SPLICE_B = policy_document("* b.example * splice", tls="splice")
+
+
 class TestPolicyReload(unittest.TestCase):
     """A reload between accepts: the file read again and enforced from
     each connection's next decision, or the one enforced kept."""
@@ -4736,26 +4683,28 @@ class TestPolicyReload(unittest.TestCase):
         return json.loads(Path(self.status).read_text())
 
     def test_a_reload_is_enforced_and_its_digest_written(self):
-        listener = self._listener({"tls": "splice", "hosts": ["a.example"]})
-        text = self._write({"tls": "splice", "hosts": ["b.example"]})
+        listener = self._listener(_SPLICE_A)
+        text = self._write(_SPLICE_B)
         listener.reload_policy()
-        self.assertTrue(listener.inspection.policy.admits("b.example"))
-        self.assertFalse(listener.inspection.policy.admits("a.example"))
+        self.assertTrue(listener.inspection.policy.listed("b.example"))
+        self.assertFalse(listener.inspection.policy.listed("a.example"))
         status = self._status()
         self.assertEqual(status[INSPECT_DIGEST_KEY],
                          inspect_policy_digest(text))
-        self.assertEqual(status["lists"]["hosts"], ["b.example"])
+        self.assertEqual([r["host"] for r in status["lists"]["rules"]],
+                         ["b.example"])
         self.assertIn(f"policy reloaded from {self.path}: tls=splice "
-                      "hosts=1", self.out.getvalue())
+                      "default=block:403 rules=1 splice=1",
+                      self.out.getvalue())
 
     def test_what_does_not_load_leaves_the_policy_enforced(self):
         """A document that does not load, a change of `tls`, and a
         listener given no path: each is logged, and the status file still
         names the digest enforced."""
-        listener = self._listener({"tls": "splice", "hosts": ["a.example"]})
+        listener = self._listener(_SPLICE_A)
         before = listener.inspection.policy
         for doc, words in (("{", "Expecting"),
-                           ({"tls": "inspect", "hosts": []},
+                           (policy_document(tls="inspect"),
                             "its tls is 'inspect' and the one enforced "
                             "'splice', which only a restart changes")):
             with self.subTest(words):
@@ -4777,7 +4726,7 @@ class TestPolicyReload(unittest.TestCase):
         """A request relaying when the reload lands is let finish; the
         next one on the same connection is refused by the new document,
         and one it admits is let through."""
-        listener = self._listener({"tls": "splice", "hosts": ["a.example"]})
+        listener = self._listener(_SPLICE_A)
         record = os.path.join(self.dir, "requests.log")
         listener.inspection.record = egress_record.RequestLog(record)
         self.addCleanup(listener.inspection.record.close)
@@ -4796,7 +4745,7 @@ class TestPolicyReload(unittest.TestCase):
 
         def dial(addr, timeout=None):
             if addr[0] == "a.example":
-                self._write({"tls": "splice", "hosts": ["b.example"]})
+                self._write(_SPLICE_B)
                 listener.reload_policy()
             near, far = socket.socketpair()
             self.addCleanup(near.close)
@@ -4812,23 +4761,22 @@ class TestPolicyReload(unittest.TestCase):
         with open(record) as fh:
             lines = [json.loads(ln) for ln in fh]
         self.assertEqual([(ln["path"], ln["decision"]) for ln in lines],
-                         [("/1", "forward"), ("/2", "drop"),
-                          ("/3", "forward")])
+                         [("/1", "allowed"), ("/2", "blocked"),
+                          ("/3", "allowed")])
 
     def test_a_request_is_decided_by_one_document(self):
         """A reload landing between a request's questions does not answer
         the rest from the new document: here the new one allows only POST,
-        and the GET the old admitted is still forwarded."""
-        listener = self._listener({"tls": "inspect", "hosts": ["a.example"]})
-        self._write({"tls": "inspect", "policy": [
-            {"host": "a.example", "methods": ["POST"], "paths": ["*"]}]})
+        and the GET the old allowed is still forwarded."""
+        listener = self._listener(policy_document("* a.example * allow"))
+        self._write(policy_document("POST a.example * allow"))
         narrowed = load_policy(self.path)
         insp = listener.inspection
 
         class Swapping(Policy):
-            def admits(self, host):
+            def decide(self, method, host, path):
                 insp.policy = narrowed
-                return super().admits(host)
+                return super().decide(method, host, path)
 
         insp.policy = Swapping(*insp.policy)
         log, _sent, dialled = _serve_with(
@@ -4876,7 +4824,7 @@ class TestStatusFile(unittest.TestCase):
     def _listener(self, path):
         mod = _mod()
         return mod, Listener(
-            [], io.StringIO(), policy=Policy(tls="splice", hosts=()),
+            [], io.StringIO(), policy=make_policy(tls="splice"),
             status_path=path)
 
     def test_it_writes_the_counters(self):
@@ -4906,7 +4854,7 @@ class TestStatusFile(unittest.TestCase):
     def test_the_failure_is_logged_rather_than_swallowed_silently(self):
         out = io.StringIO()
         listener = Listener(
-            [], out, policy=Policy(tls="splice", hosts=()),
+            [], out, policy=make_policy(tls="splice"),
             status_path=os.path.join(self.dir, "no", "such", "status.json"))
         listener.write_status()
         self.assertIn("could not write", out.getvalue())
@@ -4920,7 +4868,7 @@ class TestStatusFile(unittest.TestCase):
         instead."""
         out = io.StringIO()
         listener = Listener(
-            [], out, policy=Policy(tls="splice", hosts=()),
+            [], out, policy=make_policy(tls="splice"),
             status_path=self.path)
         listener.status = lambda: {"a_later_rungs_counter": object()}
         listener.write_status()   # must not raise
@@ -5181,7 +5129,7 @@ class TestCallerIdentity(unittest.TestCase):
         snap = listener.status()
         self.assertEqual(snap["drop_reasons"][DROP_FOREIGN_CALLER], 1)
         self.assertEqual(snap["suspects"], 1)
-        self.assertEqual(snap["dispositions"]["dropped"], 1)
+        self.assertEqual(snap["dispositions"]["blocked"], 1)
 
     def test_the_workloads_own_uid_is_admitted(self):
         """The listener runs as _wl-<name>, so its own uid IS the workload's."""

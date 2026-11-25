@@ -14,6 +14,10 @@ import os
 import threading
 import time
 
+from .inspect_document import (
+    DROP_BLOCKED, DROP_CREDENTIAL_UNNAMED, DROP_READINGS_SPLIT,
+)
+
 
 # The fields that join a journal line to its record line: `id` per
 # connection and `req` its request ordinal. `peer=` cannot do it, since a
@@ -32,8 +36,9 @@ def format_endpoint(addr):
 # constants, never literals, and a reason added here is one the counters
 # pre-seed. DROP_REASONS is the whole set, for anything filtering the record
 # to validate against: the guest is told only the status, so `reason` is the
-# only place one refusal is told from another.
-DROP_NOT_ALLOWLISTED = "not allowlisted"
+# only place one refusal is told from another. The three a rule's decision
+# gives are inspect_document's: DROP_BLOCKED (a block, `default`'s
+# included), DROP_READINGS_SPLIT and DROP_CREDENTIAL_UNNAMED.
 # A ClientHello that could not be read, three ways: the bytes are not
 # TLS, they are and do not parse, or they stopped arriving. And one read
 # whole that names no server.
@@ -58,17 +63,16 @@ DROP_TIMED_OUT = "timed out"
 DROP_UNVERIFIED = "upstream certificate unverified"
 DROP_CLIENT_CERT = "upstream wants a client certificate"
 DROP_MISDIRECTED = "host does not match the server name"
-# The same, for a name that is allowlisted: usually a client coalescing two
-# names it was given, where the unlisted one is a guest reaching for a name
-# it was not. Both begin with the same words, so one grep finds both.
+# The same, for a name a rule names: usually a client coalescing two names
+# it was given, where the unlisted one is a guest reaching for a name it
+# was not. Both begin with the same words, so one grep finds both.
 DROP_MISDIRECTED_LISTED = "host does not match the server name (allowlisted)"
 DROP_THROTTLED = "mint rationed"
 DROP_MINT_FAILED = "could not mint a leaf"
 DROP_NOT_HTTP = "not HTTP"
-# The same, on a host a `policy` entry names: its remedy also deletes the
-# entry, since a host cannot be in both `splice` and `policy`.
-DROP_NOT_HTTP_POLICY = "not HTTP (policy entry)"
-DROP_NOT_PERMITTED = "not permitted by policy"
+# The same, on a name some rule has as its exact host: its remedy also
+# deletes that rule, since a splice is refused beside it.
+DROP_NOT_HTTP_POLICY = "not HTTP (named by a rule)"
 # The dial to this workload's broker failed: a unit on this host, not the
 # provider, and so not DROP_UNREACHABLE.
 DROP_BROKER_UNREACHABLE = "credential broker unreachable"
@@ -85,7 +89,9 @@ DROP_FILTER_UNAVAILABLE = "filter unavailable"
 DROP_NOT_FILTERABLE = "request not filterable"
 
 DROP_REASONS = (
-    DROP_NOT_ALLOWLISTED,
+    DROP_BLOCKED,
+    DROP_READINGS_SPLIT,
+    DROP_CREDENTIAL_UNNAMED,
     DROP_NOT_TLS,
     DROP_HELLO_MALFORMED,
     DROP_HELLO_INCOMPLETE,
@@ -107,7 +113,6 @@ DROP_REASONS = (
     DROP_MINT_FAILED,
     DROP_NOT_HTTP,
     DROP_NOT_HTTP_POLICY,
-    DROP_NOT_PERMITTED,
     DROP_BROKER_UNREACHABLE,
     DROP_ECH_SPLICED,
     DROP_FILTER_REFUSED,
@@ -118,11 +123,10 @@ DROP_REASONS = (
 )
 
 # The reasons that also get a per-host figure: those an operator fixes by
-# naming a host, where the names come off the workload's own lists. The
-# rest are keyed by names the guest invents (a wildcard entry bounds
-# nothing), or, for `not permitted`, need the method and path that only the
-# record has. Every per-host map is bounded, since its keys can be guest
-# input.
+# naming a host, where the names come off the workload's own rules. The
+# rest are keyed by names the guest invents (a pattern bounds nothing), or,
+# for a block, need the method and path that only the record has. Every
+# per-host map is bounded, since its keys can be guest input.
 PER_HOST_REASONS = (
     DROP_INTERNAL,
     DROP_MISDIRECTED_LISTED,
@@ -136,7 +140,7 @@ PER_HOST_REASONS = (
 # The reasons that no client following its own configuration produces,
 # so each is worth a look whatever the policy says: something other than
 # TLS on the TLS port, a hello no TLS library writes, a connection to an
-# address rather than a name, a session reused for a name on no list, a
+# address rather than a name, a session reused for a name no rule names, a
 # caller that is not this workload. The journal marks each `suspect=yes`
 # and the status file sums them as `suspects`.
 SUSPECT_REASONS = (
@@ -178,16 +182,21 @@ NOTE_KINDS = (
 # The record's field names. `credential` is the name of the credential a
 # request was brokered with, never the material; it is what explains why
 # `upstream`, the address actually dialled, is the broker's. `filter` is
-# what a request filter decided, null where none did.
+# what a request filter decided, null where none did. `rule` is the name of
+# the rule that decided, or `default`, and null where no rule was asked;
+# `rule_split` the one that decided an encoded slash's other reading, where
+# another did.
 RECORD_FIELDS = (
     LOG_ID_FIELD, LOG_REQ_FIELD, "ts", "plane", "mode", "host", "method",
     "path", "query", "http", "decision", "reason", "status", "upstream",
-    "credential", "duration_ms", "filter", "filter_ms",
+    "credential", "duration_ms", "filter", "filter_ms", "rule",
+    "rule_split",
 )
 
-# The journal's own verbs. Whether the guest was told is `status` being
-# non-null, so there is no third value for it.
-RECORD_DECISIONS = ("forward", "drop")
+# `blocked` is every refusal, with the status the guest was told, null
+# where it was told nothing; `spliced` a connection relayed undecrypted;
+# `allowed` everything else that went upstream.
+RECORD_DECISIONS = ("allowed", "blocked", "spliced")
 
 # What the listener did with the connection: `forward` a cleartext request,
 # `terminate` a request inside a session this process completed, and
@@ -349,7 +358,7 @@ class RequestLog:
                     # Ends the torn line, so a reader loses it alone
                     # rather than it and this one joined.
                     data = b"\n" + data
-                refusal = record.get("decision") == "drop"
+                refusal = record.get("decision") == "blocked"
                 cap = self._drop_max_bytes if refusal else self._max_bytes
                 over = self._size + len(data) > cap
                 if not over:

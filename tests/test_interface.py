@@ -21,12 +21,11 @@ from pathlib import Path
 
 from moatery.egress_mint import mint_ca
 from moatery.egress_record import DROP_REASONS, NOTE_KINDS, SUSPECT_REASONS
-from moatery.inspect_document import VmPolicyEntry
 from moatery.inspect_listener import Listener, build_minter
-from moatery.inspect_policy import Policy
 from moatery.resolve_policy import Policy as ResolvePolicy
 from moatery.resolve_serve import Counters, emit_status
 from tests import REPO_ROOT
+from tests.policy_document import policy as rules_policy
 
 INTERFACE = Path(REPO_ROOT) / "docs" / "INTERFACE.md"
 LOGGING = Path(REPO_ROOT) / "docs" / "LOGGING.md"
@@ -64,7 +63,7 @@ class TestPublishedInterface(unittest.TestCase):
         """A parser that found nothing would pass the check below."""
         names = published()
         self.assertIn("moatery.egress_ca", names)
-        self.assertIn("patterns_overlap", names["moatery.inspect_document"])
+        self.assertIn("matching_rules", names["moatery.inspect_document"])
         self.assertGreater(sum(map(len, names.values())), 40)
 
     def test_every_published_name_is_defined(self):
@@ -89,9 +88,9 @@ class TestPublishedStatusPaths(unittest.TestCase):
     def _written(self):
         state = self.tmp / "state"
         mint_ca("demo", state)
-        policy = Policy(tls="inspect", hosts=("pypi.org",), policy=(
-            VmPolicyEntry("api.example.com", ("POST",), ("/v1/messages",),
-                          credential="example"),))
+        policy = rules_policy(
+            "* pypi.org * allow", "POST api.example.com /v1/messages allow",
+            credentials={"api.example.com": "example"})
         status = self.tmp / "status.json"
         listener = Listener([], io.StringIO(), policy=policy,
                             status_path=str(status),

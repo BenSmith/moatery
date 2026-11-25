@@ -81,32 +81,38 @@ def enroll(home, moathut):
     print("Host OAuth token sealed; host login unchanged.")
 
 
+# Copilot's experiment hosts: one beside each tier's API.
+EXPERIMENTS = ("exp.githubcopilot.com", *(
+    "exp." + host.split(".", 1)[1] for host in PROVIDERS
+    if host != "api.githubcopilot.com"))
+
+
+def _allow(method, host, paths):
+    return [{"method": method, "host": host, "path": path,
+             "action": "allow"} for path in paths]
+
+
 def policy():
-    entries = [{
-        "host": "api.github.com", "methods": ["GET"],
-        "paths": ["/user", "/copilot_internal/user",
-                  "/copilot_internal/managed_settings",
-                  "/copilot_internal/content_exclusion",
-                  "/copilot_internal/team_customizations",
-                  "/copilot/mcp_registry",
-                  "/repos/github/copilot-cli/releases",
-                  "/repos/github/copilot-cli/releases/latest"],
-        "credential": "copilot",
-    }]
+    rules = _allow("GET", "api.github.com", (
+        "/user", "/copilot_internal/user",
+        "/copilot_internal/managed_settings",
+        "/copilot_internal/content_exclusion",
+        "/copilot_internal/team_customizations",
+        "/copilot/mcp_registry",
+        "/repos/github/copilot-cli/releases",
+        "/repos/github/copilot-cli/releases/latest"))
     for host in PROVIDERS:
-        entries.extend((
-            {"host": host, "methods": ["GET"],
-             "paths": ["/meta", "/models", "/responses",
-                       "/agents/swe/internal/memory/v0/enabled"],
-             "credential": "copilot"},
-            {"host": host, "methods": ["POST"],
-             "paths": ["/responses", "/chat/completions",
-                       "/v1/messages", "/mcp/readonly"],
-             "credential": "copilot"},
-        ))
-    return {"hosts": ["github.com", "*.githubusercontent.com",
-                      "exp.githubcopilot.com", "exp.*.githubcopilot.com"],
-            "policy": entries}
+        rules += _allow("GET", host, (
+            "/meta", "/models", "/responses",
+            "/agents/swe/internal/memory/v0/enabled"))
+        rules += _allow("POST", host, (
+            "/responses", "/chat/completions", "/v1/messages",
+            "/mcp/readonly"))
+    for host in ("github.com", "*.githubusercontent.com", *EXPERIMENTS):
+        rules += _allow("*", host, ("*",))
+    return {"default": {"action": "block"}, "rules": rules,
+            "credentials": {host: "copilot"
+                            for host in ("api.github.com", *PROVIDERS)}}
 
 
 def version_matches(binary):

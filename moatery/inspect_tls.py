@@ -2,14 +2,16 @@
 inspect_tls: the TLS plane -- peek, match, then splice or terminate.
 
 A connection on 443 has its ClientHello peeked and its server name matched
-against the workload's policy. Under `tls = "splice"` the connection is then
-relayed byte for byte, hello included, and nothing inside it is seen. Under
-`tls = "inspect"` (the default) this process completes the guest's handshake
-with a leaf from the workload's CA, opens its own verified session to the
-origin, and authorises each request inside with the cleartext plane's loop.
+against the workload's rules. A name a splice rule decides is relayed byte
+for byte, hello included, and nothing inside it is seen; under
+`tls = "splice"` every name is. Otherwise (the default, `tls = "inspect"`)
+this process completes the guest's handshake with a leaf from the
+workload's CA, opens its own verified session to the origin where some
+request could be allowed, and decides each request inside with the
+cleartext plane's loop.
 
 Every refusal on a terminated connection is delivered through a completed
-handshake, as a 403 or 502 with the status phrase alone. A failed handshake
+handshake, as a status with its phrase alone. A failed handshake
 would look to the guest like the host being down; the reason goes to the
 journal.
 """
@@ -22,7 +24,7 @@ from .egress_ca import LeafRefused
 from .egress_mint import MintFailed, MintThrottled
 from .egress_plane import TLS
 from .egress_record import (
-    DROP_ECH_SPLICED, DROP_MINT_FAILED, DROP_NOT_ALLOWLISTED, DROP_NOT_HTTP,
+    DROP_BLOCKED, DROP_ECH_SPLICED, DROP_MINT_FAILED, DROP_NOT_HTTP,
     DROP_HELLO_INCOMPLETE, DROP_HELLO_MALFORMED, DROP_NOT_HTTP_POLICY,
     DROP_NOT_TLS, DROP_NO_SNI, DROP_RELAY_FAILED, DROP_THROTTLED, NOTE_ECH,
     NOTE_H2_ONLY, Record,
@@ -32,6 +34,7 @@ from . import egress_relay
 from .egress_upstream import UPSTREAM_ALPN, dial_failure_reason, tls_failure
 from .http_framing import (
     RequestUnreadable, _Stream, drain, is_http_request_start, send_response,
+    status_phrase,
 )
 from .http_request import parse_request
 from .http_target import SCHEME_HTTPS
@@ -82,16 +85,17 @@ def serve_tls(insp, conn, where):
                   mode="terminate")
         return
     host = normalize_hostname(hello.server_name)
-    allowed = policy.admits(host)
-    insp.counters.record_hello(hello, allowed)
-    # The allowlist first: a `splice` pattern can cover names no list
-    # admits, and those are refused like any other denial, by a bump.
-    if inspect and not (allowed and policy.splices(host)):
-        _serve_tls_inspect(insp, conn, where, host, allowed, hello,
-                           policy)
+    insp.counters.record_hello(hello, policy.listed(host))
+    # Under `tls = "splice"` every rule is of a whole name, so one always
+    # decides; under inspect a splice rule is the one way to be spliced.
+    sole = policy.sole(host)
+    if inspect and (sole is None or sole.action != "splice"):
+        _serve_tls_inspect(insp, conn, where, host, sole, hello, policy)
         return
-    if not allowed:
-        insp.drop(where, DROP_NOT_ALLOWLISTED, host=host, mode="splice")
+    if sole.action == "block":
+        # No CA to answer with: closed, as nothing was decrypted.
+        insp.drop(where, DROP_BLOCKED, host=host, mode="splice",
+                  rule=sole.name)
         return
     # The name checked is the hello's outer one. Under ECH the front serves
     # the inner one, which a splice never opens; GREASE and real ECH are
@@ -122,10 +126,11 @@ def serve_tls(insp, conn, where):
         # the origin completes its handshake with the guest's own bytes.
         insp.counters.record_splice()
         insp.log(f"splice {where} host={host}"
-                 f"{' per-host' if inspect else ''}{_offer(hello)}")
+                 f"{' per-host' if inspect else ''}{_offer(hello)}"
+                 f" rule={quoted(sole.name)}")
         rec = Record(insp.record, where, "splice", host=host)
         rec.dialled(upstream)
-        rec.set(decision="forward")
+        rec.set(decision="spliced", rule=sole.name)
         try:
             relay(conn, upstream)
         finally:
@@ -141,49 +146,54 @@ def _offer(hello):
     return f" alpn={quoted(','.join(hello.alpn))}"
 
 
-def _serve_tls_inspect(insp, conn, where, host, allowed, hello, policy):
+def _serve_tls_inspect(insp, conn, where, host, sole, hello, policy):
     """Terminate one connection: decide, dial, mint, handshake, serve.
 
-    The origin is dialled before the guest's handshake, so a host that
-    cannot be reached costs a leaf only to carry the refusal.
+    `sole` is the rule deciding every request to the name, or None. A
+    block is bumped with its status. Otherwise the origin is dialled
+    before the guest's handshake, where some request could be allowed, so
+    a host that cannot be reached costs a leaf only to carry the refusal.
     """
     if "h2" in hello.alpn and "http/1.1" not in hello.alpn:
         insp.note(where, NOTE_H2_ONLY,
                   f"the client offered {','.join(hello.alpn)} and not "
                   f"http/1.1, and {host} is served HTTP/1.1 alone, so the "
                   f"handshake selects no protocol and the client will "
-                  f"likely fail. A gRPC client, most likely: splice {host}, "
-                  f"where its h2 runs end to end and the host is checked by "
-                  f"name alone, or use the client's REST transport",
+                  f"likely fail. A gRPC client, most likely: write a splice "
+                  f"rule for {host}, where its h2 runs end to end and the "
+                  f"host is checked by name alone, or use the client's REST "
+                  f"transport",
                   host=host)
     upstream = None
-    refusal = None            # (drop reason, status, phrase, journal text)
+    refusal = None     # (drop reason, status, phrase, journal text, rule)
     # A brokered host's requests go to the broker, per request, so the
     # origin is not dialled here: that would make its reachability and
-    # certificate a condition of requests that never reach it.
-    brokered = allowed and policy.credential_for(host) is not None
-    if not allowed:
-        refusal = (DROP_NOT_ALLOWLISTED, 403, "Forbidden",
-                   (f"{host} matches no `hosts` pattern and no `policy` "
-                    f"entry"))
-    elif brokered:
+    # certificate a condition of requests that never reach it. Nor is one
+    # no request to could be allowed.
+    allowable = policy.may_allow(host)
+    if sole is not None and sole.action == "block":
+        refusal = (DROP_BLOCKED, sole.status, status_phrase(sole.status),
+                   f"every request to {host} is blocked by "
+                   + ("default" if sole.default else f"rule {sole.name}"),
+                   sole.name)
+    elif not allowable or policy.credential_for(host) is not None:
         pass
     else:
         try:
             upstream = insp.upstream.dial_tls(host)
         except ssl.SSLError as exc:
             reason, text = tls_failure(host, exc)
-            refusal = (reason, 502, "Bad Gateway", text)
+            refusal = (reason, 502, "Bad Gateway", text, None)
         except OSError as exc:
             reason = dial_failure_reason(
                 host, policy.internal_expected)
             refusal = (reason, 502, "Bad Gateway",
-                       f"{host} could not be reached: {exc}")
+                       f"{host} could not be reached: {exc}", None)
     leaf = None
     try:
-        # `denied` picks the cache: only names the policy refused go in the
-        # denial set, which is the one a flood can fill.
-        leaf = insp.minter.leaf(host, denied=not allowed)
+        # `denied` picks the cache: only names no request to could be
+        # allowed go in the denial set, which is the one a flood can fill.
+        leaf = insp.minter.leaf(host, denied=not allowable)
     except MintThrottled:
         # With no leaf nothing legible can be sent, so this one closes.
         insp.drop(where, DROP_THROTTLED, "the leaf bucket is empty",
@@ -228,9 +238,9 @@ def _serve_tls_inspect(insp, conn, where, host, allowed, hello, policy):
                  f"at all because its trust store is embedded in the image "
                  f"and it reads none of the CA environment variables -- a "
                  f"JVM, or anything on rustls. For (2) there is no CA "
-                 f"route to fix: add {host} to the `splice` list "
-                 f"so the connection is spliced rather than terminated, or "
-                 f"change the image", host=host, mode="terminate")
+                 f"route to fix: write a splice rule for {host} so the "
+                 f"connection is spliced rather than terminated, or change "
+                 f"the image", host=host, mode="terminate")
         if upstream is not None:
             upstream.sock.close()
         return
@@ -238,10 +248,11 @@ def _serve_tls_inspect(insp, conn, where, host, allowed, hello, policy):
     # connection.
     try:
         if refusal is not None:
-            reason, status, phrase, text = refusal
+            reason, status, phrase, text, rule = refusal
             insp.counters.record_bump()
             insp.drop(where, reason, text, host=host, mode="terminate",
-                      answered=status, verb="bump", status=status)
+                      answered=status, verb="bump", status=status,
+                      rule=rule)
             _bump_answer(tls_conn, status, phrase)
             return
         insp.counters.record_termination()
@@ -310,8 +321,9 @@ def _is_http(insp, client, conn, where, host):
     """Whether this terminated connection is speaking HTTP. Closed if not.
 
     Closed rather than answered, since an HTTP response means nothing to
-    another protocol. A host named by a `policy` entry is counted apart,
-    because its remedy also deletes the entry.
+    another protocol. A name some rule has as its exact host is counted
+    apart, because its remedy also deletes that rule: a splice is refused
+    beside it.
     """
     conn.settimeout(egress_relay.CONNECTION_TIMEOUT)
     start = client.peek_start(
@@ -320,18 +332,18 @@ def _is_http(insp, client, conn, where, host):
         # Undecided, b"" included, goes to the request loop, which already
         # handles a close, a timeout and a 400.
         return True
-    if insp.policy.governs(host):
+    if insp.policy.named(host):
         insp.drop(
             where, DROP_NOT_HTTP_POLICY,
             f"this session was terminated and {start[:8]!r} does not begin "
-            f"a request line, so the `policy` entry for {host} never ran "
-            f"and never will. Either the host does not belong in `policy` "
-            f"at all, or it needs a `splice` entry AND that `policy` entry "
-            f"deleted -- a host cannot be in both",
+            f"a request line, so the rules for {host} never ran and never "
+            f"will. If it needs to keep end-to-end TLS, replace them with "
+            f"one splice rule for {host}: a splice is refused beside "
+            f"another rule for its name",
             host=host, mode="terminate")
         return False
     insp.drop(where, DROP_NOT_HTTP,
               f"this session was terminated and {start[:8]!r} does not "
-              f"begin a request line. Add {host} to the `splice` list if it "
+              f"begin a request line. Write a splice rule for {host} if it "
               f"needs to keep end-to-end TLS", host=host, mode="terminate")
     return False

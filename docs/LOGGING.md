@@ -72,22 +72,23 @@ Every reason, as the journal, the record and `drop_reasons` spell it:
 
 | reason | |
 |---|---|
-| `not allowlisted` | the name is on no list |
-| `not permitted by policy` | the host's `policy` entries refuse this method or path |
+| `blocked by rule` | a `block` rule decided it, or `default`; `rule=` names which, and the guest was answered the rule's status |
+| `path readings decided differently` | the two readings of an encoded slash were decided by rules that disagree, so neither decides; answered 403 ([POLICY.md](POLICY.md), "Encoded slashes") |
+| `brokered host allowed by a pattern` | a request to a name in `credentials` was allowed only by a pattern or `default`, which never carries its key; answered 403 |
 | `not TLS` | the TLS port was sent something else (suspect) |
 | `malformed ClientHello` | a hello no TLS library writes, or a server name with a character or an empty label no name has (suspect) |
 | `ClientHello incomplete` | the hello did not arrive whole: closed, cut short or too slow |
 | `no server name` | the hello names no server: a connection to an address (suspect) |
 | `ECH on a spliced connection` | a hello that would be spliced carries ECH, so the name it was spliced on may not be the real one |
-| `host does not match the server name` | a request inside a session named a host on no list (suspect) |
-| `host does not match the server name (allowlisted)` | the same for a listed host: usually a client reusing one connection for two names |
-| `not HTTP`, `not HTTP (policy entry)` | a terminated session did not carry HTTP; the host needs `splice` |
+| `host does not match the server name` | a request inside a session named a host no rule names (suspect) |
+| `host does not match the server name (allowlisted)` | the same for a host a rule names: usually a client reusing one connection for two names |
+| `not HTTP`, `not HTTP (named by a rule)` | a terminated session did not carry HTTP; the host needs a `splice` rule |
 | `unreadable request` | a request head this relay does not read, such as a path whose encoded slash makes a dot segment ([POLICY.md](POLICY.md), "Encoded slashes") |
 | `internal destination` | the dial failed and the name resolves to a private address the policy does not expect: most likely the host's rule refused it ([DESIGN.md](DESIGN.md), "Private addresses") |
 | `upstream unreachable`, `timed out` | the network, either end |
 | `relay failed` | the network, either end, or an origin's answer this relay does not pass on, such as a header that frames the body only for a parser that trims it, answered 502; the line's text says which |
 | `upstream certificate unverified` | the origin's certificate did not verify |
-| `upstream wants a client certificate` | the host needs `splice` |
+| `upstream wants a client certificate` | the host needs a `splice` rule |
 | `credential broker unreachable` | the request needs a key and the broker did not answer; nothing was sent |
 | `refused by filter` | the host's request filter exited 77; `filter_reason=` has its reason, and nothing was sent |
 | `filter failed` | the filter exited with neither 0 nor 77, was killed by a signal, wrote past the cap, or could not be run; answered 502, and nothing was sent |

@@ -29,9 +29,13 @@ from pathlib import Path
 from unittest import mock
 
 from tests import REPO_ROOT, load_script
+from tests.policy_document import policy_document
 from tests.test_quadlet_example import _ruleset
 
-from moatery.egress_record import DROP_MISDIRECTED
+from moatery.egress_record import (
+    DROP_BLOCKED, DROP_CREDENTIAL_UNNAMED, DROP_MISDIRECTED,
+    DROP_READINGS_SPLIT,
+)
 from moatery.inspect_document import INSPECT_DIGEST_KEY, inspect_policy_digest
 from moatery.inspect_document import RequestFilter, RequestFilters
 from moatery.inspect_policy import load_policy
@@ -70,10 +74,17 @@ def _credential(id="anthropic", hosts=("api.anthropic.com",),
                       f"moatery-placeholder-{id}")
 
 
-def _policy(case, entries, hosts=()):
+def _policy(case, *rules, **document):
+    """The policy those rules make, written and loaded as the inspector
+    loads it."""
     path = Path(case.enterContext(tempfile.TemporaryDirectory())) / "p.json"
-    path.write_text(json.dumps({"hosts": list(hosts), "policy": entries}))
+    path.write_text(json.dumps(policy_document(*rules, **document)))
     return load_policy(path)
+
+
+def _document(*rules, **document):
+    """A policy document's text, as a writer renders it."""
+    return json.dumps(policy_document(*rules, **document))
 
 
 def _keys(text, key):
@@ -645,60 +656,55 @@ class TestCredentials(unittest.TestCase):
                     self.assertRaisesRegex(CredentialError, words):
                 self._describe(**over)
 
-    def _brokering(self, entries, *held):
+    def _brokering(self, credentials, *held):
         held = {c.id: c for c in held}
 
         def load(credential):
             if credential not in held:
                 raise CredentialError(f"no credential {credential}")
             return held[credential]
-        return brokering(_policy(self, entries, ["pypi.org"]), load)
+        rules = [f"* {host} /v1/* allow" for host in credentials]
+        return brokering(_policy(self, "* pypi.org * allow", *rules,
+                                 credentials=credentials), load)
 
     def test_a_policy_with_no_credential_has_no_broker(self):
-        self.assertIsNone(self._brokering(
-            [{"host": "api.x.com", "methods": ["*"], "paths": ["*"]}]))
+        self.assertIsNone(self._brokering({}))
 
-    def test_the_broker_holds_what_the_policy_brokers_among_its_hosts(self):
+    def test_the_broker_holds_the_names_the_policy_gives_each(self):
         a = _credential("a", ["api.a.com", "up.a.com"], "A")
         b = _credential("b", ["api.b.com"], "B")
-        broker = self._brokering([
-            {"host": "*.a.com", "methods": ["*"], "paths": ["/v1/*"],
-             "credential": "a"},
-            {"host": "api.b.com", "methods": ["*"], "paths": ["*"],
-             "credential": "b"}], a, b)
+        broker = self._brokering({"up.a.com": "a", "api.b.com": "b",
+                                  "api.a.com": "a"}, a, b)
         self.assertEqual(broker.hosts, (("api.a.com", "a"),
-                                        ("up.a.com", "a"),
-                                        ("api.b.com", "b")))
+                                        ("api.b.com", "b"),
+                                        ("up.a.com", "a")))
         self.assertEqual(broker.credentials, (a, b))
 
-    def test_a_host_the_credential_does_not_name_is_refused(self):
+    def test_a_name_the_credential_does_not_name_is_refused(self):
         with self.assertRaisesRegex(CredentialError, "for api.a.com only"):
-            self._brokering([{"host": "evil.example", "methods": ["*"],
-                              "paths": ["*"], "credential": "a"}],
+            self._brokering({"evil.example": "a"},
                             _credential("a", ["api.a.com"]))
 
-    def test_a_credential_an_earlier_entry_takes_every_host_of(self):
-        a = _credential("a", ["api.x.com"], "A")
-        b = _credential("b", ["api.x.com"], "B")
-        with self.assertRaisesRegex(CredentialError, "earlier entry"):
-            self._brokering([{"host": "api.x.com", "methods": ["*"],
-                              "paths": ["*"], "credential": "a"},
-                             {"host": "api.x.com", "methods": ["*"],
-                              "paths": ["*"], "credential": "b"}], a, b)
+    def test_a_name_is_one_of_its_hosts_exactly(self):
+        """A credential for api.a.com is not one for its subdomains."""
+        with self.assertRaisesRegex(CredentialError, "for api.a.com only"):
+            self._brokering({"x.api.a.com": "a"},
+                            _credential("a", ["api.a.com"]))
+
+    def test_a_credential_given_only_some_of_its_hosts(self):
+        a = _credential("a", ["api.a.com", "up.a.com"], "A")
+        broker = self._brokering({"api.a.com": "a"}, a)
+        self.assertEqual(broker.hosts, (("api.a.com", "a"),))
 
     def test_two_credentials_may_not_set_one_variable(self):
         with self.assertRaisesRegex(CredentialError, "both set K"):
-            self._brokering([{"host": "api.a.com", "methods": ["*"],
-                              "paths": ["*"], "credential": "a"},
-                             {"host": "api.b.com", "methods": ["*"],
-                              "paths": ["*"], "credential": "b"}],
+            self._brokering({"api.a.com": "a", "api.b.com": "b"},
                             _credential("a", ["api.a.com"], "K"),
                             _credential("b", ["api.b.com"], "K"))
 
     def test_an_unknown_credential_is_refused(self):
         with self.assertRaisesRegex(CredentialError, "no credential a"):
-            self._brokering([{"host": "api.a.com", "methods": ["*"],
-                              "paths": ["*"], "credential": "a"}])
+            self._brokering({"api.a.com": "a"})
 
 
 class TestBrokerUnits(unittest.TestCase):
@@ -892,84 +898,118 @@ class TestRules(unittest.TestCase):
 
 
 class TestAllowDocument(unittest.TestCase):
-    """allow widens and never narrows: whatever the policy permitted, the
-    new one permits too, and it permits what was asked."""
+    """allow writes an allow rule for each method and path asked, and
+    edits no other: whatever the policy allowed, the new one allows
+    too, and it allows what was asked."""
 
-    DOC = {"tls": "inspect", "hosts": ["pypi.org", "*.github.com"],
-           "splice": [],
-           "policy": [{"host": "api.x", "methods": ["POST"],
-                       "paths": ["/v1/*"], "credential": "k"},
-                      {"host": "api.y", "methods": ["GET"], "paths": ["*"]}]}
+    DOC = policy_document("* pypi.org * allow", "* *.github.com * allow",
+                          "POST api.x /v1/* allow", "GET api.y * allow",
+                          "POST api.y /x block",
+                          credentials={"api.x": "k"})
 
     def _load(self, doc):
         path = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (path / "p.json").write_text(document.dumps(doc))
         return load_policy(path / "p.json")
 
-    def _allow(self, host, methods=(), paths=()):
-        before = self._load(self.DOC)
-        doc = document.allow(self.DOC, before, document.host_name(host),
+    def _allow(self, host, methods=(), paths=(), doc=None):
+        doc = doc or self.DOC
+        before = self._load(doc)
+        doc = document.allow(doc, before, document.host_name(host),
                              methods, paths)
         if doc is None:
             return None, before
         after = self._load(doc)
-        for probe in (("pypi.org", "GET", "/x"), ("a.github.com", "PUT", "/"),
-                      ("api.x", "POST", "/v1/m"), ("api.y", "GET", "/z")):
+        for probe in (("GET", "pypi.org", "/x"), ("PUT", "a.github.com", "/"),
+                      ("POST", "api.x", "/v1/m"), ("GET", "api.y", "/z")):
             with self.subTest(still=probe):
-                self.assertTrue(after.permits(*probe))
+                self.assertFalse(after.decide(*probe).blocked)
         return doc, after
 
-    def test_a_new_host_is_listed(self):
+    def _rules(self, doc):
+        return [(r["method"], r["host"], r["path"], r["action"])
+                for r in doc["rules"]]
+
+    def test_a_new_host_is_a_rule_of_every_method_and_path(self):
         doc, after = self._allow("Example.COM.")
-        self.assertEqual(doc["hosts"][-1], "example.com")
-        self.assertEqual(doc["policy"], self.DOC["policy"])
-        self.assertTrue(after.permits("example.com", "DELETE", "/any"))
+        self.assertEqual(self._rules(doc)[-1],
+                         ("*", "example.com", "*", "allow"))
+        self.assertEqual(self._rules(doc)[:-1], self._rules(self.DOC))
+        self.assertFalse(after.decide("DELETE", "example.com",
+                                      "/any").blocked)
 
-    def test_a_new_host_with_a_method_or_path_is_an_entry(self):
-        doc, after = self._allow("example.com", ["get"], ["/a/*"])
-        self.assertEqual(doc["policy"][-1], {"host": "example.com",
-                                             "methods": ["GET"],
-                                             "paths": ["/a/*"]})
-        self.assertTrue(after.permits("example.com", "GET", "/a/b"))
-        self.assertFalse(after.permits("example.com", "POST", "/a/b"))
+    def test_a_rule_for_each_method_and_path(self):
+        doc, after = self._allow("example.com", ["get", "post"],
+                                 ["/a/*", "/b"])
+        self.assertEqual(self._rules(doc)[-4:], [
+            ("GET", "example.com", "/a/*", "allow"),
+            ("GET", "example.com", "/b", "allow"),
+            ("POST", "example.com", "/a/*", "allow"),
+            ("POST", "example.com", "/b", "allow")])
+        self.assertFalse(after.decide("GET", "example.com", "/a/c").blocked)
+        self.assertTrue(after.decide("PUT", "example.com", "/a/c").blocked)
 
-    def test_a_listed_host_is_allowed_already(self):
-        """An entry for it would restrict it to the entry."""
-        for host, methods in (("pypi.org", ()), ("pypi.org", ["POST"]),
-                              ("a.github.com", ())):
+    def test_the_one_not_given_is_star(self):
+        doc, _ = self._allow("example.com", paths=["/a"])
+        self.assertEqual(self._rules(doc)[-1],
+                         ("*", "example.com", "/a", "allow"))
+        doc, _ = self._allow("example.com", methods=["GET"])
+        self.assertEqual(self._rules(doc)[-1],
+                         ("GET", "example.com", "*", "allow"))
+
+    def test_every_rule_asked_for_already_an_allow_is_none(self):
+        for host, methods in (("pypi.org", ()), ("api.y", ["get"])):
             with self.subTest(host=host, methods=methods):
                 self.assertIsNone(self._allow(host, methods)[0])
 
-    def test_a_governed_host_takes_another_entry_and_not_hosts(self):
-        doc, after = self._allow("api.y", ["POST"], ["/up"])
-        self.assertEqual(doc["hosts"], self.DOC["hosts"])
-        self.assertTrue(after.permits("api.y", "POST", "/up"))
-        self.assertFalse(after.permits("api.y", "POST", "/down"))
-        with self.assertRaisesRegex(document.AllowRefused, "--method"):
-            self._allow("api.y")
-        self.assertIsNone(self._allow("api.y", ["get"])[0])
+    def test_a_name_a_pattern_allows_still_gets_its_rule(self):
+        """allow writes the rule asked for; that a broader one decides the
+        same today is not a promise it will tomorrow."""
+        doc, _ = self._allow("a.github.com")
+        self.assertEqual(self._rules(doc)[-1],
+                         ("*", "a.github.com", "*", "allow"))
+
+    def test_a_rule_with_the_same_three_is_replaced(self):
+        doc, after = self._allow("api.y", ["POST"], ["/x"])
+        self.assertEqual(
+            [r for r in self._rules(doc) if r[1] == "api.y"],
+            [("GET", "api.y", "*", "allow"),
+             ("POST", "api.y", "/x", "allow")])
+        self.assertFalse(after.decide("POST", "api.y", "/x").blocked)
+        self.assertTrue(after.decide("POST", "api.y", "/y").blocked)
 
     def test_a_brokered_host_takes_paths_or_nothing(self):
-        """Its key is sent with every request an entry for it permits."""
+        """Its key is sent with every request a rule for it allows."""
         with self.assertRaisesRegex(document.AllowRefused,
                                     "brokered with k"):
             self._allow("api.x", ["GET"])
         doc, after = self._allow("api.x", ["GET"], ["/v1/models"])
-        self.assertTrue(after.permits("api.x", "GET", "/v1/models"))
-        self.assertEqual(after.credential_for("api.x"), "k")
+        decision = after.decide("GET", "api.x", "/v1/models")
+        self.assertEqual((decision.action, decision.credential),
+                         ("allow", "k"))
+
+    def test_under_tls_splice_it_says_to_write_a_splice(self):
+        doc = policy_document("* pypi.org * splice", tls="splice")
+        with self.assertRaisesRegex(document.AllowRefused, "splice rule"):
+            document.allow(doc, self._load(doc), "example.com")
 
     def test_what_is_not_a_name_or_a_path(self):
-        for host in ("*.example.com", "a b", "", "ex[am]ple.com"):
+        for host in ("*.example.com", "a b", "", "ex[am]ple.com", "a..b"):
             with self.subTest(host=host), \
                     self.assertRaises(document.AllowRefused):
                 document.host_name(host)
-        with self.assertRaisesRegex(document.AllowRefused, "begins with /"):
-            self._allow("example.com", paths=["v1/x"])
+        for path, words in (("v1/x", "begins with /"),
+                            ("/repos/*/pulls", "prefix rule"),
+                            ("/a/./b", "'/a/b'")):
+            with self.subTest(path=path), \
+                    self.assertRaisesRegex(document.AllowRefused, words):
+                self._allow("example.com", paths=[path])
 
 
 def _line(**fields):
     doc = dict.fromkeys(("ts", "host", "method", "path", "decision",
-                         "reason", "status", "credential"))
+                         "reason", "status", "credential", "rule",
+                         "rule_split"))
     doc.update(ts="2026-09-30T01:02:03.456Z", mode="terminate", **fields)
     return doc
 
@@ -978,116 +1018,143 @@ class TestExplain(unittest.TestCase):
     """explain answers with the inspector's own Policy methods, so what it
     says of a host is what the inspector does with it."""
 
-    DOC = {"tls": "inspect", "hosts": ["pypi.org", "*.github.com"],
-           "internal_expected": ["git.internal"],
-           "splice": ["*.pythonhosted.org", "git.internal"],
-           "policy": [{"host": "api.x", "methods": ["POST"],
-                       "paths": ["/v1/*"], "credential": "k"},
-                      {"host": "api.x", "methods": ["*"],
-                       "paths": ["/models"]}]}
+    DOC = policy_document(
+        "* pypi.org * allow", "* *.github.com * allow",
+        "* *.pythonhosted.org * splice", "* git.internal * splice",
+        "POST api.x /v1/* allow", "* api.x /models allow",
+        "POST *.datadoghq.com /api/v2/logs block 202",
+        credentials={"api.x": "k"}, internal_expected=["git.internal"])
 
-    def _report(self, host, method=None, path=None, doc=None):
+    def _policy(self, doc=None):
         path_ = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (path_ / "p.json").write_text(document.dumps(doc or self.DOC))
-        return "\n".join(report(load_policy(path_ / "p.json"), host,
-                                 method, path))
+        return load_policy(path_ / "p.json")
 
-    def test_a_listed_host_names_the_pattern_and_any_request(self):
+    def _report(self, host, method=None, path=None, doc=None):
+        return "\n".join(report(self._policy(doc), host, method, path))
+
+    def test_a_host_a_pattern_allows(self):
         said = self._report("api.github.com", "DELETE", "/repos")
-        self.assertIn("admitted    by hosts: *.github.com", said)
-        self.assertIn("tls         terminated, its requests read", said)
-        self.assertIn("entries     none: any method, any path", said)
+        self.assertIn("rules       1 matches it, most specific first, then "
+                      "default:\n"
+                      "                * *.github.com *  allow\n"
+                      "                default           block 403", said)
+        self.assertIn("listed      yes", said)
+        self.assertIn("tls         terminated, every request allowed by "
+                      "rule * *.github.com *", said)
         self.assertIn("credential  none", said)
-        self.assertIn("request     DELETE /repos: permitted", said)
+        self.assertIn("request     DELETE /repos\n"
+                      "                * *.github.com *  allow  <- decides\n"
+                      "                default           block 403\n"
+                      "              allowed", said)
 
-    def test_a_governed_host_lists_every_entry_and_their_union(self):
+    def test_a_host_its_rules_decide_one_by_one(self):
         said = self._report("api.x")
-        self.assertIn("admitted    by its entries", said)
-        self.assertIn("2 govern it", said)
-        self.assertIn("methods: POST  paths: /v1/*  credential: k", said)
-        self.assertIn("methods: any  paths: /models", said)
+        self.assertIn("rules       2 match it", said)
+        self.assertIn("* api.x /models   allow", said)
+        self.assertIn("POST api.x /v1/*  allow", said)
+        self.assertIn("tls         terminated, its requests decided one by "
+                      "one", said)
         self.assertIn("credential  k, which the broker attaches", said)
         self.assertNotIn("  request ", said)
-        for method, path, verdict in (("POST", "/v1/m", "permitted"),
-                                      ("GET", "/models", "permitted"),
-                                      ("GET", "/v1/m", "refused, 403"),
-                                      ("POST", "/v1/a/../m?q=/x",
-                                       "permitted")):
+        for method, path, verdict in (
+                ("POST", "/v1/m", "allowed, brokered with k"),
+                ("GET", "/models", "allowed, brokered with k"),
+                ("GET", "/v1/m", "blocked, 403: blocked by rule"),
+                ("POST", "/v1/a/../m?q=/x", "allowed, brokered with k")):
             with self.subTest(method=method, path=path):
                 said = self._report("api.x", method, path)
                 self.assertIn(f"request     {method} {path}", said)
-                self.assertTrue(said.endswith(f": {verdict}"))
-        self.assertTrue(self._report("api.x", "POST", "/v1/../admin")
-                        .endswith("POST /v1/../admin (matched as /admin): "
-                                  "refused, 403"))
+                self.assertTrue(said.endswith(f"\n              {verdict}"))
+        said = self._report("api.x", "POST", "/v1/../admin")
+        self.assertIn("POST /v1/../admin (matched as /admin)", said)
+        self.assertIn("default  block 403  <- decides", said)
+        self.assertTrue(said.endswith("blocked, 403: blocked by rule"))
         self.assertIn("POST /v1/..;/admin: refused, 400: the segment",
                       self._report("api.x", "POST", "/v1/..;/admin"))
         self.assertTrue(self._report("api.x", path="/models").endswith(
-            "GET /models: permitted"))
+            "allowed, brokered with k"))
         self.assertTrue(self._report("api.x", "POST").endswith(
-            "POST /: refused, 403"))
+            "blocked, 403: blocked by rule"))
 
     def test_a_request_is_read_as_the_inspector_reads_it(self):
         """The method as sent, which the inspector refuses lowercase, and
-        an encoded slash's two readings, each of which must pass."""
+        an encoded slash's two readings, each decided."""
         self.assertTrue(self._report("api.x", "post", "/v1/m").endswith(
             "post /v1/m: refused, 400: method 'post' is not uppercase"))
-        self.assertTrue(self._report("api.x", "POST", "/v1/a%2fb").endswith(
-            "POST /v1/a%2fb (matched as /v1/a%2Fb and as /v1/a/b): "
-            "permitted"))
-        self.assertTrue(self._report("api.x", "GET", "/models%2Fx")
-                        .endswith("(matched as /models%2Fx and as "
-                                  "/models/x): refused, 403"))
+        said = self._report("api.x", "POST", "/v1/a%2fb")
+        self.assertIn("POST /v1/a%2fb (matched as /v1/a%2Fb and as "
+                      "/v1/a/b)\n              /v1/a%2Fb:", said)
+        self.assertIn("\n              /v1/a/b:", said)
+        self.assertTrue(said.endswith("allowed, brokered with k"))
 
-    def test_an_unlisted_host_is_refused_and_splice_admits_nothing(self):
-        said = self._report("files.pythonhosted.org", "GET", "/")
-        self.assertIn("admitted    no: neither hosts nor an entry names "
-                      "it; splice's *.pythonhosted.org admits nothing", said)
-        self.assertNotIn("tls", said)
-        self.assertIn("request     GET /: refused, 403: the host is not "
-                      "admitted", said)
+    def test_readings_decided_differently(self):
+        doc = policy_document("* a.example /a/* allow")
+        said = self._report("a.example", "GET", "/a%2Fb", doc=doc)
+        self.assertIn("/a%2Fb:\n                default  block 403  <- "
+                      "decides", said)
+        self.assertIn("/a/b:\n                * a.example /a/*  allow  "
+                      "<- decides", said)
+        self.assertTrue(said.endswith(
+            "blocked, 403: path readings decided differently"))
+
+    def test_a_host_no_rule_names(self):
+        said = self._report("unknown.example", "GET", "/")
+        self.assertIn("rules       none match it, so default decides:\n"
+                      "                default  block 403", said)
+        self.assertIn("listed      no: no rule names it", said)
+        self.assertIn("tls         every request blocked, 403, by default",
+                      said)
+        self.assertTrue(said.endswith("blocked, 403: blocked by rule"))
+
+    def test_a_host_no_request_to_could_be_allowed(self):
+        said = self._report("http-intake.datadoghq.com", "POST",
+                            "/api/v2/logs")
+        self.assertIn("none could be allowed, so its origin is never "
+                      "dialled", said)
+        self.assertTrue(said.endswith("blocked, 202: blocked by rule"))
 
     def test_a_spliced_host_is_read_over_http_alone(self):
-        """Splicing is the TLS plane's; the cleartext plane judges every
-        request it reads by admits and permits."""
-        doc = dict(self.DOC, hosts=self.DOC["hosts"] + ["git.internal"])
-        said = self._report("git.internal", "GET", "/", doc=doc)
-        self.assertIn("tls         spliced, by: git.internal", said)
+        """Splicing is the TLS plane's; the cleartext plane decides every
+        request it reads."""
+        said = self._report("git.internal", "GET", "/")
+        self.assertIn("tls         spliced, by rule * git.internal *", said)
         self.assertIn("ClientHello carrying ECH", said)
         self.assertIn("internal    expected in private space, by: "
                       "git.internal", said)
-        self.assertIn("request     GET /\n"
-                      "              over https: not read, the connection "
+        self.assertIn("\n              over https: not read, the connection "
                       "is spliced\n"
-                      "              over http: permitted", said)
-        doc = {"tls": "splice", "hosts": ["pypi.org"]}
+                      "              over http: allowed", said)
+        doc = policy_document("* pypi.org * splice", tls="splice")
         said = self._report("pypi.org", "DELETE", "/x", doc=doc)
-        self.assertIn('tls         spliced, by: the document\'s tls is '
-                      '"splice"', said)
-        self.assertTrue(said.endswith("over http: permitted"))
+        self.assertIn("tls         spliced, by rule * pypi.org *", said)
+        self.assertTrue(said.endswith("over http: allowed"))
+        said = self._report("other.example", "GET", "/", doc=doc)
+        self.assertIn("tls         closed after its ClientHello, by "
+                      "default", said)
+        self.assertIn("over https: not read, the connection is closed "
+                      "after its ClientHello", said)
+        self.assertTrue(said.endswith("over http: blocked, 403: blocked "
+                                      "by rule"))
 
     def test_a_filtered_host_names_its_filter_and_the_verdict_too(self):
-        path_ = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (path_ / "p.json").write_text(document.dumps(self.DOC))
-        policy = load_policy(path_ / "p.json")._replace(
+        policy = self._policy()._replace(
             request_filters=RequestFilters(
                 (RequestFilter("api.*", "/usr/libexec/f"),), "d"))
         said = "\n".join(report(policy, "api.x", "POST", "/v1/m"))
         self.assertIn("filter      /usr/libexec/f, on each request with a "
-                      "body\n", said)
+                      "body a rule allows\n", said)
         self.assertIn("Content-Encoding", said)
         self.assertTrue(said.endswith(
-            "POST /v1/m: permitted, then a body goes through "
+            "allowed, brokered with k, then a body goes through "
             "/usr/libexec/f, which may refuse or rewrite it"))
         self.assertTrue("\n".join(report(policy, "api.x", "GET", "/v1/m"))
-                        .endswith(": refused, 403"))
+                        .endswith("blocked, 403: blocked by rule"))
         self.assertIn("filter      none", "\n".join(
             report(policy, "pypi.org")))
 
     def test_a_credential_that_cannot_be_read_is_said(self):
-        path_ = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (path_ / "p.json").write_text(document.dumps(self.DOC))
-        said = "\n".join(report(load_policy(path_ / "p.json"), "api.x",
+        said = "\n".join(report(self._policy(), "api.x",
                                 credential_error="no credential k"))
         self.assertIn("credential  k, which the broker cannot attach: no "
                       "credential k", said)
@@ -1133,43 +1200,75 @@ class TestRecordReading(unittest.TestCase):
     def test_a_line_as_a_person_reads_it(self):
         self.assertEqual(
             record.format_line(_line(host="api.x", method="POST",
-                                     path="/v1/m", decision="forward",
-                                     status=200, credential="k")),
-            "2026-09-30T01:02:03.456Z  forward 200  POST    api.x/v1/m  [k]")
+                                     path="/v1/m", decision="allowed",
+                                     status=200, credential="k",
+                                     rule="POST api.x /v1/*")),
+            "2026-09-30T01:02:03.456Z  allowed 200  POST    api.x/v1/m  [k]"
+            "  rule=POST api.x /v1/*")
         self.assertEqual(
-            record.format_line(_line(host="evil.example", decision="drop",
-                                     status=403,
-                                     reason="not allowlisted")),
-            "2026-09-30T01:02:03.456Z  drop    403  terminate "
-            "evil.example  (not allowlisted)")
+            record.format_line(_line(host="evil.example", decision="blocked",
+                                     status=403, reason=DROP_BLOCKED,
+                                     rule="default")),
+            "2026-09-30T01:02:03.456Z  blocked 403  terminate "
+            "evil.example  (blocked by rule)  rule=default")
         self.assertEqual(
-            record.format_line(_line(host="evil.example", decision="drop",
+            record.format_line(_line(host="evil.example", decision="blocked",
                                      status=421, method="GET", path="/",
                                      reason=DROP_MISDIRECTED)),
-            "2026-09-30T01:02:03.456Z  drop    421  GET     evil.example/  "
+            "2026-09-30T01:02:03.456Z  blocked 421  GET     evil.example/  "
             "(host does not match the server name)  suspect")
+        self.assertTrue(
+            record.format_line(_line(host="a.example", decision="blocked",
+                                     status=403, method="GET", path="/a%2Fb",
+                                     reason=DROP_READINGS_SPLIT,
+                                     rule="default",
+                                     rule_split="* a.example /a/*"))
+            .endswith("rule=default  rule_split=* a.example /a/*"))
 
     def test_the_refusals_the_policy_still_makes(self):
-        """A refusal the policy no longer makes is not one to act on."""
-        policy = _policy(self, [{"host": "api.y", "methods": ["GET"],
-                                 "paths": ["*"]}], hosts=["now.listed"])
-        docs = [_line(host="evil.example", decision="drop",
-                      reason="not allowlisted")] * 3 + [
-            _line(host="now.listed", decision="drop",
-                  reason="not allowlisted"),
-            _line(host="api.y", method="POST", path="/p", decision="drop",
-                  reason="not permitted by policy"),
-            _line(host="api.y", method="GET", path="/p", decision="drop",
-                  reason="not permitted by policy"),
-            _line(host=None, decision="drop", reason="not TLS"),
-            _line(host="pypi.org", decision="forward", status=200)]
+        """A refusal the policy no longer makes is not one to act on: a
+        request is asked of decide, and a connection blocked at its
+        ClientHello of sole."""
+        policy = _policy(self, "GET api.y * allow", "* now.listed * allow")
+        docs = [_line(host="evil.example", decision="blocked",
+                      reason=DROP_BLOCKED, rule="default")] * 3 + [
+            _line(host="now.listed", decision="blocked",
+                  reason=DROP_BLOCKED, rule="default"),
+            _line(host="api.y", method="POST", path="/p",
+                  decision="blocked", reason=DROP_BLOCKED, rule="default"),
+            _line(host="api.y", method="GET", path="/p", decision="blocked",
+                  reason=DROP_BLOCKED, rule="default"),
+            _line(host=None, decision="blocked", reason="not TLS"),
+            _line(host="pypi.org", decision="allowed", status=200)]
         self.assertEqual(record.refusals(docs, policy), [
-            (3, "evil.example", "not allowlisted", ""),
+            (3, "evil.example", DROP_BLOCKED, ""),
             (1, "-", "not TLS", ""),
-            (1, "api.y", "not permitted by policy", "POST /p")])
+            (1, "api.y", DROP_BLOCKED, "POST /p")])
 
-    def test_the_names_no_list_admits(self):
-        policy = _policy(self, [], hosts=["pypi.org"])
+    def test_a_split_or_an_unnamed_key_still_made(self):
+        policy = _policy(self, "* a.example /a/* allow",
+                         "* *.b.example * allow",
+                         credentials={"api.b.example": "k"})
+        docs = [_line(host="a.example", method="GET", path="/a%2Fb",
+                      decision="blocked", reason=DROP_READINGS_SPLIT),
+                _line(host="api.b.example", method="GET", path="/",
+                      decision="blocked", reason=DROP_CREDENTIAL_UNNAMED)]
+        self.assertEqual(record.refusals(docs, policy), [
+            (1, "a.example", DROP_READINGS_SPLIT, "GET /a%2Fb"),
+            (1, "api.b.example", DROP_CREDENTIAL_UNNAMED, "GET /")])
+
+    def test_lines_written_before_rules_are_skipped(self):
+        """Their reasons name lists no policy has, so whether the policy
+        still makes them cannot be asked."""
+        policy = _policy(self)
+        docs = [_line(host="evil.example", decision="drop",
+                      reason="not allowlisted"),
+                _line(host="api.y", method="GET", path="/", decision="drop",
+                      reason="not permitted by policy")]
+        self.assertEqual(record.refusals(docs, policy), [])
+
+    def test_the_names_no_rule_names(self):
+        policy = _policy(self, "* pypi.org * allow", "* * /x block")
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         status = tmp / "resolve-status.json"
         self.assertEqual(record.unlisted(status, policy), [])
@@ -1181,7 +1280,7 @@ class TestRecordReading(unittest.TestCase):
     def test_follow_shows_the_last_lines_then_new_ones_and_rotations(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         path = tmp / "requests.log"
-        old = [_line(host=f"h{i}.example", decision="forward", status=200)
+        old = [_line(host=f"h{i}.example", decision="allowed", status=200)
                for i in range(5)]
         path.write_text("".join(json.dumps(d) + "\n" for d in old))
         seen, steps = [], []
@@ -1394,7 +1493,7 @@ class TestCommands(unittest.TestCase):
                     "XDG_RUNTIME_DIR": str(root / "run"), "TERM": "xterm"}
         self.dirs = user_dirs(self.env)
         self.policy = root / "policy.json"
-        self.policy.write_text('{"hosts": ["pypi.org"]}')
+        self.policy.write_text(_document("* pypi.org * allow"))
         host_bundle = root / "system.pem"
         host_bundle.write_text("SYSTEM CAS\n")
         patcher = mock.patch.object(commands, "HOST_BUNDLES",
@@ -1783,7 +1882,7 @@ class TestCommands(unittest.TestCase):
         (self.home / "projects" / "r").mkdir()
         self._create(mounts=["projects/p", "projects/q:/q"])
         other = self.policy.with_name("other.json")
-        other.write_text('{"hosts": ["example.org"]}')
+        other.write_text(_document("* example.org * allow"))
         like = commands.create(
             "twin", other, "other-img", ["projects/r:/q:ro"],
             dirs=self.dirs, tool=("/py", "/cb"), python="/py",
@@ -1833,11 +1932,11 @@ class TestCommands(unittest.TestCase):
     def test_create_refuses(self):
         self._create()
         bad_policy = self.policy.with_name("bad.json")
-        bad_policy.write_text('{"hosts": "pypi.org"}')
+        bad_policy.write_text('{"default": {"action": "allow"}, '
+                              '"rules": {}}')
         brokered = self.policy.with_name("brokered.json")
-        brokered.write_text(json.dumps({"policy": [
-            {"host": "api.x", "methods": ["*"], "paths": ["/v1/*"],
-             "credential": "k"}]}))
+        brokered.write_text(_document("* api.x /v1/* allow",
+                                      credentials={"api.x": "k"}))
         cases = {"exists": dict(name="agent"),
                  "name": dict(name="Agent"),
                  "policy": dict(name="b", policy=bad_policy),
@@ -2271,9 +2370,8 @@ with mock.patch.object(cli, "unit_netns", held):
 
     def _brokered(self, name="brokered.json", host="api.x"):
         path = self.policy.with_name(name)
-        path.write_text(json.dumps({"policy": [
-            {"host": host, "methods": ["*"], "paths": ["/v1/*"],
-             "credential": "k"}]}))
+        path.write_text(_document(f"* {host} /v1/* allow",
+                                  credentials={host: "k"}))
         return path
 
     def test_a_secret_is_sealed_by_its_standard_input(self):
@@ -2591,8 +2689,9 @@ with mock.patch.object(cli, "unit_netns", held):
                                         paths=[], dirs=self.dirs,
                                         runner=host, pause=self.fail),
                          commands.Applied(True))
-        self.assertIn("example.com", json.loads(hut.policy.read_text())[
-            "hosts"])
+        self.assertIn({"method": "*", "host": "example.com", "path": "*",
+                       "action": "allow"},
+                      json.loads(hut.policy.read_text())["rules"])
         self.assertEqual(hut.policy.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self._reloads(host), [hut.resolve_service,
                                                hut.inspect_service])
@@ -2638,7 +2737,7 @@ with mock.patch.object(cli, "unit_netns", held):
         hut, _ = self._create()
         host = self._host()
         self.assertEqual(
-            self._edit(self._editor('{"tls": "splice", "hosts": []}')[0],
+            self._edit(self._editor(_document(tls="splice"))[0],
                        host=host),
             commands.Applied(True, '"tls" changed'))
         self.assertEqual(self._reloads(host), [hut.resolve_service])
@@ -2678,7 +2777,7 @@ with mock.patch.object(cli, "unit_netns", held):
 
     def test_policy_opens_a_copy_in_the_editor_and_applies_it(self):
         hut, _ = self._create()
-        edit, runs = self._editor('{"hosts": ["example.com"]}')
+        edit, runs = self._editor(_document("* example.com * allow"))
         host = self._host()
         self.assertEqual(self._edit(edit, host=host,
                                     env={**self.env,
@@ -2688,7 +2787,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(argv[:2], ["code", "--wait"])
         self.assertNotEqual(Path(argv[-1]), hut.policy)
         self.assertEqual(hut.policy.read_text(),
-                         '{"hosts": ["example.com"]}')
+                         _document("* example.com * allow"))
         self.assertEqual(len(self._reloads(host)), 2)
         self.assertIsNone(self._edit(self._editor(None)[0]))
 
@@ -2699,9 +2798,10 @@ with mock.patch.object(cli, "unit_netns", held):
         hut, _ = self._create()
         before = hut.policy.read_text()
         for bad, words in (('{"hosts": "x"}', "'hosts'"),
+                           ('{"rules": []}', "'default' is missing"),
                            ("{", "policy: Expecting"),
-                           ('{"policy": [{"host": "api.x", "methods": ["*"],'
-                            ' "paths": ["/*"], "credential": "nosuch"}]}',
+                           (_document("* api.x /v1/* allow",
+                                      credentials={"api.x": "nosuch"}),
                             "no credential")):
             host = FakeHost(self.home)
             with self.subTest(bad), \
@@ -2737,7 +2837,8 @@ with mock.patch.object(cli, "unit_netns", held):
     def test_at_a_terminal_a_policy_that_does_not_load_is_edited_again(self):
         hut, _ = self._create()
         asked = []
-        edit, runs = self._editor('{"hosts": "x"}', '{"hosts": ["y.z"]}')
+        edit, runs = self._editor('{"hosts": "x"}',
+                                  _document("* y.z * allow"))
         with mock.patch("sys.stderr"):
             self._edit(edit, isatty=True,
                        ask=lambda q: asked.append(q) or "")
@@ -2771,7 +2872,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertLess(host.calls.index(start), host.calls.index(restart))
         host = self._host()
         self.assertEqual(
-            self._edit(self._editor('{"hosts": ["pypi.org"]}')[0],
+            self._edit(self._editor(_document("* pypi.org * allow"))[0],
                        host=host),
             commands.Applied(True, "its broker is gone"))
         self.assertFalse(hut.broker_file.exists())
@@ -2809,26 +2910,26 @@ with mock.patch.object(cli, "unit_netns", held):
     def test_log_refused_reads_the_record_against_the_policy(self):
         hut, _ = self._create()
         hut.record.write_text("".join(json.dumps(d) + "\n" for d in (
-            _line(host="pypi.org", decision="drop", reason="not allowlisted"),
-            _line(host="evil.example", decision="drop",
-                  reason="not allowlisted"))))
+            _line(host="pypi.org", decision="blocked", reason=DROP_BLOCKED),
+            _line(host="evil.example", decision="blocked",
+                  reason=DROP_BLOCKED))))
         hut.resolve_status.write_text(json.dumps(
             {"unlisted_names": {"evil.example": 1}}))
         self.assertEqual(commands.refused("agent", dirs=self.dirs),
-                         ([(1, "evil.example", "not allowlisted", "")],
+                         ([(1, "evil.example", DROP_BLOCKED, "")],
                           [(1, "evil.example")]))
 
     def test_log_refused_reads_the_rotated_records_too(self):
         hut, _ = self._create()
-        refusal = json.dumps(_line(host="evil.example", decision="drop",
-                                   reason="not allowlisted")) + "\n"
+        refusal = json.dumps(_line(host="evil.example", decision="blocked",
+                                   reason=DROP_BLOCKED)) + "\n"
         hut.record.write_text(refusal)
         record.rotate(hut.record, max_bytes=1)
         hut.record.write_text(refusal)
         record.rotate(hut.record, max_bytes=1)
         hut.record.write_text(refusal)
         self.assertEqual(commands.refused("agent", dirs=self.dirs)[0],
-                         [(3, "evil.example", "not allowlisted", "")])
+                         [(3, "evil.example", DROP_BLOCKED, "")])
 
     def test_a_rotation_has_the_inspector_reopen_the_record(self):
         hut, _ = self._create()
@@ -2850,7 +2951,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(
             commands.explain("agent", "PyPI.org.", method="GET",
                              dirs=self.dirs, runner=host)[-1],
-            "  request     GET /: permitted")
+            "              allowed")
         for name, path, words in (("*.example", None, "not a host name"),
                                   ("pypi.org", "v1", "begins with /")):
             with self.subTest(host=name), self.assertRaisesRegex(
@@ -2865,8 +2966,9 @@ with mock.patch.object(cli, "unit_netns", held):
                                    "--path", "/simple/"]), tool=(),
                             environ=self.env, cwd=self.home, isatty=False)
         said = "".join(c.args[0] for c in out.write.call_args_list)
-        self.assertIn("admitted    by hosts: pypi.org", said)
-        self.assertIn("GET /simple/: permitted", said)
+        self.assertIn("* pypi.org *  allow", said)
+        self.assertIn("request     GET /simple/\n", said)
+        self.assertTrue(said.endswith("              allowed\n"))
 
     def test_the_command_line_takes_the_policy_loop(self):
         from moathut import cli
@@ -2890,12 +2992,12 @@ with mock.patch.object(cli, "unit_netns", held):
             said = "".join(c.args[0] for c in out.write.call_args_list)
             self.assertIn(words, said)
         with mock.patch.object(cli, "refused", return_value=(
-                [(3, "evil.example", "not allowlisted", "")], [])), \
+                [(3, "evil.example", DROP_BLOCKED, "")], [])), \
                 mock.patch("sys.stdout") as out:
             cli.run_command(parse(["log", "agent", "--refused"]), tool=(),
                             environ=self.env, cwd=self.home, isatty=False)
         said = "".join(c.args[0] for c in out.write.call_args_list)
-        self.assertIn("evil.example  (not allowlisted)", said)
+        self.assertIn("evil.example  (blocked by rule)", said)
         self.assertIn("moathut allow agent HOST", said)
 
     def _uninspected(self, name="agent", **kwargs):
@@ -3372,7 +3474,8 @@ class TestRequestFilters(unittest.TestCase):
         """The filters are the hut's on disk, loaded beside its policy; a
         running inspector holding another digest is said, a stopped one
         not."""
-        self.policy.write_text('{"hosts": ["pypi.org", "api.example.com"]}')
+        self.policy.write_text(_document("* pypi.org * allow",
+                                         "* api.example.com * allow"))
         run = self._program()
         hut, _ = self._create(request_filters=self._document(run))
         stopped = self._host(listener_state="inactive")
@@ -3578,7 +3681,7 @@ class TestRequestFilters(unittest.TestCase):
 
     def test_a_policy_edit_that_would_strand_a_filter_is_refused(self):
         """The inspector reloads the pair, and refuses a policy whose
-        `splice` covers a filtered host; so does the command."""
+        splice rule covers a filtered host; so does the command."""
         hut, _ = self._create(request_filters=self._document())
         before = hut.policy.read_text()
         host = self._host()
@@ -3588,18 +3691,18 @@ class TestRequestFilters(unittest.TestCase):
                                     "is covered by"):
             commands.edit_policy(
                 "agent", dirs=self.dirs, environ=self.env, isatty=False,
-                runner=host, edit=self._editor(
-                    '{"hosts": ["pypi.org"], "splice": ["*.example.com"]}'
-                )[0], ask=self.fail, pause=self.fail)
+                runner=host, edit=self._editor(_document(
+                    "* pypi.org * allow", "* *.example.com * splice"))[0],
+                ask=self.fail, pause=self.fail)
         self.assertEqual(hut.policy.read_text(), before)
         self.assertEqual(host.calls, [])
         plain, _ = self._create("plain")
         self.assertEqual(
             commands.edit_policy(
                 "plain", dirs=self.dirs, environ=self.env, isatty=False,
-                runner=self._host(), edit=self._editor(
-                    '{"hosts": ["pypi.org"], "splice": ["*.example.com"]}'
-                )[0], ask=self.fail, pause=self.fail),
+                runner=self._host(), edit=self._editor(_document(
+                    "* pypi.org * allow", "* *.example.com * splice"))[0],
+                ask=self.fail, pause=self.fail),
             commands.Applied(True))
 
     def test_the_command_line_hands_both_on(self):

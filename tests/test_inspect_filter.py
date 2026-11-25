@@ -23,20 +23,21 @@ from pathlib import Path
 from tests import load_script
 from moatery import egress_relay, inspect_http
 from moatery.egress_record import (
-    DROP_FILTER_FAILED, DROP_FILTER_REFUSED, DROP_FILTER_TIMED_OUT,
+    DROP_BLOCKED, DROP_FILTER_FAILED, DROP_FILTER_REFUSED,
+    DROP_FILTER_TIMED_OUT,
     DROP_FILTER_UNAVAILABLE, DROP_NOT_FILTERABLE, DROP_TIMED_OUT,
     DROP_UNREADABLE_REQUEST, LOG_ID_FIELD, Where,
 )
 from moatery.inspect_document import (
-    RequestFilter, RequestFilters, VmPolicyEntry, inspect_policy_digest,
+    RequestFilter, RequestFilters, inspect_policy_digest,
 )
 from moatery.inspect_http import serve_cleartext
 from moatery.inspect_listener import Listener
-from moatery.inspect_policy import Policy
 from moatery.inspect_scope import Inspection
 from moatery.request_filter import (
     REQUEST_FILTERS_DIGEST_KEY, Budget, load_request_filters,
 )
+from tests.policy_document import policy as rules_policy, policy_document
 
 
 FILTERED = "api.example"
@@ -173,13 +174,16 @@ class _FilterRig(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def policy(self, run, *, host=FILTERED):
+    def policy(self, run, *, host=FILTERED, rules=()):
+        """Every request to the three names allowed, the brokered one
+        with its credential, and `rules` beside them."""
         filters = (RequestFilters((RequestFilter(host, run),), "d" * 64)
                    if run is not None else RequestFilters((), ""))
-        return Policy(tls="inspect", hosts=(FILTERED, PLAIN),
-                      policy=(VmPolicyEntry(BROKERED, None, None,
-                                            credential="example"),),
-                      request_filters=filters)
+        return rules_policy(
+            f"* {FILTERED} * allow", f"* {PLAIN} * allow",
+            f"* {BROKERED} * allow", *rules,
+            credentials={BROKERED: "example"})._replace(
+                request_filters=filters)
 
     def inspection(self, policy):
         out = io.StringIO()
@@ -239,7 +243,8 @@ class _FilterRig(unittest.TestCase):
         self.assertEqual(self.broker.connections, 0,
                          "the broker was dialled")
 
-    def _refused(self, insp, payload, status, reason, *, shut=True):
+    def _refused(self, insp, payload, status, reason, *, shut=True,
+                 rule=f"* {FILTERED} *"):
         answer = self.exchange(insp, payload, shut=shut)
         if status is None:
             self.assertEqual(answer, b"")
@@ -249,10 +254,12 @@ class _FilterRig(unittest.TestCase):
         self.assert_nothing_sent()
         rec = self.records()[0]
         self.assertEqual((rec["decision"], rec["reason"], rec["status"]),
-                         ("drop", reason, status))
+                         ("blocked", reason, status))
+        # A request its rule allowed and its filter refused keeps the rule.
+        self.assertEqual(rec["rule"], rule)
         snap = insp.counters.snapshot(open_now=0, refused=0)
         self.assertEqual(snap["drop_reasons"][reason], 1)
-        self.assertEqual(snap["dispositions"]["dropped"], 1)
+        self.assertEqual(snap["dispositions"]["blocked"], 1)
         self.assertEqual(snap["filtered"], {"passed": 0, "rewrote": 0})
         return answer, rec, insp.out.getvalue()
 
@@ -312,7 +319,7 @@ class TestTheFilteredBodyGoesUp(_FilterRig):
         self.assertIn("filter=passed filter_ms=", journal)
         snap = insp.counters.snapshot(open_now=0, refused=0)
         self.assertEqual(snap["filtered"], {"passed": 2, "rewrote": 0})
-        self.assertEqual(snap["dispositions"]["forwarded"], 2)
+        self.assertEqual(snap["dispositions"]["allowed"], 2)
 
     def test_a_rewrite_is_counted_as_one(self):
         run = _script(self.dir, "upper", "tr a-z A-Z\n")
@@ -357,6 +364,21 @@ class TestTheFilteredBodyGoesUp(_FilterRig):
 
 
 class TestNothingGoesUpUnlessTheFilterPasses(_FilterRig):
+
+    def test_a_blocked_request_is_never_filtered(self):
+        """A filter runs on a request a rule allows. Broken on purpose: a
+        filter run ahead of the decision would touch the mark, and its
+        body would reach the origin."""
+        ran = self.dir / "ran"
+        run = _script(self.dir, "touch", f"touch '{ran}'\nexec cat\n")
+        insp = self.inspection(self.policy(
+            run, rules=(f"POST {FILTERED} /v1/things block 202",)))
+        _, rec, journal = self._refused(
+            insp, _post(FILTERED, b'{"a": 1}'), 202, DROP_BLOCKED,
+            rule=f"POST {FILTERED} /v1/things")
+        self.assertFalse(ran.exists(), "the filter ran on a blocked request")
+        self.assertIsNone(rec["filter"])
+        self.assertNotIn("filter=", journal)
 
     def test_every_outcome_gets_its_status_and_sends_nothing(self):
         canary = f"CANARY-{uuid.uuid4()}"
@@ -505,9 +527,9 @@ class TestTheFiltersReloadWithThePolicy(unittest.TestCase):
         self.policy_path = self.dir / "policy.json"
         self.filters_path = self.dir / "filters.json"
         self.status = self.dir / "status.json"
-        self.write_policy({"hosts": [FILTERED]})
+        self.write_policy(f"* {FILTERED} * allow")
         self.write_filters(self.run_a)
-        policy = Policy(tls="inspect", hosts=(FILTERED,))
+        policy = rules_policy(f"* {FILTERED} * allow")
         policy = policy._replace(request_filters=load_request_filters(
             self.filters_path, policy))
         self.listener = Listener(
@@ -515,8 +537,8 @@ class TestTheFiltersReloadWithThePolicy(unittest.TestCase):
             policy_path=str(self.policy_path),
             request_filters_path=str(self.filters_path))
 
-    def write_policy(self, doc):
-        self.policy_path.write_text(json.dumps({"tls": "inspect", **doc}))
+    def write_policy(self, *rules):
+        self.policy_path.write_text(json.dumps(policy_document(*rules)))
 
     def write_filters(self, run, host=FILTERED):
         self.filters_path.write_text(json.dumps(
@@ -535,10 +557,11 @@ class TestTheFiltersReloadWithThePolicy(unittest.TestCase):
         return policy
 
     def test_a_good_pair_swaps_both(self):
-        self.write_policy({"hosts": [FILTERED, PLAIN]})
+        self.write_policy(f"* {FILTERED} * allow", f"* {PLAIN} * allow")
         self.write_filters(self.run_b)
         policy = self.enforced()
-        self.assertEqual(policy.hosts, (FILTERED, PLAIN))
+        self.assertEqual([r.name for r in policy.rules],
+                         [f"* {FILTERED} *", f"* {PLAIN} *"])
         self.assertEqual(policy.request_filters.filter_for(FILTERED),
                          self.run_b)
         self.assertEqual(policy.request_filters.digest,
@@ -555,31 +578,33 @@ class TestTheFiltersReloadWithThePolicy(unittest.TestCase):
         return self.listener.inspection.out.getvalue()
 
     def test_bad_filters_keep_both(self):
-        self.write_policy({"hosts": [FILTERED, PLAIN]})
+        self.write_policy(f"* {FILTERED} * allow", f"* {PLAIN} * allow")
         self.filters_path.write_text('{"filters": [], "extra": 1}')
         self.assertIn(str(self.filters_path), self._kept())
 
     def test_unparseable_filters_name_their_file(self):
-        self.write_policy({"hosts": [FILTERED, PLAIN]})
+        self.write_policy(f"* {FILTERED} * allow", f"* {PLAIN} * allow")
         self.filters_path.write_text("{")
         self.assertIn(str(self.filters_path), self._kept())
 
     def test_a_bad_policy_keeps_both(self):
         self.write_filters(self.run_b)
-        self.policy_path.write_text('{"tls": "inspect", "hosts": "x"}')
+        self.policy_path.write_text(
+            '{"tls": "inspect", "default": {"action": "block"}, '
+            '"rules": "x"}')
         self._kept()
 
     def test_a_policy_splicing_a_filtered_host_is_refused(self):
-        self.write_policy({"hosts": [FILTERED], "splice": ["*.example"]})
-        self.assertIn("splice", self._kept())
+        self.write_policy("* *.example * splice")
+        self.assertIn("splice rule", self._kept())
 
     def test_a_policy_splicing_part_of_a_filter_is_enforced_and_named(self):
         """The reload that leaves a host unfiltered says so in its line and
         the status file."""
         self.write_filters(self.run_b, host="*")
-        self.write_policy({"hosts": ["*"], "splice": ["updates.example"]})
+        self.write_policy("* * * allow", "* updates.example * splice")
         policy = self.enforced()
-        self.assertEqual(policy.splice, ("updates.example",))
+        self.assertEqual(policy.splice_hosts, ("updates.example",))
         self.assertEqual(policy.request_filters.filters[0].spliced,
                          ("updates.example",))
         self.assertIn(f"request filters reloaded from {self.filters_path}: "
@@ -594,7 +619,8 @@ class TestTheFlag(unittest.TestCase):
     def setUp(self):
         self.dir = _tmpdir(self)
         self.policy = self.dir / "policy.json"
-        self.policy.write_text('{"tls": "inspect", "hosts": ["api.example"]}')
+        self.policy.write_text(json.dumps(
+            policy_document("* api.example * allow")))
         self.filters = self.dir / "filters.json"
         run = _script(self.dir, "cat", "exec cat\n")
         self.filters.write_text(json.dumps(

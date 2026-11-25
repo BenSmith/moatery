@@ -14,7 +14,6 @@ from moatery.inspect_document import (
     NO_REQUEST_FILTERS, RequestFilter, inspect_policy_digest,
     pattern_covers,
 )
-from moatery.inspect_policy import Policy
 from moatery.request_filter import (
     EXIT_REFUSE,
     FAILED,
@@ -29,8 +28,9 @@ from moatery.request_filter import (
     load_request_filters,
     run_filter,
 )
+from tests.policy_document import policy as rules_policy
 
-POLICY = Policy("inspect", ("*",))
+POLICY = rules_policy("* * * allow")
 
 ENV_NAMES = {"MOAT_ID", "MOAT_REQ", "MOAT_HOST", "MOAT_METHOD", "MOAT_PATH",
              "MOAT_CONTENT_TYPE", "MOAT_LENGTH", "PATH"}
@@ -130,22 +130,25 @@ class TestTheDocument(_Dir):
             {"host": "api.example.com", "run": self.run_path},
             {"host": "*", "run": other}]}, "overlap")
 
-    def test_a_filter_a_splice_entry_covers_is_refused(self):
-        for host, splice in (("api.example.com", "*.example.com"),
-                             ("api.example.com", "API.example.com."),
-                             ("*.a.example.com", "*.example.com"),
-                             ("*", "*")):
+    def test_a_filter_a_splice_rule_covers_is_refused(self):
+        """A splice rule's host is normalised as it is read, so the
+        refusal names the host as the rule holds it."""
+        for host, splice, held in (
+                ("api.example.com", "*.example.com", "*.example.com"),
+                ("api.example.com", "API.example.com.", "api.example.com"),
+                ("*.a.example.com", "*.example.com", "*.example.com")):
             with self.subTest(host=host, splice=splice):
                 self.refused(
                     {"filters": [{"host": host, "run": self.run_path}]},
-                    f"covered by the policy's 'splice' entry {splice!r}",
-                    Policy("inspect", (), splice=(splice,)))
+                    f"covered by the policy's splice rule for {held!r}",
+                    rules_policy(f"* {splice} * splice"))
 
     def test_a_star_loads_beside_splice_with_the_spliced_names(self):
-        """Splice carves its names out of the filter, as it does out of
-        `hosts`: a filter is refused only when splice leaves it none."""
-        policy = Policy("inspect", ("*",),
-                        splice=("updates.example.net", "*.cdn.example"))
+        """A splice carves its names out of the filter, as it does out of
+        a broader allow: a filter is refused only when splices leave it
+        none."""
+        policy = rules_policy("* updates.example.net * splice",
+                              "* *.cdn.example * splice", "* * * allow")
         got = self.load({"filters": [{"host": "*", "run": self.run_path}]},
                         policy)
         self.assertEqual(got.filters[0].spliced,
@@ -156,8 +159,8 @@ class TestTheDocument(_Dir):
             "filters=1 spliced=*.cdn.example,updates.example.net")
 
     def test_only_the_splice_entries_a_filter_overlaps_are_named(self):
-        policy = Policy("inspect", (),
-                        splice=("api.example.com", "other.example.net"))
+        policy = rules_policy("* api.example.com * splice",
+                              "* other.example.net * splice")
         got = self.load({"filters": [
             {"host": "*.example.com", "run": self.run_path},
             {"host": "b.example.org", "run": self.run_path}]}, policy)
@@ -166,7 +169,7 @@ class TestTheDocument(_Dir):
         self.assertEqual(got.summary, "filters=2 spliced=api.example.com")
 
     def test_tls_splice_refuses_any_filter_and_admits_none(self):
-        policy = Policy("splice", ("*",))
+        policy = rules_policy("* * * splice", tls="splice")
         self.refused({"filters": [
             {"host": "api.example.com", "run": self.run_path}]},
             "tls 'splice'", policy)

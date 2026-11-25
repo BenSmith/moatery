@@ -52,7 +52,7 @@ STATUS_INTERVAL = 30.0
 class Counters:
     """What the responder reports.
 
-    `unlisted` counts queries for names no list admits. The channel is
+    `unlisted` counts queries for names no rule names. The channel is
     closed either way, since every name is answered here and nothing is
     asked onward, so a rising count is evidence that something in the
     workload is trying, never that anything left.

@@ -1018,7 +1018,7 @@ def log(name, *, dirs, write=print, pause=time.sleep):
 
 def refused(name, *, dirs):
     """The refusals in the hut's record its policy would still make, and
-    the names its workload asked for that no list admits."""
+    the names its workload asked for that no rule names."""
     hut, _settings = _inspected(name, dirs)
     policy = _policy(hut.policy)
     docs = (doc for path in record.records(hut.record)
@@ -1366,7 +1366,7 @@ def _naming(credential, dirs):
         if not settings.inspected:
             continue
         policy = _policy(hut.policy)
-        if any(e.credential == credential for e in policy.policy):
+        if any(c == credential for _, c in policy.credentials):
             yield hut, settings, policy
 
 
@@ -1458,9 +1458,8 @@ def credential_ls(*, dirs):
     for hut, settings in _huts(dirs):
         if not settings.inspected:
             continue
-        for entry in _policy(hut.policy).policy:
-            if entry.credential:
-                named.setdefault(entry.credential, set()).add(hut.name)
+        for _, credential in _policy(hut.policy).credentials:
+            named.setdefault(credential, set()).add(hut.name)
     rows = []
     for path in sorted(credentials_root(dirs).glob("*.json")):
         c = credentials.read(dirs, path.stem)

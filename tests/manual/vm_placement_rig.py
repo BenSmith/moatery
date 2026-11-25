@@ -47,7 +47,7 @@ THE ROWS
             443 moves `quic`.
   request   from inside the guest, with the placeholder, the provider
             answers 200 and reports the REAL key; the record says
-            forwarded under the credential.
+            allowed under the credential.
   unlisted  a host the policy does not name gets the inspector's 403,
             and the record says why.
   drop      a guest connect to another port at the answered address
@@ -77,7 +77,7 @@ from riglib import (  # noqa
     run, say,
 )
 from moatery.egress_ca import ca_cert_path  # noqa
-from moatery.egress_record import DROP_FOREIGN_CALLER, DROP_NOT_ALLOWLISTED  # noqa
+from moatery.egress_record import DROP_BLOCKED, DROP_FOREIGN_CALLER  # noqa
 
 CONTAINER = vm_rig.CONTAINER
 VM_DIR = vm_rig.VM_DIR
@@ -298,10 +298,10 @@ def probe(ns_pid, qemu_pid, reports, secret, answer, reads, base,
     row("request: the REAL key arrived at the provider",
         arrived == f"Bearer {secret}", f"the stub saw {arrived[:20]!r}")
     hit = next((r for r in records(reads) if r.get("host") == PROVIDER
-                and r.get("decision") == "forward"
+                and r.get("decision") == "allowed"
                 and r.get("credential") == CREDENTIAL
                 and r.get("status") == 200), None)
-    row("request: the record says forwarded under the credential",
+    row("request: the record says allowed under the credential",
         hit is not None, f"{hit}")
     env = vm_rig.pick(reports, "env").get("vars", {})
     row("request: the guest's environment holds the placeholder only",
@@ -315,9 +315,10 @@ def probe(ns_pid, qemu_pid, reports, secret, answer, reads, base,
         f"dialled {unl.get('address')}: http={unl.get('status')} "
         f"{unl.get('error', '')}")
     hit = next((r for r in records(reads) if r.get("host") == UNLISTED
-                and r.get("decision") == "drop"
-                and r.get("reason") == DROP_NOT_ALLOWLISTED), None)
-    row("unlisted: the record says dropped, 'not allowlisted'",
+                and r.get("decision") == "blocked"
+                and r.get("reason") == DROP_BLOCKED
+                and r.get("rule") == "default"), None)
+    row("unlisted: the record says blocked by default",
         hit is not None, f"{hit}")
 
     say("drop")
