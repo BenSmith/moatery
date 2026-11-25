@@ -2,9 +2,10 @@
 http_target: what a request target and an authority name, in one canonical
 form.
 
-The path is normalised here -- unreserved escapes decoded, dot segments
-resolved, duplicate slashes collapsed -- and the normalised form is what the
-policy matches and what goes upstream, so the two cannot address different
+The path is normalised -- unreserved escapes decoded, dot segments
+resolved, duplicate slashes collapsed -- by inspect_document, which holds a
+rule's path to the same form, and the normalised form is what the policy
+matches and what goes upstream, so the two cannot address different
 resources. An encoded slash gives a path two readings, both of which the
 policy must permit, and a path an origin would resolve to a third is
 refused. The authority (`Host`, or an absolute-form target) and a
@@ -17,8 +18,8 @@ from typing import NamedTuple
 
 from .inspect_document import (
     hostname_bad_character, hostname_empty_label, normalize_hostname,
-    path_readings,
 )
+from .inspect_document import normalise_path as _normalise_path
 from .egress_plane import CLEARTEXT, TLS
 from .http_framing import RequestUnreadable
 
@@ -34,122 +35,16 @@ SCHEME_HTTP = Scheme("http", CLEARTEXT.guest_port)
 SCHEME_HTTPS = Scheme("https", TLS.guest_port)
 
 
-# RFC 3986's unreserved characters, whose escapes are equivalent to them.
-_UNRESERVED = frozenset(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-
-_HEX = frozenset("0123456789abcdefABCDEF")
-
-
-def _decode_unreserved(path):
-    """A path with unreserved percent-encodings decoded and the rest kept.
-
-    `%2e` is decoded, so dot-segment resolution sees the dots an origin
-    will. Every other escape stays, in uppercase hex, so one path has one
-    spelling: an encoded slash among them, which path_readings reads both
-    ways.
-    """
-    out = []
-    i = 0
-    while i < len(path):
-        ch = path[i]
-        if ch != "%":
-            out.append(ch)
-            i += 1
-            continue
-        digits = path[i + 1:i + 3]
-        if len(digits) != 2 or digits[0] not in _HEX or digits[1] not in _HEX:
-            raise RequestUnreadable(
-                f"{path[i:i + 3]!r} in the request target is not a percent "
-                "escape, and a target with a stray % in it is read one way "
-                "here and another by anything that repairs it")
-        decoded = chr(int(digits, 16))
-        if decoded in _UNRESERVED:
-            out.append(decoded)
-        else:
-            out.append("%" + digits.upper())
-        i += 3
-    return "".join(out)
-
-
-def _resolve_dot_segments(path):
-    """A path with `.` and `..` resolved and empty segments collapsed.
-
-    A `..` at the root is discarded, as RFC 3986 says. A trailing slash is
-    kept, since `/a` and `/a/` are different resources.
-    """
-    segments = path.split("/")
-    trailing = segments[-1] in ("", ".", "..")
-    out = []
-    for segment in segments:
-        if segment in ("", "."):
-            continue                    # collapses `//` in the same pass
-        if segment == "..":
-            if out:
-                out.pop()
-            continue
-        out.append(segment)
-    return "/" + "/".join(out) + ("/" if trailing and out else "")
-
-
 def normalise_path(path):
-    """The canonical form of an origin-form path, or raise.
+    """The canonical form of an origin-form path, or RequestUnreadable.
 
-    The query is carried through untouched and is not part of what `paths`
-    matches. `;params` stay inside their segment, except on a dot segment,
-    which _refuse_second_readings refuses.
+    inspect_document's normalise_path, which a rule's path is held to as
+    well, so a rule is spelt as the request it matches is read.
     """
-    if "#" in path:
-        raise RequestUnreadable(
-            "a fragment in the request target: it is not part of what is sent "
-            "to an origin, and a parser that keeps it addresses a different "
-            "resource from one that drops it")
-    path, sep, query = path.partition("?")
-    path = _decode_unreserved(path)
-    _refuse_second_readings(path)
-    path = _resolve_dot_segments(path)
-    _refuse_a_moving_slash(path)
-    return path + sep + query
-
-
-def _refuse_a_moving_slash(path):
-    """Refuse a path whose separator reading an origin resolves further.
-
-    An encoded slash that makes a dot segment, an empty one or a `..;`
-    reaches, at an origin that splits on it, a path neither reading names:
-    `/v2/..%2Fadmin` is `/admin` there.
-    """
-    split = path_readings(path)[-1]
-    if split == path:
-        return
-    if _resolve_dot_segments(split) != split:
-        raise RequestUnreadable(
-            "an encoded slash in the request target makes a dot or empty "
-            "segment of it, so an origin that splits on the slash serves a "
-            "path this cannot authorise")
-    _refuse_second_readings(split)
-
-
-def _refuse_second_readings(path):
-    """Refuse a decoded path some origins read as another path.
-
-    A backslash is a separator to some origins, and a dot segment with
-    `;params` is a dot segment to those that strip params first:
-    `/allowed/..;/admin` matches `/allowed/*` and reaches `/admin` there.
-    """
-    if "\\" in path or "%5C" in path:
-        raise RequestUnreadable(
-            "a backslash in the request target: some origins read it as a "
-            "separator and some as a byte, so it is not a path this can "
-            "authorise")
-    for segment in path.split("/"):
-        # `%3B` too, for an origin that decodes before it strips params.
-        name, semi, _params = segment.replace("%3B", ";").partition(";")
-        if semi and name in (".", ".."):
-            raise RequestUnreadable(
-                f"the segment {segment!r} is a dot segment to an origin that "
-                "strips ;params and a name to one that does not, so it is "
-                "not a path this can authorise")
+    try:
+        return _normalise_path(path)
+    except ValueError as exc:
+        raise RequestUnreadable(str(exc)) from None
 
 
 def normalise_target(method, target, scheme=SCHEME_HTTP):
