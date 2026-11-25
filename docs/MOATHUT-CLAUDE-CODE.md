@@ -32,21 +32,32 @@ says it cannot load your organization's policy.
 ```
 cat > ~/claude-policy.json <<'END'
 {
-  "hosts": ["claude.ai", "downloads.claude.ai",
-            "mirrors.fedoraproject.org", "dl.fedoraproject.org",
-            "download-ib01.fedoraproject.org",
-            "d2lzkl7pfhq30w.cloudfront.net",
-            "codecs.fedoraproject.org", "ciscobinary.openh264.org",
-            "pypi.org", "files.pythonhosted.org",
-            "github.com", "*.githubusercontent.com"],
-  "policy": [
-    {"host": "api.anthropic.com", "methods": ["GET", "HEAD", "POST"],
-     "paths": ["/v1/messages", "/v1/messages/*", "/api/*",
-               "/mcp-registry/*"],
-     "credential": "claude"},
-    {"host": "platform.claude.com", "methods": ["GET"],
-     "paths": ["/v1/oauth/hello"]}
-  ]
+  "default": {"action": "block"},
+  "rules": [
+    {"method": "*", "host": "claude.ai", "path": "*", "action": "allow"},
+    {"method": "*", "host": "downloads.claude.ai", "path": "*", "action": "allow"},
+    {"method": "*", "host": "mirrors.fedoraproject.org", "path": "*", "action": "allow"},
+    {"method": "*", "host": "dl.fedoraproject.org", "path": "*", "action": "allow"},
+    {"method": "*", "host": "download-ib01.fedoraproject.org", "path": "*", "action": "allow"},
+    {"method": "*", "host": "d2lzkl7pfhq30w.cloudfront.net", "path": "*", "action": "allow"},
+    {"method": "*", "host": "codecs.fedoraproject.org", "path": "*", "action": "allow"},
+    {"method": "*", "host": "ciscobinary.openh264.org", "path": "*", "action": "allow"},
+    {"method": "*", "host": "pypi.org", "path": "*", "action": "allow"},
+    {"method": "*", "host": "files.pythonhosted.org", "path": "*", "action": "allow"},
+    {"method": "*", "host": "github.com", "path": "*", "action": "allow"},
+    {"method": "*", "host": "*.githubusercontent.com", "path": "*", "action": "allow"},
+    {"method": "GET", "host": "api.anthropic.com", "path": "/v1/messages/*", "action": "allow"},
+    {"method": "GET", "host": "api.anthropic.com", "path": "/api/*", "action": "allow"},
+    {"method": "GET", "host": "api.anthropic.com", "path": "/mcp-registry/*", "action": "allow"},
+    {"method": "HEAD", "host": "api.anthropic.com", "path": "/v1/messages/*", "action": "allow"},
+    {"method": "HEAD", "host": "api.anthropic.com", "path": "/api/*", "action": "allow"},
+    {"method": "HEAD", "host": "api.anthropic.com", "path": "/mcp-registry/*", "action": "allow"},
+    {"method": "POST", "host": "api.anthropic.com", "path": "/v1/messages/*", "action": "allow"},
+    {"method": "POST", "host": "api.anthropic.com", "path": "/api/*", "action": "allow"},
+    {"method": "POST", "host": "api.anthropic.com", "path": "/mcp-registry/*", "action": "allow"},
+    {"method": "GET", "host": "platform.claude.com", "path": "/v1/oauth/hello", "action": "allow"}
+  ],
+  "credentials": {"api.anthropic.com": "claude"}
 }
 END
 ```
@@ -54,10 +65,12 @@ END
 - `claude.ai` serves the installer; remove it once Claude Code is
   installed.
 - `downloads.claude.ai` serves the binary, and its updates.
-- `api.anthropic.com` is brokered: every request to it carries your
-  token, attached on the way out. Its paths are the model and Claude
+- `api.anthropic.com` is brokered: `credentials` gives it the
+  `claude` credential, so every request its rules allow carries your
+  token, attached on the way out. Its rules allow the model and Claude
   Code's own endpoints there (settings, feature flags, event logging,
-  the MCP registry).
+  the MCP registry); a path ending `/*` is that path and everything
+  under it.
 - `platform.claude.com` is Claude Code's other check at start: it
   stops with "Failed to connect" without it. The check carries no
   token, so it is not brokered, and nothing else there is allowed.
@@ -74,7 +87,9 @@ END
 - `pypi.org` to the end is for your own work. Add what your projects
   fetch.
 - Claude Code also sends logs to `http-intake.logs.us5.datadoghq.com`.
-  It works without it; leave it refused.
+  It works without it; leave it to `default`. A rule `{"method": "POST",
+  "host": "*.datadoghq.com", "path": "/api/v2/logs", "action": "block",
+  "status": 202}` answers them as arrived and sends nothing.
 
 ## 3. Create the hut and install Claude Code
 
@@ -126,9 +141,9 @@ A host Claude Code or a tool needs and the policy lacks shows up in
 ## Logging in inside the hut instead
 
 For Remote Control or the Chrome integration, log in in the hut rather
-than seal a token. Leave out `credential add`, and give the policy
-`api.anthropic.com` in `hosts`, unbrokered, with `platform.claude.com`
-and `console.anthropic.com` beside it: one of them is where the login
+than seal a token. Leave out `credential add` and `credentials`, and
+give the policy rules allowing every request to `api.anthropic.com`,
+unbrokered, `platform.claude.com` and `console.anthropic.com`: one of them is where the login
 trades its code for a token (which, untested; `moathut log claude`
 shows it, and the other can go). In the hut, run `claude` and choose
 your Claude account: it prints a URL to open on your desktop, and you
@@ -147,7 +162,8 @@ moathut credential add anthropic --host api.anthropic.com \
     --env ANTHROPIC_API_KEY
 ```
 
-and the brokered entry above with `"credential": "anthropic"`. On first
+and `"credentials": {"api.anthropic.com": "anthropic"}` in the policy
+above. On first
 start Claude Code asks whether to use the key it finds; say yes.
 
 ## Not covered

@@ -16,8 +16,8 @@ reference.
 
 ## What a hut is for
 
-An agent or a toolchain run from a terminal. It reaches the hosts its
-policy lists, over HTTPS and HTTP; it holds a placeholder where a
+An agent or a toolchain run from a terminal. It reaches what its
+policy's rules allow, over HTTPS and HTTP; it holds a placeholder where a
 provider's key would be; and it shares with the host only the
 directories `create` was told to mount. Every other port is dropped,
 so git over ssh cannot leave a hut, and git over https can.
@@ -36,8 +36,8 @@ A provider's key in it is the real one: there is no broker to hold it.
 
 `ls` marks such a hut `network-policy:none`, and never `unprotected`;
 its prompt reads `⬢ NAME uninspected`, and warns of no rules. `enter`
-neither looks for the rules nor starts listeners. `log`, `allow` and
-`network-policy` refuse it, and so do `request-filters` and
+neither looks for the rules nor starts listeners. `log`, `allow`,
+`rules` and `network-policy` refuse it, and so do `request-filters` and
 `create --request-filters`; no credential is its. A hut made
 `--like` it has no network policy either, unless given
 `--network-policy FILE`, and `--network-policy none` with `--like` a
@@ -56,6 +56,7 @@ moathut cp SRC... DEST
 moathut log NAME [--refused]
 moathut explain NAME HOST [--method M] [--path P]
 moathut allow NAME HOST [--method M]... [--path P]...
+moathut rules NAME [HOST]
 moathut network-policy NAME
 moathut request-filters NAME
 moathut credential add ID [--host HOST]... [--env VARIABLE]
@@ -189,60 +190,177 @@ is not reached.
 ## The policy loop
 
 The command line is simple. The policy is where the effort goes: every
-host the workload reaches has to be listed.
+request the workload makes is decided by one of the document's rules,
+or by its `default` ([POLICY.md](POLICY.md), "Which rule decides").
+A hut whose rules are not yet trusted runs with `default` `allow`; its
+record then holds everything it sent, and `rules` shows what tighter
+rules would have done to it before they apply.
 
 - **log** follows the hut's record, one line per request or refused
   connection, from its last twenty, and on into the next file when it is
-  rotated. With `--refused` it prints instead the lines, in the record
-  and the rotated ones it keeps, whose decision is `drop`, counted by
-  host and reason, with the method and path of a request the entries
-  refused; and the responder's `unlisted_names`, the names the workload
-  asked for that no list admits. Both leave out what the policy now lets
-  through.
+  rotated. A line ends with `rule=`, the rule that decided it, and
+  `rule_split=` where another decided an encoded slash's other reading:
+
+  ```
+  2026-09-30T01:02:03.456Z  allowed 200  GET     forge.local/ben/customs.git/info/refs  rule=* forge.local /ben/customs.git/*
+  2026-09-30T01:02:04.012Z  blocked 202  POST    http-intake.logs.us5.datadoghq.com/api/v2/logs  (blocked by rule)  rule=POST *.datadoghq.com /api/v2/logs
+  ```
+
+  With `--refused` it prints instead the lines, in the record and the
+  rotated ones it keeps, whose decision is `blocked`, counted by host
+  and reason, with the method and path of a request a rule blocked; and
+  the responder's `unlisted_names`, the names the workload asked for
+  that no rule names. Both leave out what the policy lets through now: a
+  request a rule blocked is asked of the policy's `decide` again, and a
+  connection blocked at its ClientHello of its `sole`, the rule that
+  decides every request to the name.
 - **explain** says what the hut's policy and request filters do with
-  HOST: the `hosts` patterns or the entries that admit it, whether its
-  TLS is terminated or spliced, and by what, each entry that governs it,
-  the credential its requests are brokered with (and why the broker
-  cannot attach it, if it cannot), the filter its request bodies go
-  through, and an `internal_expected` pattern naming it. With `--method`
-  or `--path` (GET and `/` standing in for the one not given) it judges
-  that request too, parsed as the inspector parses one: the method as
-  given, so a lowercase one is refused, and the path normalised, with
-  both readings of an encoded slash shown. A spliced host's request is
-  judged over http alone, since its https is never read. A filtered
-  host's request is permitted subject to its filter, whose answer
-  depends on the body. It answers with the inspector's own loaders,
-  parser and `Policy`, from the documents on disk; when the running
-  inspector holds others, it says so, and they apply once it reloads.
-- **allow** only widens. A host no list names goes into `hosts`, or,
-  with `--method` or `--path`, into an entry of its own, where the one
-  not given is `["*"]`. A host `hosts`
-  admits is left alone: an entry for it would confine it to the entry. A
-  host entries govern takes another entry, since `hosts` is not
-  consulted for it, and so needs `--method` or `--path`; if it is
-  brokered, `--path`, or its key would go with every request. HOST is a
-  name; a pattern is written with `network-policy`.
+  HOST: every rule whose host matches it, most specific first, then
+  `default`; whether a rule whose host is not `*` names it, which is
+  what the responder counts as listed; how its ClientHello is decided
+  (spliced, every request blocked through a handshake, every request
+  allowed, or its requests decided one by one, and then whether its
+  origin is dialled); the credential its requests are brokered with
+  (and why the broker cannot attach it, if it cannot); the filter its
+  request bodies go through; and an `internal_expected` pattern naming
+  it:
+
+  ```
+  api.github.com
+    rules       3 match it, most specific first, then default:
+                  POST api.github.com /graphql  allow
+                  GET api.github.com /repos/*   allow
+                  * *.github.com *              allow
+                  default                       block 403
+    listed      yes
+    tls         terminated, its requests decided one by one
+    credential  gh, which the broker attaches to a request a rule for api.github.com itself allows
+    filter      none
+  ```
+
+  With `--method` or `--path` (GET and `/` standing in for the one not
+  given) it decides that request too, parsed as the inspector parses
+  one: the method as given, so a lowercase one is refused, and the path
+  normalised. Each reading of the path lists the rules that match it in
+  the order they rank, the one that decides marked, and the last line
+  is the inspector's answer:
+
+  ```
+    request     POST /user
+                  * *.github.com *  allow  <- decides
+                  default           block 403
+                blocked, 403: brokered host allowed by a pattern
+  ```
+
+  A path holding an encoded slash is shown read both ways, each with its
+  own rules. A spliced host's request is decided over http alone, since
+  its https is never read. A filtered host's request is allowed subject
+  to its filter, whose answer depends on the body. It answers with the
+  inspector's own loaders, parser and `Policy`, from the documents on
+  disk; when the running inspector holds others, it says so, and they
+  apply once it reloads.
+- **allow** writes an `allow` rule for HOST for each `--method` and
+  `--path` given, `*` for the one not given, replacing a rule with the
+  same method, host and path. A path is exact or a prefix ending `/*`.
+  It edits no other rule, so one broader than it still decides what it
+  does not match ([POLICY.md](POLICY.md)). When
+  every rule it would write is an `allow` already, it says the policy
+  allows that already and changes nothing. A brokered name needs
+  `--path`, or its key would go with every request. Under `tls`
+  `"splice"` nothing is decrypted, so it is refused: a splice rule is
+  written with `network-policy`. HOST is a name; a pattern is written
+  with `rules` or `network-policy`.
+- **rules** opens the hut's record as a draft of rules (below), and
+  writes the ones the edited draft spells.
 - **network-policy** opens a copy of the document in `$VISUAL`,
   `$EDITOR` or `vi`. A copy that comes back unchanged changes nothing;
   one that does not load is refused, and opened again if there is a
   terminal to ask on.
-- Either checks the edited document with the inspector's own loader
+- Each checks the edited document with the inspector's own loader
   (`moatery.inspect_policy.load_policy`), and its credentials as
   `create` does, before it replaces the file, so a mistake is an error
-  at the command and not a hut whose inspector will not start. A policy
-  that names a credential for the first time gains a broker, and one that
-  names none loses it: the hut's units are written again. Then, if they
-  are running, the inspector and the responder are reloaded
-  ([POLICY.md](POLICY.md)): a request already relaying finishes, and
-  the next is decided against the new document. Nothing is cut, and
-  the command waits until the inspector's status file names the new
-  document. The inspector is restarted instead when its unit changed,
-  which a broker gained or lost does, when `tls` changed, or when it
-  did not take the reload; a restart binds again in the same namespace,
-  a connection in the gap is refused, not let through, and one open is
-  cut. The command says which it did. A stopped hut has the policy from
-  its next start; a running workload has a new credential's variable
-  from its next start.
+  at the command and not a hut whose inspector will not start. `rules`
+  and `network-policy` write nothing if the document on disk changed
+  while the editor was open, by an `allow` or another edit, which would
+  be lost under the draft; run the command again to start from the
+  policy as it is. A policy that names a credential for the first time
+  gains a broker, and one that names none loses it: the hut's units are
+  written again. Then, if they are running, the inspector and the
+  responder are reloaded ([POLICY.md](POLICY.md)): a request already
+  relaying finishes, and the next is decided against the new document.
+  Nothing is cut, and the command waits until the inspector's status
+  file names the new document. The inspector is restarted instead when
+  its unit changed, which a broker gained or lost does, when `tls`
+  changed, or when it did not take the reload; a restart binds again in
+  the same namespace, a connection in the gap is refused, not let
+  through, and one open is cut. The command says which it did. A
+  stopped hut has the policy from its next start; a running workload
+  has a new credential's variable from its next start.
+
+### moathut rules
+
+`moathut rules NAME [HOST]` reads every record file the hut keeps,
+groups their lines by method, host and path, and opens the groups in
+`$VISUAL`, `$EDITOR` or `vi`, one line each, as `network-policy` opens
+the document:
+
+```
+# action  method  host                                path                                 n  decided by
+block     POST    forge.local                         /ben/customs.git/git-receive-pack    1
+allow     POST    forge.local                         /ben/customs.git/git-upload-pack     2  * forge.local /ben/customs.git/*
+allow     GET     forge.local                         /ben/customs.git/info/refs           4  * forge.local /ben/customs.git/*
+splice    -       gs.apple.com                        -                                    1  * *.apple.com *
+202       POST    http-intake.logs.us5.datadoghq.com  /api/v2/logs                        12  POST *.datadoghq.com /api/v2/logs
+block     GET     resources.jetbrains.com             /storage/fus/config/v4/FUS/PY.json   1  default
+```
+
+- A line's action and its `decided by` are what the policy does now,
+  asked of the inspector's own `decide`, not what the record says was
+  done. `decided by` is blank where the rule that decides is the line's
+  own; where another decides an encoded slash's other reading, its name
+  follows.
+- The action is `allow`, `block` (a 403), the status of a block with
+  another (`202`), or `splice`. `-` is `*`.
+- A connection's line, with a host alone (a splice, a close, a bump),
+  is `- HOST -`, decided by the rule that decides every request to the
+  name. One whose requests are decided one by one shows `?`, decided by
+  `each request`.
+- Lines are sorted by host, then path, then method; `n` counts lines
+  across every record file. For each host and the rule that decides its
+  lines, the 20 with the most lines are shown and the rest fold into
+  one `#` line, such as `# 312 more under * files.pythonhosted.org
+  /packages/*`.
+- HOST, a name or a `*.` pattern, narrows the draft to the lines whose
+  host it matches.
+
+A line whose action, method, host or path is changed is written as the
+rule it spells, replacing one with the same three or added to the
+document. Widening is a host to `*.` and a suffix of it, a path to a
+prefix of it ending `/*`, or any of the three to `*`. A line left
+alone, deleted or folded writes nothing, and no line edits a broader
+rule that decides it, which would change every line under it: that is
+written with `network-policy`. A line whose path holds `%2F` also writes
+the rule for its other reading.
+
+The draft is refused, and opened again, when a line has fewer than four
+words, spells a rule the loader refuses, spells a rule that matches no
+line in the record (a rule for requests never seen is written with
+`network-policy`), or spells one method, host and path with two actions.
+
+Then the document it makes is replayed over every group in the record,
+narrowed or not, since a widened line can decide hosts outside HOST.
+Each group whose outcome would change is printed, the most frequent
+first, and it asks before it applies:
+
+```
+ 1  GET  resources.jetbrains.com/storage/fus/config/v4...  blocked 403 -> allowed
+apply? [y/N]
+```
+
+An allowed side shows no status: the origin's cannot be predicted. The
+record keeps no bodies, so what a request filter would answer is not
+replayed. Its question needs a terminal, so without one `rules` is
+refused. With no request in the record it says so and opens nothing.
 
 Package installs inside a hut are the hard case: a mirror list spreads
 over many hosts, and the install does not outlive a stop (next
@@ -265,11 +383,12 @@ filters, and its inspector is started without the flag.
   until its status file names the new document. For a hut that had no
   filters, the units are written again with the flag and the inspector
   is restarted instead. A stopped hut has them from its next start.
-- `network-policy` and `allow` load the hut's filters beside the new
-  policy too, and refuse one that would strand them, such as a `splice`
-  covering a filter's whole pattern: the inspector reloads the two
-  together, and refuses the pair. A `splice` over part of one, as under
-  `*`, leaves those hosts unfiltered.
+- `network-policy`, `rules` and `allow` load the hut's filters beside
+  the new policy too, and refuse one that would strand them, such as a
+  splice rule covering a filter's whole pattern: the inspector reloads
+  the two together, and refuses the pair. A splice over part of one, as
+  `*.example.com` under a filter for `*`, leaves those hosts
+  unfiltered. A filter runs only on a request a rule allows.
 
 Both `create` and `request-filters` refuse a `run` that is in, or is
 reached through, a place a hut can write, as `cp` refuses a path
@@ -329,11 +448,11 @@ nothing changes.
 hosts, and the huts whose policy names it. **credential rm** refuses
 while a hut's policy names the credential.
 
-A credential's hosts are the most it is sent to. Each hut has its own
-broker, holding the credentials its policy names, for those of their
-hosts the policy brokers with them: the inspector's own choice of
-credential for a host, among the hosts `credential add` named. The
-broker picks a credential by `Host`, so a broker for every hut lets two
+A credential's hosts are the most it is sent to. A hut's policy gives
+a name its credential in `credentials` ([POLICY.md](POLICY.md)), and
+each name must be one of that credential's hosts, exactly. Each hut has
+its own broker, holding the credentials its policy names, for the names
+it gives them. The broker picks a credential by `Host`, so a broker for every hut lets two
 huts hold different keys for one provider, and `rm` takes the hut's
 broker with it. The workload's environment gets each named credential's
 variable, set to its placeholder.
@@ -554,9 +673,9 @@ them; one that dies is started again (`Restart=on-failure`).
   units that load a hut's rules, which a hut able to write them could
   drop;
 - a name outside `[a-z0-9-]`, or one podman already uses;
-- a policy naming a credential that has not been added, an entry naming
-  one for a host `credential add` did not name, a credential an earlier
-  entry takes every host of, and two credentials setting one variable;
+- a policy naming a credential that has not been added, a name in its
+  `credentials` that is not one of that credential's hosts, and two
+  credentials setting one variable;
 - a credential in a hut when `XDG_RUNTIME_DIR` is not set, since the
   broker's socket is in it.
 

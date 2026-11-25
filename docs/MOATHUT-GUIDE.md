@@ -28,13 +28,22 @@ For a hut to keep running after you log out, turn on lingering once:
 
 ## Your first hut
 
-**1. Write a policy.** It lists the hosts the hut may reach, as JSON.
-This one allows Python packages and GitHub:
+**1. Write a policy.** It is a list of rules, as JSON, each saying what
+happens to one kind of request, and a `default` for a request no rule
+matches. This one allows Python packages and GitHub, and blocks the
+rest:
 
 ```json
 {
-  "hosts": ["pypi.org", "files.pythonhosted.org",
-            "github.com", "*.githubusercontent.com"]
+  "default": {"action": "block"},
+  "rules": [
+    {"method": "*", "host": "pypi.org", "path": "*", "action": "allow"},
+    {"method": "*", "host": "files.pythonhosted.org", "path": "*",
+     "action": "allow"},
+    {"method": "*", "host": "github.com", "path": "*", "action": "allow"},
+    {"method": "*", "host": "*.githubusercontent.com", "path": "*",
+     "action": "allow"}
+  ]
 }
 ```
 
@@ -244,15 +253,16 @@ moathut log work
 ```
 
 ```
-2026-09-30T14:02:11.482Z  forward 200  GET     pypi.org/simple/requests/
-2026-09-30T14:02:15.907Z  drop    403  terminate example.org  (not allowlisted)
+2026-09-30T14:02:11.482Z  allowed 200  GET     pypi.org/simple/requests/  rule=* pypi.org *
+2026-09-30T14:02:15.907Z  blocked 403  terminate example.org  (blocked by rule)  rule=default
 ```
 
-The word after the time says what the inspector did: `forward`
-relayed a request, and `drop` refused a request or a connection. In a
-refusal, `terminate` means the inspector had opened the HTTPS
-connection to read its requests, and the reason is in parentheses at
-the end.
+The word after the time says what the inspector did: `allowed`
+relayed a request, `blocked` refused a request or a connection, and
+`spliced` relayed a connection it never opened. `rule=` is the rule
+that decided, or `default`. In a refusal, `terminate` means the
+inspector had opened the HTTPS connection to answer it, and the reason
+is in parentheses.
 
 It starts from the last twenty lines and keeps following. Press Ctrl-C
 to stop. A line ending `suspect` is a refusal no ordinary client
@@ -263,7 +273,7 @@ before it are kept beside it.
 
 **See what is still refused.** `log --refused` sums up, by host and
 reason, what the record holds that the current policy would still
-refuse. It also lists the names the hut looked up that no list admits:
+block. It also lists the names the hut looked up that no rule names:
 
 ```
 moathut log work --refused
@@ -271,8 +281,8 @@ moathut log work --refused
 
 ```
 refused, and refused by the policy now:
-       2  example.org  (not allowlisted)
-names asked for that no list admits:
+       2  example.org  (blocked by rule)
+names asked for that no rule names:
        4  example.org
 to allow one: moathut allow work HOST [--method M]... [--path P]...
 ```
@@ -280,9 +290,9 @@ to allow one: moathut allow work HOST [--method M]... [--path P]...
 Some names in that last list are just lookups a tool made and didn't
 need. Allow the hosts you want the hut to use, not every name listed.
 
-**Ask what the policy does.** `explain` says what the hut's policy
-does with a host, and which part of it decides, without sending
-anything. Give a method or a path to have one request judged:
+**Ask what the policy does.** `explain` lists the rules that match a
+host, most specific first, and says which one decides, without sending
+anything. Give a method or a path to have one request decided:
 
 ```
 moathut explain work api.example.org --method POST --path /v2/items
@@ -294,17 +304,46 @@ moathut explain work api.example.org --method POST --path /v2/items
 moathut allow work example.org
 ```
 
-This adds the host to `hosts`, which allows any method and any path. To
+This writes a rule allowing any method and any path to the host. To
 allow less, give the methods or paths:
 
 ```
 moathut allow work api.example.org --method GET --path '/v2/*'
 ```
 
-`--method` and `--path` can be repeated. In a path pattern, `*` also
-matches `/`, so `/v2/*` covers everything under `/v2/`. `allow` only
-ever adds. It takes a host name; to allow a pattern such as
-`*.example.org`, edit the policy.
+`--method` and `--path` can be repeated, and a rule is written for each
+pair. A path is exact, or a prefix ending `/*`: `/v2/*` covers `/v2`
+and everything under it, but not `/v2x`. A `*` anywhere else in a path
+is refused. `allow` writes only the rules asked for, replacing one with
+the same method, host and path, and leaves every other alone. It takes a
+host name; to allow a pattern such as `*.example.org`, use `rules` or
+edit the policy.
+
+**Write rules from what the hut did.**
+
+```
+moathut rules work
+```
+
+This opens the hut's record in your editor, one line per method, host
+and path it sent, with what the policy does with it now and the rule
+that decides:
+
+```
+# action  method  host                     path                                n  decided by
+allow     GET     pypi.org                 /simple/requests/                   4  * pypi.org *
+block     GET     resources.jetbrains.com  /storage/fus/config/v4/FUS/PY.json  1  default
+```
+
+Change a line's action (`allow`, `block`, a status such as `202` for a
+block the client should take as success, or `splice`), or widen its
+host to `*.SUFFIX`, its path to `PREFIX/*` or any of the three to `-`
+for any, and save. Each changed line is written as a rule. Before
+anything is written you see which requests in the record would be
+decided differently, and are asked to apply. A hut you don't yet know
+the needs of can start with `"default": {"action": "allow"}`; its
+record then holds everything it sent, `rules` writes a rule for what it
+should keep, and `network-policy` then sets `default` to `block`.
 
 **Edit the policy.**
 
@@ -317,8 +356,8 @@ save and quit, the document is checked before it replaces the old one.
 If it has a mistake, you're told what's wrong and offered the editor
 again. Nothing changes until a document loads.
 
-Either command applies the change to a running hut straight away, and
-prints what it did:
+Each of these commands applies the change to a running hut straight
+away, and prints what it did:
 
 - `its inspector and responder reloaded` is the usual case. The new
   policy decides the next request. Nothing is interrupted: a download
@@ -359,22 +398,29 @@ client checks a key's shape before sending it, `--placeholder-prefix`
 starts the placeholder the way the real key does, such as `gho_`.
 
 **2. Name it in the hut's policy.** Use `moathut network-policy work`
-and add an entry:
+to give the host its credential in `credentials`, and allow the
+endpoints the hut calls with rules for that host:
 
 ```json
 {
-  "hosts": ["pypi.org", "files.pythonhosted.org"],
-  "policy": [
-    {"host": "api.anthropic.com", "methods": ["POST"],
-     "paths": ["/v1/messages"], "credential": "anthropic"}
-  ]
+  "default": {"action": "block"},
+  "rules": [
+    {"method": "*", "host": "pypi.org", "path": "*", "action": "allow"},
+    {"method": "*", "host": "files.pythonhosted.org", "path": "*",
+     "action": "allow"},
+    {"method": "POST", "host": "api.anthropic.com",
+     "path": "/v1/messages", "action": "allow"}
+  ],
+  "credentials": {"api.anthropic.com": "anthropic"}
 }
 ```
 
-Always give a brokered entry `paths`, listing the endpoints the hut
-actually calls. Without them, the hut could call any endpoint with the
-real key attached, including one that echoes the request's headers
-back, which would hand it the key.
+Give a brokered host's rules paths, listing the endpoints the hut
+actually calls. A rule of every path would let the hut call any
+endpoint with the real key attached, including one that echoes the
+request's headers back, which would hand it the key. The key goes only
+with a request a rule naming that host allows: one a pattern or
+`default` lets through is blocked.
 
 The first credential a hut names gives it a broker, the process that
 holds the keys, so this edit restarts the inspector. The variable
@@ -463,9 +509,9 @@ What you will notice first:
 - **`dnf install` doesn't last.** Every start is a fresh container, so
   build the tools into an image (below), or install them under the
   home.
-- **The network isn't the host's.** The hut reaches only the hosts its
-  policy lists, over HTTPS and HTTP. Nothing on your host or your LAN
-  answers it unless the policy lists it, and a server started in the
+- **The network isn't the host's.** The hut reaches only what its
+  policy allows, over HTTPS and HTTP. Nothing on your host or your LAN
+  answers it unless the policy allows it, and a server started in the
   hut can't be reached from outside it. Use HTTPS git remotes.
 - **No display, audio, GPU or devices,** and none of `/run/host`,
   `distrobox-export`, `distrobox-host-exec` or `flatpak-spawn --host`.
@@ -604,14 +650,15 @@ Nothing leaks, but things fail until the unit starts. The journalctl
 line in the warning shows why.
 
 **Everything gets 403.** Check `moathut log work --refused` to see
-what was refused and why. `not permitted by policy` means the host is
-allowed, but not that method or path.
+what was refused and why, and `moathut explain work HOST --method M
+--path P` to see which rule blocks a request. `blocked by rule` names
+the rule in the line's `rule=`; `default` means no rule matched.
 
 **A tool complains about certificates.** It is probably ignoring the
 system bundle and the variables above. Point it at `$SSL_CERT_FILE`.
-Some clients pin a certificate or require HTTP/2 only; those need the
-host in `splice` ([POLICY.md](POLICY.md), "splice" and "HTTP/2"),
-which checks the name only and nothing inside the connection.
+Some clients pin a certificate or require HTTP/2 only; those need a
+splice rule for the host ([POLICY.md](POLICY.md), "HTTP/2"), which
+checks the name only and nothing inside the connection.
 
 **`dnf upgrade` fails in `ca-certificates`,** with `p11-kit: couldn't
 complete writing file: .../tls-ca-bundle.pem: Unknown error 16`. The

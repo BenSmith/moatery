@@ -1,152 +1,235 @@
 # The policy document
 
-A policy says what a workload may send out. moatery denies by default:
-the workload's outbound HTTP and HTTPS are redirected to the inspector,
-which lets a request through only if the policy admits its host, and,
-where the policy narrows that host, the request's method and path.
-Everything else is refused. The policy also names the hosts that need a
-credential the workload is not given; their requests go to the broker,
-which attaches the real one, so the workload never holds it.
+A policy says what a workload may send out. The workload's outbound HTTP
+and HTTPS are redirected to the inspector, which decides each request by
+the policy's rules: each rule names a method, a host and a path, and
+says what happens to the requests it matches. A request no rule matches
+takes the document's `default`, which the document states. The policy
+also names the hosts that need a credential the workload is not given;
+their requests go to the broker, which attaches the real one, so the
+workload never holds it.
 
 A policy names hosts, not addresses, and is checked against the name the
 workload asked for: the TLS server name, or the `Host` header in
 cleartext. It is one JSON object in a file, written by whoever runs the
 workload and handed to `moat-inspect --policy PATH`.
 `moat-resolve` reads the same file, to count the names the workload
-looks up that no list admits.
+looks up that no rule names.
 
 ```json
 {
   "tls": "inspect",
-  "hosts": ["pypi.org", "files.pythonhosted.org", "*.github.com",
-            "git.corp.example", "updates.example.net"],
-  "internal_expected": ["git.corp.example"],
-  "splice": ["updates.example.net"],
-  "policy": [
-    {"host": "api.anthropic.com", "methods": ["POST"],
-     "paths": ["/v1/messages"], "credential": "anthropic"},
-    {"host": "github.com", "methods": ["GET"], "paths": ["*"]}
-  ]
+  "default": {"action": "block", "status": 403},
+  "rules": [
+    {"method": "*", "host": "pypi.org", "path": "*",
+     "action": "allow"},
+    {"method": "*", "host": "files.pythonhosted.org", "path": "*",
+     "action": "allow"},
+    {"method": "*", "host": "forge.local",
+     "path": "/ben/customs.git/*", "action": "allow"},
+    {"method": "POST", "host": "forge.local",
+     "path": "/ben/customs.git/git-receive-pack", "action": "block"},
+    {"method": "POST", "host": "api.anthropic.com",
+     "path": "/v1/messages", "action": "allow"},
+    {"method": "POST", "host": "*.datadoghq.com",
+     "path": "/api/v2/logs", "action": "block", "status": 202},
+    {"method": "*", "host": "*.apple.com", "path": "*",
+     "action": "splice"}
+  ],
+  "credentials": {"api.anthropic.com": "anthropic"},
+  "internal_expected": ["forge.local"]
 }
 ```
 
 This one lets the workload:
 
-- make any request to PyPI's two hosts, to any subdomain of
-  `github.com`, and to `git.corp.example`, a host on a private address;
-- make only GET requests to `github.com` itself, which an entry
-  narrows;
+- make any request to PyPI's two hosts;
+- fetch the repository under `/ben/customs.git` from `forge.local`, a
+  host on a private address, and nothing else there, and never push to
+  it;
 - make only a POST to `/v1/messages` on `api.anthropic.com`, which goes
   through the broker, which attaches the credential with the id
   `anthropic`;
-- reach `updates.example.net`, whose TLS is passed through undecrypted,
-  so its traffic is checked by name only.
+- send its logs to Datadog and be told they arrived, `202 Accepted`,
+  while nothing leaves;
+- reach any name under `apple.com`, whose TLS is passed through
+  undecrypted, so its traffic is checked by name only.
 
-Every top-level key is optional. An absent list is an empty one; `{}` is
-a valid document that admits nothing. An entry states its `methods` and
-`paths`.
+Every other request is refused, 403.
 
 ## Keys
 
 | key | type | meaning |
 |---|---|---|
 | `tls` | `"inspect"` or `"splice"` | the mode for every TLS connection. Default `"inspect"`, which needs the workload to trust the inspector's CA before it first runs ([DESIGN.md](DESIGN.md), "The parts"). Anything else fails the start. |
-| `hosts` | list of patterns | hosts the workload may reach, with any method and any path |
+| `default` | a table | what happens to a request no rule matches: `{"action": "allow"}` or `{"action": "block"}`, with a block's `status`. Required, so the document says plainly whether the workload is open. |
+| `rules` | list of rules | what happens to each kind of request. Absent is none. |
+| `credentials` | table of name to id | the hosts whose requests are brokered, and the credential each is brokered with |
 | `internal_expected` | list of names | hosts the operator has deliberately given a private address; changes how a failed dial is reported, and opens nothing |
-| `splice` | list of patterns | hosts whose TLS is passed through undecrypted |
-| `policy` | list of entries | per-host method and path rules, and brokered credentials |
 
-A **pattern** is an `fnmatch` pattern (`*`, `?`, `[...]`), matched
-case-sensitively against a normalised name: lowercased, one trailing dot
-removed. `*` matches dots too, so `*.example.com` covers
-`a.b.example.com`. It does not cover `example.com` itself; list the apex
-separately.
+A document with `hosts`, `policy` or `splice` is refused, with a message
+pointing here: those lists are rules.
 
-## Which hosts get through
+## Rules
 
-A host is admitted if it matches `hosts` or any `policy` entry's `host`.
-Nothing else admits one: a name in `splice` or `internal_expected` must
-also be admitted by one of those two.
-
-An unadmitted host under `"inspect"` is not a dropped connection. The
-inspector completes the handshake with a certificate for the refused name
-and answers `403 Forbidden`, so the client sees a refusal rather than a
-network error. The reason is in the record, not the response.
-
-## Policy entries
-
-```json
-{"host": "PATTERN", "methods": ["GET", ...], "paths": ["/v1/*", ...],
- "credential": "ID"}
+```
+{"method": "METHOD", "host": "HOST", "path": "PATH",
+ "action": "ACTION", "status": STATUS}
 ```
 
-- `host` (required): a pattern, as above.
-- `methods` (required): a list, compared uppercased. `["*"]` permits any
-  method, and an empty list none.
-- `paths` (required): a list of `fnmatch` patterns, case-sensitive,
-  matched against the request's path **without its query**, after
-  percent-decoding of unreserved characters, dot-segment resolution and
-  collapsing of duplicate slashes. `*` matches `/`, so `["*"]` permits
-  any path; an empty list permits none. A path holding an encoded slash
-  is matched twice (see "Encoded slashes").
-- `credential`: the id of a credential the broker holds for this host.
-  It belongs to the HOST, not to the entry: present on any entry matching
-  a host, it sends every permitted request to that host to the broker
-  instead of the origin (see below).
+A rule states all four of `method`, `host`, `path` and `action`, and
+`status` with a `block` alone. A rule's method, host and path are its
+name, and the record, the journal and `moathut` show it by them:
+`POST forge.local /ben/customs.git/git-receive-pack`. `default` is shown
+as `default`.
 
-`methods` and `paths` inside one entry are a cross product: two of each
-permit all four combinations.
+| action | the workload is answered | sent upstream |
+|---|---|---|
+| `allow` | by the origin | yes |
+| `block` | `status`, 403 if not given, its phrase the body | no |
+| `splice` | by the origin, unread | yes, never decrypted |
 
-**The composition rule.** A host that any entry matches is governed by
-those entries alone, and `hosts` is not consulted for it. Among the
-entries that match, the rule is union: a request is permitted if any one
-of them permits it. So:
+A block is answered as an origin would answer, with the status phrase
+as the body; a 204 or 205 has none. `block` with `"status": 202` is how
+telemetry is stopped: the client is told its data arrived, so it does
+not retry or queue it, and nothing leaves. A 403 is for what should
+fail loudly. A `status` is a 2xx, 4xx or 5xx: a 1xx is not a final
+answer, and a 3xx with no `Location` sends the client nowhere.
 
-- a `hosts` wildcard never widens a host a `policy` entry restricts;
-- the order of entries never changes what is allowed;
-- a narrower entry cannot carve an exception out of a wider one.
+### Patterns
 
-Where two matching entries name a `credential`, the first in the file is
-used, for every request to the host.
+Each of the three is a value or a pattern, and the patterns are shapes
+that nest, so the patterns matching one request always rank in a line:
+
+- **host**: a name; `*.` and a name, matching every name under it at
+  any depth (`*.github.com` matches `api.github.com` and
+  `a.b.github.com`, not `github.com`); or `*` alone, matching any host.
+  A host is lowercased and loses one trailing dot. Any other wildcard
+  is refused: `?`, `[`, or a `*` inside a label or in any label but the
+  first, so `exp.*.example.com` is written as the names it means.
+- **path**: exact, or a prefix ending `/*`, which matches the prefix's
+  directory and everything under it (`/ben/customs.git/*` matches
+  `/ben/customs.git` and `/ben/customs.git/info/refs`, not
+  `/ben/customs.gitx`); or `*` alone, matching any path. `/*` is
+  refused, since `*` says it. The query is never matched. A `*` inside
+  a path is refused: `/repos/*/pulls` is written as a prefix rule,
+  `/repos/*`, with blocks under it.
+- **method**: a method, uppercased, or `*`.
+
+A request's path is matched after percent-decoding of unreserved
+characters, dot-segment resolution and collapsing of duplicate slashes,
+and a rule's path must already be in that form: `/a/./b`, `/a//b` and
+`/%7Euser` are refused, each with the form to write (`/a/b`, `/~user`).
+
+## Which rule decides
+
+The most specific rule that matches decides, compared in order:
+
+1. host: a name beats a pattern, a longer `*.` pattern beats a shorter,
+   and `*` is last;
+2. path: exact beats a prefix, a longer prefix beats a shorter, and `*`
+   is last;
+3. method: a named method beats `*`.
+
+The host patterns matching one request are all suffixes of its name,
+and the path patterns all ancestors of its path, so two different rules
+that match one request never rank level. Two rules with the same
+method, host and path are refused. The order of the file never matters.
+
+Host comes first. Beside a rule allowing every request to
+`api.github.com`, a rule blocking `/x` on `*.github.com` never reaches
+`api.github.com`, whose name beats the pattern. A request that the
+name's own rules do not match falls to the pattern, so `* api.github.com
+/repos/* allow` beside `* *.github.com * block` blocks `/user` on
+`api.github.com`. `moathut explain` shows which rule decides and what
+it outranks.
+
+A request no rule matches takes `default`. A name is on a list, for
+the responder's `unlisted` and the ECH alarm, when a rule whose host is
+not `*` matches it: `*` names no one, and neither does `default`.
+
+### At the ClientHello
+
+A TLS connection is decided by its name before any request is read,
+where one rule decides every request to it: the rule with the most
+specific host among those matching the name, when it is the only rule
+with that host and its method and path are `*`, or `default` where no
+rule matches.
+
+- A `splice` is spliced (see below).
+- A `block` is answered through a handshake of the inspector's own,
+  with the block's status, so the client sees a refusal rather than a
+  network error. The reason is in the record, not the response.
+- Anything else is terminated, and its requests decided one by one. The
+  origin is dialled before the client's handshake only where some
+  request to the name could be allowed, and the name is not brokered:
+  `* *.datadoghq.com /api/v2/logs block 202` and a `default` block
+  terminate an intake host and answer its POST 202, and its origin is
+  never dialled.
 
 ## Brokered hosts
 
-A host that any matching entry gives a `credential` is brokered: every
-request to it that the entries permit goes to the broker named by
-`moat-inspect --broker`, including a request only a credential-less
-entry permits, and the broker attaches the real credential. So
-`{"host": "api.x", "methods": ["GET"], "paths": ["*"]}` beside
-`{"host": "api.x", "methods": ["POST"], "paths": ["*"], "credential":
-"k"}` brokers the
-GET too. The broker selects the credential by the request's `Host`,
-from its own `--host HOST=ID` flags, so the two must agree: the entry's
-`credential` names the id in the record, and the broker's flag decides
-what is sent. An inspector started without `--broker` refuses every
-brokered request with a 502.
+`credentials` maps a host's name to the id of the credential its
+requests are brokered with:
 
-A brokered host must be terminated and read, so it cannot be spliced
-(next section).
+```json
+{
+  "default": {"action": "block"},
+  "rules": [
+    {"method": "POST", "host": "api.anthropic.com",
+     "path": "/v1/messages", "action": "allow"}
+  ],
+  "credentials": {"api.anthropic.com": "anthropic"}
+}
+```
+
+A key is a name, never a pattern, so a key never goes to a host no one
+named. A brokered request goes to the broker named by
+`moat-inspect --broker`, and the broker attaches the real credential.
+The broker selects the credential by the request's `Host`, from its own
+`--host HOST=ID` flags, so the two must agree: `credentials` names the
+id in the record, and the broker's flag decides what is sent. An
+inspector started without `--broker` refuses every brokered request
+with a 502.
+
+A credential says where a request goes, not whether: a blocked request
+never reaches the broker. A brokered request goes only where a rule
+whose host is that name allows it. One a `*.` pattern, `*` or `default`
+allows is blocked, 403, with the reason `brokered host allowed by a
+pattern`, so an open `default` never carries a key.
+
+A brokered host must be terminated and read, so a name a splice rule
+covers is refused in `credentials`, and so is every name under
+`"tls": "splice"`.
 
 A brokered request needs a `Content-Length`. The broker reads the body
 whole before it forwards it, and refuses a chunked one with `411 Length
 Required`. The inspector passes that answer to the workload as if the
-provider had sent it, and the record shows the request as forwarded with
+provider had sent it, and the record shows the request as allowed with
 status 411. A client that streams its upload (`Transfer-Encoding:
 chunked`) fails against a brokered host. Provider SDKs send JSON bodies
 with a length and are not affected.
 
-Give a brokered entry `paths`. Without them the workload may call any
-endpoint on the host with the real credential attached, including any
-that echoes a request's headers back in its response, which hands the
-workload the key.
+Give a brokered host's rules a path. A rule of every path for it lets
+the workload call any endpoint on the host with the real credential
+attached, including any that echoes a request's headers back in its
+response, which hands the workload the key.
 
 ## `splice`
 
 A spliced connection is never decrypted: the inspector reads the SNI,
 checks it, and replays the client's own bytes to the origin. The name is
 checked once per connection and nothing inside it is seen. It is for a
-client that cannot be given the CA, and `"tls": "splice"` applies it to
-every host.
+client that cannot be given the CA. A `splice` rule's method and path
+are `*`, and its host is never `*`, which is `"tls": "splice"`.
+
+Since only the name is seen, no other rule may have a host at or inside
+a splice's host, except a `block` whose method and path are `*`, which
+is decided at the ClientHello too. Beside `* *.apple.com * splice`, a
+rule for `api.apple.com`, `*.cdn.apple.com` or `*.apple.com` is refused,
+and `* tracking.apple.com * block` is not: that one name is refused, and
+every other under `apple.com` spliced. A broader rule, for `*.com` or
+`*`, never reaches a spliced host, whose requests are never read.
 
 Nothing inside means the `Host` header too. A spliced name on a shared
 front, such as a CDN that routes by `Host`, reaches every other site behind
@@ -156,7 +239,7 @@ dot, and the origin gets the workload's spelling, so a front that reads
 `Allowed.Example.` as another name than `allowed.example` serves what it
 chooses; the request's `Host` already lets the workload ask it anything.
 Splice only names whose servers answer for themselves, and never a
-wildcard over a provider's shared domain, which admits every customer on
+pattern over a provider's shared domain, which admits every customer on
 it.
 
 A hello carrying encrypted_client_hello (ECH) is refused on a connection
@@ -170,6 +253,29 @@ or the host is terminated. Clients on OpenSSL (Python, Node, curl) and
 Go send none unless configured to. A terminated connection takes ECH:
 the inspector completes that handshake itself.
 
+### `"tls": "splice"`
+
+Every connection is spliced, and there is no CA to answer one with. A
+rule is a `splice` or a `block`, with method and path `*` and no
+`status`; `default` is `{"action": "block"}`; and a block closes the
+connection after its hello, unanswered. A block inside a splice's host
+is how one name under it is refused. An `allow` is refused, saying to
+write `splice`, so a rule says what the record will show.
+`credentials` and request filters are refused: nothing is decrypted.
+
+```json
+{
+  "tls": "splice",
+  "default": {"action": "block"},
+  "rules": [
+    {"method": "*", "host": "*.example.com", "path": "*",
+     "action": "splice"},
+    {"method": "*", "host": "ads.example.com", "path": "*",
+     "action": "block"}
+  ]
+}
+```
+
 ## HTTP/2
 
 Every terminated host is offered HTTP/1.1 alone, on both legs, whatever
@@ -178,10 +284,10 @@ rules above apply to each one. A client that offers h2 beside HTTP/1.1
 takes HTTP/1.1 without a sign.
 
 A client that speaks only h2, a gRPC client say, is left with no protocol
-and fails. Its host goes in `splice`, where its h2 runs end to end and the
-host is checked by name alone, with everything `splice` says above. Many
-gRPC libraries also have a REST transport, which is read like any other
-request and keeps the host's rules.
+and fails. Its host needs a splice rule, where its h2 runs end to end and
+the host is checked by name alone, with everything `splice` says above.
+Many gRPC libraries also have a REST transport, which is read like any
+other request and keeps the host's rules.
 
 HTTP/2 without TLS is not relayed either: an
 `Upgrade: h2c` offer is withheld from the origin, and a connection that
@@ -191,36 +297,42 @@ opens with the HTTP/2 preface is answered 400.
 
 An encoded slash (`%2F`) goes to the origin as it came, and origins
 split on whether it separates two segments or sits inside one. So a
-path holding one is matched against `paths` both ways, as sent and with
-each `%2F` read as `/`, and is permitted only if both readings are, by
-one entry or by two. `/v2/a%2Fb` is permitted by `/v2/*`; `/@types%2Fnode`
-is refused by `/@types/*` alone, which the reading as sent does not
-match, and permitted by `/@types*`. An entry with no `paths` permits
-both, so npm, which asks for every scoped package this way, needs
-nothing on its registry's host. A `paths` list there would have to name
-every dependency an install fetches, scoped or not, so npm's registry
-is best left without one.
+path holding one has two readings, as sent and with each `%2F` read as
+`/`, and each is decided by its own most specific rule. Where the two
+are decided differently, by action or by status, the request is
+blocked, 403, with the reason `path readings decided differently`, and
+the record names both rules (`rule` and `rule_split`). Where both fall
+to one rule, or to two that decide alike, nothing changes.
+
+`/v2/a%2Fb` is decided by `/v2/*` both ways. `/@types%2Fnode` beside
+`* registry.example /@types/* allow` alone is blocked: the reading as
+sent is not under `/@types/`, and falls to `default`. A rule of every
+path for the host decides both, so npm, which asks for every scoped
+package this way, is best given one on its registry's host. A rule may
+hold `%2F` itself, which `moathut rules` writes with its other reading
+beside it.
 
 A path whose `%2F`, read as `/`, makes a dot or empty segment
 (`/v2/..%2Fadmin`, `/a%2F%2Fb`) is refused on every terminated host
-before any list is consulted, with the reason `unreadable request`, and
+before any rule is asked, with the reason `unreadable request`, and
 the record has no host for it. An origin that splits on the slash
 resolves that segment again, to a path neither reading names.
 
 ## Upgrades
 
-A request with `Upgrade` (a WebSocket, say) is authorised like any other,
-by its method and path. Once the origin answers `101 Switching Protocols`,
-what flows on the connection is relayed without being read, so an entry's
-`methods` and `paths` bound the upgrade request and nothing after it. An
-upgrade to `h2c` is never forwarded.
+A request with `Upgrade` (a WebSocket, say) is decided like any other,
+by its method and path. Once the origin answers `101 Switching
+Protocols`, what flows on the connection is relayed without being read,
+so the rule that allowed the upgrade request decides it and nothing
+after. An upgrade to `h2c` is never forwarded.
 
 ## Port 80
 
 Cleartext requests on port 80 are decided by the same rules, by the
-`Host` header. `splice` does not apply there. A brokered host
-is brokered on port 80 too, and the broker reaches the origin over TLS
-either way.
+`Host` header, one by one. There is nothing to decrypt: a request a
+`splice` rule decides is allowed, and read like any other. A brokered
+host is brokered on port 80 too, and the broker reaches the origin over
+TLS either way.
 
 ## `internal_expected`
 
@@ -239,32 +351,41 @@ given a private address. `internal_expected` lists those names — hosts
 
 ## Every host
 
-A policy can admit every host and keep the inspector: TLS terminated,
+A policy can allow every host and keep the inspector: TLS terminated,
 each request recorded, a provider's key held by the broker. Its
-`hosts` is `*`:
+`default` is an allow:
 
 ```json
 {
-  "hosts": ["*"],
-  "policy": [
-    {"host": "api.anthropic.com", "methods": ["POST"],
-     "paths": ["/v1/messages"], "credential": "anthropic"}
-  ]
+  "default": {"action": "allow"},
+  "rules": [
+    {"method": "POST", "host": "api.anthropic.com",
+     "path": "/v1/messages", "action": "allow"}
+  ],
+  "credentials": {"api.anthropic.com": "anthropic"}
 }
 ```
 
-`*` matches every name, so a request to any host, with any method and
-path, is let through and recorded. The entry still governs its own host,
-by the composition rule: the key is attached to a POST to `/v1/messages`,
-and every other request to `api.anthropic.com` is refused. Without
-`policy`, `{"hosts": ["*"]}` admits everything and brokers nothing.
+A request to any host, with any method and path, is let through and
+recorded. The key is attached to a POST to `/v1/messages`, the one
+request a rule naming `api.anthropic.com` allows, and every other
+request to `api.anthropic.com`, which `default` alone allows, is
+blocked. Without `credentials`, `{"default": {"action": "allow"}}`
+allows everything and brokers nothing.
 
-In a hut this sits between a listed policy and `--network-policy none`
-([MOATHUT.md](MOATHUT.md), "A hut with no network policy"), which
-reaches every port but has no inspector, record or broker.
+An open `default` is also how rules are tried. There is no mode in
+which rules are recorded but not applied: a workload whose rules are
+not yet trusted runs open, the record holds everything it sent, and
+`moathut rules` ([MOATHUT.md](MOATHUT.md)) shows what tighter rules
+would have done to it before they apply.
 
-`*` opens only what the rules send to the inspector, so it is not an open
-network:
+In a hut this sits between a policy that blocks by default and
+`--network-policy none` ([MOATHUT.md](MOATHUT.md), "A hut with no
+network policy"), which reaches every port but has no inspector, record
+or broker.
+
+An open `default` opens only what the rules send to the inspector, so
+it is not an open network:
 
 - **Only HTTP and HTTPS leave**, on TCP 80 and 443. Every other port,
   UDP 443 (HTTP/3) included, meets the drop ([DESIGN.md](DESIGN.md),
@@ -277,22 +398,22 @@ network:
 - **Every TLS connection is terminated**, so every client must trust the
   inspector's CA. One that pins a certificate or carries its own trust
   store fails, and so does one that speaks only h2 ([HTTP/2](#http2)).
-  Name those hosts in `splice`, one by one, never as `*` or as a wildcard
-  over a shared domain ([`splice`](#splice)).
+  Give those hosts splice rules, one by one, never a pattern over a
+  shared domain ([`splice`](#splice)).
 - **A TLS connection must name its host.** A hello with no server name,
   which is what a client sends when it dials an address, is refused with
   the reason `no server name`. On port 80 an IPv4 address in `Host` is
-  a name `*` matches, and the inspector dials it.
+  a name `default` decides, and the inspector dials it.
 - **Private destinations are reached.** The inspector dials whatever an
-  admitted name resolves to, local network included
+  allowed name resolves to, local network included
   ([DESIGN.md](DESIGN.md), "Private addresses"). A host rule
   blocking private space is what keeps the workload off the local
   network.
 
-Admitting every host, the inspector refuses no destination: whatever the
-workload holds can leave over HTTPS. What `*` keeps is the record of
-where it went and the broker: the real key is attached outside the
-workload, and the workload never holds it.
+Allowing every host, the inspector refuses no destination: whatever the
+workload holds can leave over HTTPS. What an open `default` keeps is the
+record of where it went and the broker: the real key is attached
+outside the workload, and the workload never holds it.
 
 ## Loading and reloading
 
@@ -311,19 +432,30 @@ fallback to an empty policy.
 
 ### Refused
 
-Two combinations describe a rule that could never run, and the document
-is refused rather than one half being ignored:
+The document is refused whole, naming the key or the rule, for:
 
-- `policy` entries with `"tls": "splice"` — nothing is decrypted, so no
-  method, path or credential applies;
-- a `policy` entry whose host overlaps a `splice` pattern.
-
-Also refused: a key the document or an entry does not take, an entry
-without `methods` or `paths`, a key of the wrong type (a list that is not
-a list, a name that is empty or not a string, an entry with no `host`,
-`methods` or `paths` given as a string), a `credential` that is not a
-non-empty string, `null` included (an entry without one leaves the key
-out).
+- `hosts`, `policy` or `splice`, with a message saying the document is
+  rules and pointing here;
+- a key the document, `default` or a rule does not take; a rule's
+  `credential` is told about `credentials`;
+- a missing `default`, or one that is a `splice`; a key of the wrong
+  type (`rules` not a list, `credentials` not a table, a name that is
+  empty or not a string);
+- a rule missing any of its four; a method that is neither `*` nor an
+  HTTP token; a host or a path that is not one of the shapes under
+  "Patterns", or a path not in the form a request is matched in;
+- an action other than `allow`, `block` and `splice`; a `status` on an
+  allow or a splice; a `status` that is not an integer, or not a 2xx,
+  4xx or 5xx;
+- two rules with the same method, host and path once normalised;
+- a splice whose method or path is not `*`; under `"inspect"`, a splice
+  of host `*`; a rule at or inside a splice's host, other than a block
+  of every method and path;
+- under `"tls": "splice"`: an allow, a method or path other than `*`, a
+  `status`, a `default` other than `{"action": "block"}`, and any
+  `credentials`;
+- a `credentials` key that is a pattern, not a name, named twice, or
+  covered by a splice rule, or a value that is not a credential's id.
 
 ## Request filters
 
@@ -331,8 +463,10 @@ A second document, `moat-inspect --request-filters PATH`, names hosts
 whose request bodies pass through a program before they leave. The
 program, the filter, reads the body and either writes the body to send
 or refuses the request. The policy still says what the workload can
-reach; this document opens nothing, and a host it names is admitted, or
-not, by the policy alone. Without the flag nothing is filtered.
+reach; this document opens nothing, and a request to a host it names is
+allowed, or not, by the rules alone. A filter runs on a request a rule
+allows, and a blocked request is never filtered. Without the flag
+nothing is filtered.
 
 ```json
 {"filters": [
@@ -342,13 +476,14 @@ not, by the policy alone. Without the flag nothing is filtered.
 
 `filters` is the only key, and an entry has exactly `host` and `run`.
 
-- `host` is a pattern, as above, matched against the request's host:
-  the name the policy decided it on. It follows hosts however they were
-  admitted, by `hosts`, by `*` or by a `policy` entry, and brokered or
-  not, so a brokered host's broker receives the filtered body. A
-  spliced host is never decrypted, so a `splice` pattern carves its
-  names out of `host`, as it does out of `hosts`: `*` beside a `splice`
-  list filters every host but those.
+- `host` is an `fnmatch` pattern (`*`, `?`, `[...]`), matched against
+  the request's host, lowercased and without a trailing dot: the name
+  the rules decided it on. `*` matches dots too. It follows a request
+  however a rule allowed it, by its name, a pattern or `default`, and
+  brokered or not, so a brokered host's broker receives the filtered
+  body. A spliced host is never decrypted, so a splice rule's host
+  carves its names out of `host`: `*` beside `* *.apple.com * splice`
+  filters every host but those.
 - `run` is the filter: an absolute path to a regular file the inspector
   can execute and that is not group- or world-writable, checked through
   any link. It is exec'd directly, with no arguments and no shell.
@@ -361,15 +496,15 @@ so the order of entries never matters.
 The inspector reads the document at start, after the policy, and a
 document that is missing or refused fails the start. SIGUSR1 reloads
 the two as a pair: both are swapped, or neither is, and the `WARNING:`
-line names the document that was refused. So a policy whose `splice`
-would cover a filter's whole pattern is refused at a reload, and the
-old policy and filters stay; one that covers part of it is enforced,
-and that part goes unfiltered. The line that names the document loaded
-ends with `spliced=`, the `splice` patterns that leave some of a
-filter's hosts unfiltered, when there are any. The status file carries
-the SHA-256 of the document's text as `request_filters_digest`, and
-its entries under `lists.request_filters`, each with those patterns as
-`spliced`.
+line names the document that was refused. So a policy whose splice
+rule would cover a filter's whole pattern is refused at a reload, and
+the old policy and filters stay; one that covers part of it is
+enforced, and that part goes unfiltered. The line that names the
+document loaded ends with `spliced=`, the splice rules' hosts that
+leave some of a filter's hosts unfiltered, when there are any. The
+status file carries the SHA-256 of the document's text as
+`request_filters_digest`, and its entries under
+`lists.request_filters`, each with those hosts as `spliced`.
 
 Refused, naming what:
 
@@ -377,7 +512,7 @@ Refused, naming what:
 - a `host` or `run` that is empty or not a string, or `filters` that is
   not a list;
 - two overlapping entries with different `run`;
-- any entry under `"tls": "splice"`, and an entry a `splice` pattern
+- any entry under `"tls": "splice"`, and an entry a splice rule's host
   covers, every host it names spliced: a spliced connection is never
   read, so the filter could never run;
 - a `run` that is relative, missing, not a regular file, not
@@ -465,7 +600,8 @@ since the rest of it is unread.
   filter over a spliced host is refused.
 - **After a `101`.** A filtered host takes no upgrade.
 - **A name no pattern matches.** A filter covers its patterns' hosts
-  only, so a `*` in `hosts` admits hosts no filter reads.
+  only, so an open `default`, or a rule for host `*`, allows hosts no
+  filter reads.
 - **Everything but the body.** The filter sees the eight names above;
   the headers and the query go up as they came. The response is not
   filtered.

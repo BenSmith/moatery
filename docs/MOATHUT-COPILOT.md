@@ -51,8 +51,16 @@ moathut create copilot-hut --network-policy ~/copilot-policy.json
   your token. So is `/copilot_internal/v2/token`, which trades the
   token for another.
 - `github.com` and `*.githubusercontent.com` serve the CLI's download;
-  `exp.githubcopilot.com` and `exp.*.githubcopilot.com` are Copilot's
-  feature flags.
+  `exp.githubcopilot.com` and one experiment host beside each tier's
+  backend (`exp.individual.githubcopilot.com`,
+  `exp.business.githubcopilot.com`, `exp.enterprise.githubcopilot.com`)
+  are Copilot's feature flags. Each is named: a `*` inside a host, as in
+  `exp.*.githubcopilot.com`, cannot be written as a rule, and
+  `*.githubcopilot.com` would reach every name under it.
+- Every other request is blocked by `default`, and a request to a
+  brokered backend that its own rules do not allow is blocked too,
+  whatever a pattern says, so the token never goes where a rule did not
+  name.
 
 Add what your work needs with `moathut allow copilot-hut HOST`.
 

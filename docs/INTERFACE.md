@@ -118,10 +118,28 @@ queries.static              A/AAAA for a --static name
 queries.nodata              every other type, and an AAAA with no v6
 queries.malformed           queries that were not answerable DNS
 https                       HTTPS and SVCB, of queries.nodata
-unlisted                    A/AAAA for a name on no list and not static
+unlisted                    A/AAAA for a name no rule names, not static
 unlisted_names              {name: count}, bounded
 written_at                  when the file was written
 ```
 
 `--static PATH` is a JSON object of name to a list of address strings,
 read once at start, and refused whole, at start, over anything else.
+
+## What this release breaks
+
+The policy is a `default` and a list of rules ([POLICY.md](POLICY.md)),
+and a document with `hosts`, `policy` or `splice` is refused. With it:
+
+- `RECORD_DECISIONS` is `allowed`, `blocked` and `spliced`, where it
+  was `forward` and `drop`; the record gains `rule` and `rule_split`.
+- `dispositions.forwarded` is `dispositions.allowed`, and
+  `dispositions.dropped` is `dispositions.blocked`.
+- `lists.rules` replaces `lists.policy`, beside `lists.default` and
+  `lists.credentials`; `lists.hosts` and `lists.splice` are gone.
+- `VmPolicyEntry`, `policy_governs` and `patterns_overlap` leave the
+  list; `Rule`, `RULE_ACTIONS` and `matching_rules` join it.
+- The drop reasons `not allowlisted` and `not permitted by policy` are
+  one, `DROP_BLOCKED` (`blocked by rule`), which joins the list, beside
+  `path readings decided differently` and `brokered host allowed by a
+  pattern`. `DROP_NOT_HTTP_POLICY` is `not HTTP (named by a rule)`.

@@ -31,18 +31,32 @@ lines that concern one request. Every `reason` is quoted, since the
 workload's bytes can reach it. A drop's reason begins with the reason as the
 status file counts it, so one grep finds both.
 
+A line a rule decided ends with `rule=`, the rule's name, quoted: its
+method, host and path, or `default` ([POLICY.md](POLICY.md), "Which
+rule decides"). Where another rule decided an encoded slash's other
+reading, `rule_split=` follows it:
+
+```
+forward id=9a1f03c7be20 plane=tls local=169.254.1.3:8443 peer=10.0.2.100:40118 req=1 host=forge.local method=GET rule="* forge.local /ben/customs.git/*"
+drop id=9a1f03c7be20 plane=tls local=169.254.1.3:8443 peer=10.0.2.100:40118 req=2 host=forge.local method=POST rule="POST forge.local /ben/customs.git/git-receive-pack" reason="blocked by rule"
+```
+
 | verb | what happened |
 |---|---|
-| `splice` | a TLS connection passed through, checked by its name only; `alpn=` is what the client offered |
-| `terminate` | a TLS connection completed here, its requests then checked one by one |
-| `forward` | a request relayed |
+| `splice` | a TLS connection passed through, checked by its name only, by the splice rule `rule=` names; `alpn=` is what the client offered |
+| `terminate` | a TLS connection completed here, its requests then decided one by one |
+| `forward` | a request a rule allowed, relayed |
 | `upgrade` | a request answered `101`; nothing after it is checked |
 | `drop` | a connection or a request refused |
-| `bump` | a refusal answered inside a completed handshake, so the client sees a status rather than a reset |
+| `bump` | a refusal answered inside a completed handshake, so the client sees a status rather than a reset: a name one block decides, with that block's status, or a dial that failed |
 | `rejected` | a connection refused before it was read: the connection ceiling, or a caller that is not this workload |
 | `note` | something reported that refuses nothing ("Notes") |
 | `close` | a kept-alive connection reached its idle bound, or its client reset it between requests |
 | `policy reloaded` | SIGUSR1 loaded a new policy, and the request filters with it; a `WARNING:` line if either was refused |
+
+The line that names the policy loaded, at start and at a reload, sums
+it: `tls=inspect default=block:403 rules=12 splice=1 credentials=1
+internal_expected=0`, a block's status after its colon.
 
 `WARNING:` lines are the inspector's own trouble, such as a status or
 record file it could not write, or a request filter it could not run
@@ -114,15 +128,19 @@ file counts each kind under `notes`:
   GREASE, which looks the same. A terminated connection hides nothing
   either way.
 - `h2 only`: a client offered HTTP/2 and not HTTP/1.1, so it will likely
-  fail. A gRPC client, most often; its host needs `splice`.
+  fail. A gRPC client, most often; its host needs a splice rule.
 - `h2 preface`: a connection opened with HTTP/2's preface. It was
   answered 400.
 - `h2c withheld`: a request offered `Upgrade: h2c`. It went up without
   the offer, as HTTP/1.1, and worked as that.
 
-Two more notes are journal only, uncounted: a redirect to a host no list
-admits, and one to a path the host's policy will refuse. Each names both
-hosts, which the refusal of the followed redirect cannot.
+One more note is journal only, uncounted: a redirect the rules will
+block, naming the rule that blocks it. It is written for a 301, 302,
+303, 307 or 308 when every method the status lets the client follow
+with is blocked (a 303 is GET; a 307 or 308 keeps the method; a 301 or
+302 may do either), and, for a `Location` whose path cannot be read,
+when no request to its host could be allowed. It names both hosts,
+which the refusal of the followed redirect cannot.
 
 ## The record
 
@@ -136,17 +154,37 @@ where it was not measured:
 | `plane` | `tls` or `cleartext` |
 | `mode` | `forward` (cleartext), `terminate` or `splice` |
 | `host`, `method`, `path`, `query`, `http` | the request; the query apart from the path, since it can carry a secret |
-| `decision` | `forward` or `drop` |
-| `reason` | a drop's reason, as above |
-| `status` | what the client was told, or the origin's status |
+| `decision` | `allowed`, `blocked` or `spliced` |
+| `reason` | a refusal's reason, as above |
+| `status` | after `allowed`, the origin's; after `blocked`, what the rule or the inspector answered, null where the client was told nothing |
+| `rule` | the rule that decided it, by its name, or `default`; null where no rule was asked |
+| `rule_split` | the rule that decided an encoded slash's other reading, where another rule did |
 | `upstream` | the address actually dialled, or `unix:PATH` for the broker |
 | `credential` | the credential's name for a brokered request, never the key |
 | `duration_ms` | |
 | `filter` | for a filtered host, what its filter decided: `passed`, `rewrote` or `refused`; null where no filter decided |
 | `filter_ms` | the filter's time |
 
-No headers and no bodies, ever. A spliced connection is one line, since
-nothing inside it is read.
+`blocked` is every refusal: a rule's block, and every failure after a
+rule allowed the request, which keeps that rule. `rule` is null where
+no rule was asked: a hello that was not TLS or named no server, an
+unreadable request, a misdirected one, the connection ceiling. A
+request a rule allowed and its filter refused is `blocked`, with that
+rule and `filter` set to `refused`.
+
+No headers and no bodies, ever. A spliced connection is one line, with
+its host and its rule and no method, path or status, since nothing
+inside it is read. A connection blocked at its ClientHello is one line
+too, with the block's status where it was answered through a handshake,
+and none where `"tls": "splice"` closed it.
+
+`moathut log` shows a line as a person reads it, its rule last:
+
+```
+2026-09-30T01:02:03.456Z  allowed 200  GET     forge.local/ben/customs.git/info/refs  rule=* forge.local /ben/customs.git/*
+2026-09-30T01:02:04.101Z  blocked 202  POST    http-intake.logs.us5.datadoghq.com/api/v2/logs  (blocked by rule)  rule=POST *.datadoghq.com /api/v2/logs
+2026-09-30T01:02:04.388Z  spliced   -  splice  gs.apple.com  rule=* *.apple.com *
+```
 
 Past 512 MiB the inspector writes nothing more, counts the lines it
 loses as `record_failures`, and warns once. Refusals stop at three
@@ -161,17 +199,21 @@ JSON, replaced whole. [INTERFACE.md](INTERFACE.md) lists the keys a
 program may rely on. Those most read by hand:
 
 - `dispositions` and `drop_reasons`: what was decided, and why each
-  refusal was made. `drop_reasons` has every reason, zero or not, and
-  sums to `dispositions.dropped`.
+  refusal was made. `dispositions` counts connections `spliced` and
+  `terminated`, and requests `allowed`; `blocked` is every refusal,
+  of a connection or a request. `drop_reasons` has every reason, zero
+  or not, and sums to `dispositions.blocked`.
 - `suspects`: the refusals marked suspect.
 - `per_host`: for the refusals an operator fixes by naming a host, which
   hosts. Bounded, with the totals exact in `per_host_totals`.
 - `notes`, `alpn_offered`, and `ech.seen` and `ech.alarm`: `ech.alarm`
-  counts ECH on a hello to a name on no list.
+  counts ECH on a hello to a name no rule names.
 - `record_failures`: lines the record lost. Not zero means the record
   is incomplete.
 - `policy_digest` and `lists`: the policy this process enforces, which
-  is not always what the file says. `request_filters_digest` and
+  is not always what the file says: `lists.tls`, `lists.default`,
+  `lists.rules`, normalised, with each block's status, and
+  `lists.credentials`. `request_filters_digest` and
   `lists.request_filters` are the same for the request filters.
 - `filtered.passed` and `filtered.rewrote`: requests a filter let
   through, unchanged and changed. Its refusals and failures are in
@@ -189,7 +231,8 @@ what it was answered:
 
 Only A and AAAA are answered; every other type gets an empty answer.
 Its status file counts what it answered. `unlisted` counts the queries
-for names no list admits, with the first twenty in `unlisted_names`. A
+for names no rule names, a rule for `*` not counting, with the first
+twenty in `unlisted_names`. A
 rising `unlisted` is evidence that something is trying, never that
 anything left: nothing is asked onward. Some are only lookups a tool
 made and did not need.
@@ -215,10 +258,15 @@ normal: it measures the clients that would use HTTP/3 if they could.
 journalctl --user -u moat-inspect | grep suspect=yes
 journalctl --user -u moat-inspect | grep ' note '
 journalctl --user -u moat-inspect | grep 'id=5c0e81a2f4d3'
-jq -c 'select(.decision == "drop")' requests.log
+jq -c 'select(.decision == "blocked")' requests.log
+jq -r 'select(.decision == "blocked") | .rule // "-"' requests.log | sort | uniq -c
+jq -c 'select(.rule == "default")' requests.log
 jq '{suspects, notes, drop_reasons}' status.json
+jq '.lists | {default, rules}' status.json
 jq '{unlisted, https, unlisted_names}' resolve-status.json
 ```
 
-For a hut, `moathut log NAME` follows its record, and
-`moathut log NAME --refused` sums what its policy still refuses.
+For a hut, `moathut log NAME` follows its record,
+`moathut log NAME --refused` sums what its policy still blocks, and
+`moathut rules NAME` opens the record as a draft of rules
+([MOATHUT.md](MOATHUT.md)).

@@ -20,13 +20,15 @@ which systemd hands it in `$CREDENTIALS_DIRECTORY`:
 
 - **moat-inspect** — a transparent egress inspector. Outbound 443
   (and 80) from the workload is redirected into it; it reads the SNI or
-  Host, matches an allow-list, terminates TLS under a per-workload CA the
-  workload trusts, re-originates the request itself, and applies
-  method/path policy. The workload sees no proxy variable and no proxy
+  Host, terminates TLS under a per-workload CA the workload trusts,
+  decides each request by the most specific of the policy's rules for
+  its method, host and path, and re-originates the ones a rule allows
+  itself. The workload sees no proxy variable and no proxy
   address; an agent that ignores its whole environment is inspected anyway.
-- **moat-broker** — holds the real provider key. When a policy entry
-  names a credential, the inspector sends that request to the broker
-  instead of the origin. The broker discards whatever header the workload
+- **moat-broker** — holds the real provider key. When the policy's
+  `credentials` names a host, a request to it that a rule naming that
+  host allows goes to the broker instead of the origin. The broker
+  discards whatever header the workload
   sent (a placeholder, so the SDK is happy), attaches the real one, and
   dials the provider itself, from outside the workload. The placeholder
   never leaves the host; the key never enters the workload.

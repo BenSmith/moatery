@@ -76,11 +76,12 @@ Three programs run beside each workload, the same in every placement:
 
 - **`moat-inspect`**, the egress inspector. The workload's outbound
   443 and 80 are redirected into it. It reads the name the workload
-  asked for, matches it against the policy, terminates TLS under a CA
-  the workload trusts (or, for a spliced host, passes it through
-  unread), re-originates each permitted request itself, and
-  sends a request for a brokered host to the broker instead of the
-  origin. It is socket-activated: it is handed its two listeners
+  asked for, decides it by the policy's rules, terminates TLS under a CA
+  the workload trusts (or, for a host a splice rule decides, passes it
+  through unread), decides each request inside by the most specific
+  rule for its method, host and path, re-originates each allowed request
+  itself, and sends one for a brokered host to the broker instead of
+  the origin. It is socket-activated: it is handed its two listeners
   (`LISTEN_FDS`), `:8443` for TLS and `:8080` for cleartext
   (`moatery/egress_plane.py`), and never binds them, so where they are
   is the placement's choice. It serves only the workload's callers,
@@ -112,13 +113,13 @@ And three pieces of configuration:
   ```json
   {
     "tls": "inspect",
-    "hosts": ["api.example.com"],
-    "internal_expected": [],
-    "splice": [],
-    "policy": [
-      {"host": "api.example.com", "methods": ["POST"],
-       "paths": ["/v1/messages"], "credential": "example"}
-    ]
+    "default": {"action": "block"},
+    "rules": [
+      {"method": "POST", "host": "api.example.com",
+       "path": "/v1/messages", "action": "allow"}
+    ],
+    "credentials": {"api.example.com": "example"},
+    "internal_expected": []
   }
   ```
 
@@ -244,7 +245,7 @@ What remains:
   run on the host they are the host's; in the sidecar they go to pasta's
   forwarder, and the drop chain accepts port 53 for the programs alone.
 - The responder counts, in its status file, the queries for names no
-  list in the inspector's policy admits (`unlisted`, and the first
+  rule in the inspector's policy names (`unlisted`, and the first
   twenty such names). Every one is answered like any other, so the
   count is evidence that something is encoding data into names, never
   that anything left.
@@ -890,7 +891,7 @@ container (or one VM in one), the programs placed as it says, the rules,
 a placeholder in the workload's environment, and one real request that
 reaches the provider carrying the sealed key. Then the negative probes:
 the broker's socket path from inside (it must not exist — a refused
-connect would mean the path is shared); an unlisted host (the inspector
-must refuse it); the origin with no key (401). Expect a defect of the
+connect would mean the path is shared); a host no rule allows (the
+inspector must refuse it); the origin with no key (401). Expect a defect of the
 "unit green, packet never arrives" kind. Each rig in
 [tests/manual/](../tests/manual/) is one of these.

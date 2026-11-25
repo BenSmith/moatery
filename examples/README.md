@@ -31,16 +31,22 @@ in the units, `~/.local/state` is `%S`, and `~/.local/state/log` is `%L`.
 
 ## Once
 
-The policy (see [POLICY.md](../docs/POLICY.md)). The brokered entry names
-the endpoints the workload calls: without `paths`, any endpoint that
-echoes a request's headers hands the workload the key.
+The policy (see [POLICY.md](../docs/POLICY.md)). The brokered host's
+rule names the endpoint the workload calls: a rule of every path would
+let any endpoint that echoes a request's headers hand the workload the
+key.
 
 ```
 mkdir -p ~/.config/moatery
 cat > ~/.config/moatery/policy.json <<'EOF'
-{"hosts": ["pypi.org", "files.pythonhosted.org"],
- "policy": [{"host": "api.example.com", "methods": ["POST"],
-             "paths": ["/v1/messages"], "credential": "example"}]}
+{"default": {"action": "block"},
+ "rules": [
+   {"method": "*", "host": "pypi.org", "path": "*", "action": "allow"},
+   {"method": "*", "host": "files.pythonhosted.org", "path": "*",
+    "action": "allow"},
+   {"method": "POST", "host": "api.example.com", "path": "/v1/messages",
+    "action": "allow"}],
+ "credentials": {"api.example.com": "example"}}
 EOF
 ```
 
@@ -157,7 +163,7 @@ example ([quadlet/](quadlet/)), which loads them at every start.
   seconds, at a reload and at stop, with the digest of the policy the
   running inspector enforces.
 - `~/.local/state/moatery/resolve-status.json`: the responder's counters,
-  among them `unlisted`, the queries for names no list admits, and the
+  among them `unlisted`, the queries for names no rule names, and the
   first twenty such names, and `https`, the HTTPS and SVCB queries.
 - The journal (`journalctl --user -u moat-inspect -u moat-broker
   -u moat-resolve`): a line per connection and per decision, with the
