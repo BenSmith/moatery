@@ -2,11 +2,12 @@
 
 Handler identifies the caller once per connection, looks each request's
 Host up in the profile table, and forwards it, buffered, to that profile's
-fixed upstream with the credential attached; the decisions are
-broker_request's. The pool refuses rather than queues past a global
-ceiling, a small shared ceiling for every caller but the served one, and an
-in-flight body budget. Server is bound to an address and reads the caller
-from the socket table; UnixServer is bound to a path and asks the socket.
+fixed upstream, with the credential attached where the inspector names
+it; the decisions are broker_request's. The pool refuses rather than
+queues past a global ceiling, a small shared ceiling for every caller but
+the served one, and an in-flight body budget. Server is bound to an
+address and reads the caller from the socket table; UnixServer is bound
+to a path and asks the socket.
 
 Used by `libexec/moat-broker`.
 """
@@ -25,7 +26,8 @@ import time
 
 from .broker_profiles import normalize_host
 from .broker_request import (
-    forwarded_headers, request_framing, response_framing,
+    CREDENTIAL_HEADER, forwarded_headers, keyed_by, request_framing,
+    response_framing,
 )
 from .peer_identity import local_endpoints, peer_uid, peer_uid_unix
 
@@ -176,6 +178,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         sandbox = profile.name
 
+        # Which requests carry the key is the inspector's policy; it names
+        # the credential on each one that does.
+        keyed, refusal = keyed_by(
+            self.headers.get_all(CREDENTIAL_HEADER) or [], profile)
+        if refusal is not None:
+            log("deny", reason=refusal, sandbox=sandbox)
+            self._fail(403)
+            return
+
         length, rejection = request_framing(self.path, self.headers)
         if rejection is not None:
             status, reason, message = rejection
@@ -190,18 +201,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         try:
-            self._forward_body(method, length, profile, sandbox, started)
+            self._forward_body(method, length, profile, sandbox, started,
+                               keyed)
         finally:
             self.server.release_body(length)
 
-    def _forward_body(self, method, length, profile, sandbox, started):
+    def _forward_body(self, method, length, profile, sandbox, started,
+                      keyed):
         """Read the body and relay one request, apart from _forward so the
         body budget is released on every path out."""
         body = self.rfile.read(length) if length else None
 
         # A denylist of the caller's headers, not an allowlist: provider SDKs
         # add version and beta headers faster than a list would keep up.
-        headers = forwarded_headers(self.headers, profile)
+        headers = forwarded_headers(self.headers, profile, keyed)
         if body is not None:
             headers["Content-Length"] = str(len(body))
 
@@ -221,7 +234,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             conn.sock.settimeout(self.read_timeout)
             resp = conn.getresponse()
             sent = self._relay(resp)
-            log("ok", sandbox=sandbox, method=method, path=logged_path,
+            log("ok" if keyed else "keyless", sandbox=sandbox,
+                method=method, path=logged_path,
                 status=resp.status, bytes=sent,
                 ms=int((time.monotonic() - started) * 1000))
         # ValueError is http.client refusing a header before sending it, with

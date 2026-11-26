@@ -2,7 +2,7 @@
 broker of every hut whose policy names it.
 
 A credential's hosts are the most it is sent to. A hut's broker holds
-it for the names the hut's policy's `credentials` give it, each one of
+it for the names the hut's policy's rules key with it, each one of
 those hosts exactly, so an edited policy cannot send a key anywhere its
 `credential add` did not name.
 """
@@ -119,7 +119,7 @@ def brokering(policy, load):
     for host, credential in policy.credentials:
         if host not in held[credential].hosts:
             raise CredentialError(
-                f"'credentials' gives {host} {credential}, a credential "
+                f"a rule keys {host} with {credential}, a credential "
                 f"for {', '.join(held[credential].hosts)} only")
     set_by = {}
     for credential in named:

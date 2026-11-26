@@ -16,8 +16,7 @@ from moatery.inspect_document import (BLOCK_STATUS, hostname_bad_character,
 
 
 class RuleRefused(ValueError):
-    """A rule that would send a key further than it names, or that the
-    document cannot say."""
+    """A rule the document cannot say."""
 
 
 def host_name(text):
@@ -31,22 +30,24 @@ def host_name(text):
     return host
 
 
-def allow(doc, policy, host, methods=(), paths=()):
+def allow(doc, policy, host, methods=(), paths=(), credential=None):
     """The document with HOST allowed, or None if every rule asked for is
     an allow already. `doc` is the parsed document and `policy` the same
-    document loaded; `host` is a host_name."""
+    document loaded; `host` is a host_name. With `credential`, the rules
+    are keyed with it; without, they are keyless, on a brokered host too.
+    """
     if policy.tls == "splice":
         raise RuleRefused(
             "the document's tls is \"splice\", under which nothing is "
             "decrypted and a name let through is spliced: write a splice "
             "rule with moathut network-policy NAME")
-    credential = policy.credential_for(host)
-    if credential and (not paths or "*" in paths):
+    held = policy.credential_for(host)
+    if credential is not None and held not in (None, credential):
         raise RuleRefused(
-            f"{host} is brokered with {credential}, and a rule of every "
-            "path sends the key to every path: give --path a path or a "
-            "prefix")
-    return _written(doc, policy, host, methods, paths, "allow")
+            f"{host} is brokered with {held}, and its broker sends one "
+            f"credential: --credential {held}, or none for a keyless rule")
+    return _written(doc, policy, host, methods, paths, "allow",
+                    credential=credential)
 
 
 def block(doc, policy, host, methods=(), paths=(), status=None):
@@ -63,7 +64,8 @@ def block(doc, policy, host, methods=(), paths=(), status=None):
                     BLOCK_STATUS if status is None else status)
 
 
-def _written(doc, policy, host, methods, paths, action, status=None):
+def _written(doc, policy, host, methods, paths, action, status=None,
+             credential=None):
     try:
         methods = list(dict.fromkeys(rule_method(m) for m in methods))
         paths = list(dict.fromkeys(rule_path(p) for p in paths))
@@ -71,8 +73,8 @@ def _written(doc, policy, host, methods, paths, action, status=None):
         raise RuleRefused(str(exc)) from None
     wanted = [(m, host, p) for m in methods or ["*"]
               for p in paths or ["*"]]
-    held = {rule[:3]: (rule.action, rule.status) for rule in policy.rules}
-    if all(held.get(key) == (action, status) for key in wanted):
+    held = {rule[:3]: rule.said for rule in policy.rules}
+    if all(held.get(key) == (action, status, credential) for key in wanted):
         return None
     doc = json.loads(json.dumps(doc))
     tables = [table for table in doc.get("rules") or []
@@ -81,6 +83,8 @@ def _written(doc, policy, host, methods, paths, action, status=None):
         table = {"method": m, "host": h, "path": p, "action": action}
         if status not in (None, BLOCK_STATUS):
             table["status"] = status
+        if credential is not None:
+            table["credential"] = credential
         tables.append(table)
     doc["rules"] = tables
     return doc

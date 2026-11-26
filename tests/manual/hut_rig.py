@@ -34,7 +34,8 @@ removes them before `rm`:
             request filter for any host.
   broker    the same, and a PYTHONPATH whose sitecustomize sleeps 3 s, so
             the broker's start has a window a request can fall in; with
-            --broker-not-ready, Type=simple.
+            --keyed-everywhere, one that sleeps and keys a request named
+            keyless; with --broker-not-ready, Type=simple.
   workload  Exec= is a script in the hut's home in place of `sleep
             infinity`; with --podman-seccomp, SeccompProfile= names
             podman's default. At every start its first act is a request to the
@@ -394,6 +395,10 @@ makes both refusals close without reading the body: refused's two rows
 must go red, and explain's two that send a PUT with a body; explain's
 others stay green.
 
+`--keyed-everywhere` puts a sitecustomize on the broker's PYTHONPATH
+that keys a request the inspector names `none`: keyed's two keyless
+rows must go red, and its control, a keyed path served, stays green.
+
 `--broker-not-ready` makes the broker's unit Type=simple, so nothing
 waits for its socket: the first request after each start of the broker,
 at the first start, each enter that starts it again, rotate, the loop's
@@ -556,6 +561,8 @@ SLOW_CHUNKS = 80
 SLOW_BYTES = b"".join(bytes([i % 256]) * 65536 for i in range(SLOW_CHUNKS))
 FOLLOWED = RIG / "hut-log-followed"
 SLOW = RIG / "hut-slow"
+# With --keyed-everywhere, the broker's sitecustomize in its place.
+KEYED_EVERYWHERE = RIG / "hut-keyed-everywhere"
 PROJECT = RIG / "hut-project"
 SUBDIR = PROJECT / "sub"
 SHARED = ".moatery-rig-shared"
@@ -951,6 +958,17 @@ import time
 time.sleep(3)
 """
 
+KEYED_EVERYWHERE_SCRIPT = SITECUSTOMIZE + """\
+# --keyed-everywhere: the broker keys a request the inspector names
+# keyless.
+import moatery.broker_request as _br
+_keyed_by = _br.keyed_by
+def _everywhere(values, profile):
+    keyed, refusal = _keyed_by(values, profile)
+    return keyed or refusal is None, refusal
+_br.keyed_by = _everywhere
+"""
+
 
 # --- the tool and the hut ----------------------------------------------------
 
@@ -1172,9 +1190,13 @@ def records():
         return []
 
 
-def _allow_rule(host, method="*"):
-    """The allow rule `moathut allow` writes for a host, every path."""
-    return {"method": method, "host": host, "path": "*", "action": "allow"}
+def _allow_rule(host, method="*", credential=None):
+    """The allow rule `moathut allow` writes for a host, every path, and
+    with `--credential` keyed."""
+    rule = {"method": method, "host": host, "path": "*", "action": "allow"}
+    if credential:
+        rule["credential"] = credential
+    return rule
 
 
 def record_for(path):
@@ -1962,7 +1984,7 @@ def explain_rows():
     row("explain: says a GET to the provider is allowed under the "
         "credential the broker attaches, and it is served so",
         rc == 0 and f"request     GET {get_path}" in said
-        and f"allowed, brokered with {CREDENTIAL}" in said
+        and f"allowed, keyed with {CREDENTIAL}" in said
         and f"credential  {CREDENTIAL}, which the broker attaches" in said
         and ok, f"rc={rc}; {detail}; {said.strip()!r}")
 
@@ -1978,7 +2000,7 @@ def explain_rows():
     policy = CONFIG / "policy.json"
     kept = policy.read_bytes()
     doc = json.loads(kept)
-    doc["rules"] = [*doc["rules"], _allow_rule(PROVIDER, "PUT")]
+    doc["rules"] = [*doc["rules"], _allow_rule(PROVIDER, "PUT", CREDENTIAL)]
     policy.write_text(json.dumps(doc, indent=2) + "\n")
     try:
         rc, said = explain(PROVIDER, "--method", "PUT", "--path", put_path)
@@ -1988,7 +2010,7 @@ def explain_rows():
     row("explain: with the policy changed on disk and not reloaded, it "
         "judges by the disk's and says the inspector holds another, which "
         "still refuses the PUT",
-        rc == 0 and f"allowed, brokered with {CREDENTIAL}" in said
+        rc == 0 and f"allowed, keyed with {CREDENTIAL}" in said
         and "inspector   holds other policy than the hut's" in said
         and code == "403" and not stub_saw(put_path),
         f"rc={rc}; http={code!r}; {said.strip()!r}")
@@ -2126,6 +2148,72 @@ def broker_rows(secret):
     row("broker: enter starts it anyway, and a request is served",
         got.returncode == 0 and ok,
         f"rc={got.returncode} {got.stderr.strip()[-160:]}; {detail}")
+
+
+def stub_answer(path, *headers):
+    """The stub's answer to a GET of `path` sent with the placeholder, as
+    the guest's client sends it: the Authorization that arrived, and the
+    status it gave that."""
+    got = exec_in(["curl", "-s", "-S", "--max-time", "15",
+                   "-H", f"Authorization: Bearer {placeholder()}",
+                   *(w for h in headers for w in ("-H", h)),
+                   f"https://{PROVIDER}{path}"])
+    try:
+        return json.loads(got.stdout)
+    except ValueError:
+        return {"unread": (got.stdout + got.stderr)[-160:]}
+
+
+def keyed_rows(secret):
+    say("keyed")
+    got = hut("allow", HUT, PROVIDER, "--method", "GET", "--path",
+              "/keyless/*")
+    rules = json.loads((CONFIG / "policy.json").read_text())["rules"]
+    row("keyed: allow with no --credential writes a keyless rule on the "
+        "brokered host, and says it is keyless",
+        got.returncode == 0 and "the rule is keyless" in got.stdout
+        and {"method": "GET", "host": PROVIDER, "path": "/keyless/*",
+             "action": "allow"} in rules,
+        f"rc={got.returncode} {got.stdout.strip()!r} "
+        f"{got.stderr.strip()[-160:]!r}")
+    nonce = os.urandom(8).hex()
+    path = f"/keyed/{nonce}"
+    said = stub_answer(path)
+    rec = await_(lambda: record_for(path), 5)
+    row("keyed: control: a path a keyed rule decides reaches the stub "
+        "with the sealed key, and the record names the credential",
+        said.get("status") == 200
+        and said.get("authorization") == f"Bearer {secret}"
+        and rec is not None and rec.get("credential") == CREDENTIAL,
+        f"stub: {said}; record: "
+        + (f"{rec.get('decision')} {rec.get('credential')}" if rec
+           else "none"))
+    for label, headers in (
+            ("a keyless path on the same host reaches the stub through "
+             "the broker, with no Authorization", ()),
+            ("the guest's own Moat-Credential on the keyless path changes "
+             "nothing", (f"Moat-Credential: {CREDENTIAL}",))):
+        path = f"/keyless/{nonce}-{len(headers)}"
+        said = stub_answer(path, *headers)
+        rec = await_(lambda: record_for(path), 5)
+        row(f"keyed: {label}",
+            said.get("path") == path and said.get("status") == 401
+            and said.get("authorization") == ""
+            and rec is not None and rec.get("decision") == "allowed"
+            and rec.get("credential") is None
+            and rec.get("upstream", "").startswith("unix:")
+            and rec.get("rule") == f"GET {PROVIDER} /keyless/*",
+            f"stub: {said}; record: "
+            + (f"{rec.get('decision')} {rec.get('upstream')} "
+               f"{rec.get('credential')} {rec.get('rule')!r}" if rec
+               else "none"))
+    edited = hut("network-policy", HUT,
+                 env={"EDITOR": str(BROKERED_EDITOR), "VISUAL": ""})
+    row("keyed: network-policy puts the rig's policy back",
+        edited.returncode == 0
+        and json.loads((CONFIG / "policy.json").read_text())
+        == json.loads(POLICY.read_text()),
+        f"rc={edited.returncode} {edited.stderr.strip()[-160:]!r}")
 
 
 def rotate_rows():
@@ -3510,13 +3598,17 @@ def probe(args, tag, secret):
         say("  the inspector finds no request filter, as asked")
     if args.undrained:
         say("  the inspector's refusals read no body, as asked")
-    pythonpath = ":".join([str(SLOW), *PROGRAM_ENV.values()])
+    pythonpath = ":".join([
+        str(KEYED_EVERYWHERE if args.keyed_everywhere else SLOW),
+        *PROGRAM_ENV.values()])
     write_drop_in("broker",
                   f"[Service]\nEnvironment=SSL_CERT_FILE={riglib.STUB_CERT}\n"
                   f"Environment=PYTHONPATH={pythonpath}\n"
                   + ("Type=simple\n" if args.broker_not_ready else ""))
     if args.broker_not_ready:
         say("  the broker's unit is Type=simple, as asked")
+    if args.keyed_everywhere:
+        say("  the broker keys a request named keyless, as asked")
     (HUT_HOME / START).write_text(START_SCRIPT)
     write_drop_in("workload", (
         f"[Unit]\nRequires={INSPECT_SERVICE} {RESOLVE_SERVICE}\n"
@@ -3559,6 +3651,7 @@ def probe(args, tag, secret):
     refused_rows()
     explain_rows()
     broker_rows(secret)
+    keyed_rows(secret)
     secret = rotate_rows()
     counter_rows()
     loop_rows()
@@ -3615,8 +3708,8 @@ def material():
     riglib.make_stub_cert()
     POLICY.write_text(json.dumps({
         "tls": "inspect", "default": {"action": "block"},
-        "rules": [_allow_rule(PROVIDER, m) for m in ("GET", "HEAD", "POST")],
-        "credentials": {PROVIDER: CREDENTIAL},
+        "rules": [_allow_rule(PROVIDER, m, CREDENTIAL)
+                  for m in ("GET", "HEAD", "POST")],
         "internal_expected": []}, indent=2) + "\n")
     PLAIN_POLICY.write_text(json.dumps({
         "default": {"action": "block"},
@@ -3666,8 +3759,8 @@ def material():
     STAR_POLICY.write_text(json.dumps({
         "default": {"action": "block"},
         "rules": [{"method": "*", "host": SPLICED, "path": "*",
-                   "action": "splice"}, _allow_rule(PROVIDER)],
-        "credentials": {PROVIDER: CREDENTIAL}}) + "\n")
+                   "action": "splice"},
+                  _allow_rule(PROVIDER, credential=CREDENTIAL)]}) + "\n")
     for editor, document in ((STAR_FILTERS_EDITOR, STAR_FILTERS),
                              (STAR_POLICY_EDITOR, STAR_POLICY)):
         editor.write_text(f"#!/bin/sh\ncp '{document}' \"$1\"\n")
@@ -3678,6 +3771,9 @@ def material():
     (UNDRAINED / "sitecustomize.py").write_text(UNDRAINED_SCRIPT)
     SLOW.mkdir(parents=True, exist_ok=True)
     (SLOW / "sitecustomize.py").write_text(SITECUSTOMIZE)
+    KEYED_EVERYWHERE.mkdir(parents=True, exist_ok=True)
+    (KEYED_EVERYWHERE / "sitecustomize.py").write_text(
+        KEYED_EVERYWHERE_SCRIPT)
     CP_UNGUARDED.mkdir(parents=True, exist_ok=True)
     (CP_UNGUARDED / "sitecustomize.py").write_text(CP_UNGUARDED_SCRIPT)
     RM_UNGUARDED.mkdir(parents=True, exist_ok=True)
@@ -3713,7 +3809,8 @@ def teardown(keep):
                              (OPEN, OPEN_CONFIG)):
             if (config / "hut.json").exists():
                 hut("rm", name, "--home")
-        for path in (PROJECT, READONLY, SLOW, FILTER_DIR, UNFILTERED,
+        for path in (PROJECT, READONLY, SLOW, KEYED_EVERYWHERE,
+                     FILTER_DIR, UNFILTERED,
                      UNDRAINED, LOGGED_DIR, TWIN_LOGS, OPEN_LOGS,
                      NFT_FAILS, NFT_LOADS_NOTHING, CP_OUT, CP_UNGUARDED,
                      RM_UNGUARDED, UNHARDENED, CP_STEERED):
@@ -3792,6 +3889,10 @@ def main():
                     help="give the inspector a sitecustomize whose "
                          "refusals read no body; refused's rows must go "
                          "red")
+    ap.add_argument("--keyed-everywhere", action="store_true",
+                    help="give the broker a sitecustomize that keys a "
+                         "request the inspector names keyless; keyed's "
+                         "keyless rows must go red")
     ap.add_argument("--restarts", type=int, default=3, metavar="N",
                     help="workload restarts, then pod restarts (default 3)")
     args = ap.parse_args()
@@ -3895,6 +3996,9 @@ def main():
         expected.append(
             "--unfiltered: filter's /rewrite, /refuse, /crash, /probe, "
             "record and two logged rows are expected red")
+    if args.keyed_everywhere:
+        expected.append(
+            "--keyed-everywhere: keyed's two keyless rows are expected red")
     if args.without_autostart:
         expected.append(
             "--without-autostart: create's ls, the autostart rows and "

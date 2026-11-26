@@ -33,7 +33,6 @@ from moatery.inspect_document import (
     hostname_match,
     normalize_hostname,
     DROP_BLOCKED,
-    DROP_CREDENTIAL_UNNAMED,
     DROP_READINGS_SPLIT,
     Rule,
     path_readings,
@@ -208,7 +207,7 @@ def _serve_line(test, local, peer=("192.0.2.1", 1024)):
 # Policy fields that are deliberately NOT keys of the policy document. See
 # test_every_key_the_helper_writes_is_a_key_the_listener_reads. The request
 # filters are a document of their own.
-NON_DOCUMENT_FIELDS = {"digest", "request_filters"}
+NON_DOCUMENT_FIELDS = {"digest", "request_filters", "credentials"}
 
 
 def _spliced(hosts):
@@ -871,8 +870,8 @@ class TestPolicyLoading(unittest.TestCase):
         ignore one of its own keys.
         """
         doc = policy_document(
-            "GET api.example.com * allow", "* pinned.example.com * splice",
-            credentials={"api.example.com": "k"},
+            "GET api.example.com * allow credential=k",
+            "* pinned.example.com * splice",
             internal_expected=["nas.example.com"])
         self.assertEqual(set(doc), set(Policy._fields) - NON_DOCUMENT_FIELDS)
         # The other direction of the exemption: a digest that leaked INTO the
@@ -1124,8 +1123,7 @@ class TestPolicyRefusals(unittest.TestCase):
     def test_a_key_of_the_wrong_type_is_refused_even_when_falsy(self):
         """`{}`, `""`, `0` and `false` would read as empty."""
         for key, bads in (("internal_expected", ({}, "", 0, False)),
-                          ("rules", ({}, "", 0, False)),
-                          ("credentials", ([], "", 0, False))):
+                          ("rules", ({}, "", 0, False))):
             for bad in bads:
                 with self.subTest(key=key, bad=bad):
                     self._refused({"default": self.BLOCK, key: bad},
@@ -1160,8 +1158,7 @@ class TestPolicyRefusals(unittest.TestCase):
         loaded = self._load(
             {"tls": "inspect", "default": {"action": "block", "status": 451},
              "rules": [{"method": "GET", "host": "b.example", "path": "/",
-                        "action": "allow"}],
-             "credentials": {"b.example": "k"},
+                        "action": "allow", "credential": "k"}],
              "internal_expected": ["a.example"]})
         self.assertEqual(loaded.credential_for("b.example"), "k")
         self.assertEqual(loaded.default.status, 451)
@@ -2550,25 +2547,6 @@ class TestPolicyEnforcement(_CleartextRig):
         self.assertIn('rule="default"', log)
         self.assertEqual(len(dialled), 1)
 
-    def test_a_brokered_name_allowed_by_default_never_reaches_the_broker(
-            self):
-        """A credential goes only where a rule naming its host allows it:
-        an open `default` lets the name through and would carry the key
-        with it, so the request is blocked before any dial, the broker's
-        included."""
-        broker = unittest.mock.Mock(side_effect=AssertionError(
-            "the broker was dialled"))
-        with unittest.mock.patch.object(
-                egress_upstream.Upstream, "dial_broker", broker):
-            log, sent, dialled = self._run(
-                [], self._get("/user"), (_OK,),
-                policy=self._policy(default="allow",
-                                    credentials={"a.example": "k"}))
-        broker.assert_not_called()
-        self.assertEqual(dialled, [])
-        self.assertIn(DROP_CREDENTIAL_UNNAMED, log)
-        self.assertIn(b"403", sent)
-
     def test_rules_match_the_path_alone_and_not_the_query(self):
         """Both readings are defensible and silence picks the worse one:
         matching the full target denies `/v1/messages?stream=true` for a reason
@@ -2653,12 +2631,10 @@ class TestPolicyEnforcement(_CleartextRig):
     def test_each_decision_s_reason_is_one_the_counters_know(self):
         out = io.StringIO()
         listener = Listener([], out, policy=self._policy())
-        for reason in (DROP_BLOCKED, DROP_READINGS_SPLIT,
-                       DROP_CREDENTIAL_UNNAMED):
+        for reason in (DROP_BLOCKED, DROP_READINGS_SPLIT):
             listener.inspection.counters.record_drop(reason, "a.example")
         snap = listener.inspection.counters.snapshot(open_now=0, refused=0)
-        for reason in (DROP_BLOCKED, DROP_READINGS_SPLIT,
-                       DROP_CREDENTIAL_UNNAMED):
+        for reason in (DROP_BLOCKED, DROP_READINGS_SPLIT):
             self.assertEqual(snap["drop_reasons"][reason], 1, reason)
         self.assertNotIn(DROP_UNCLASSIFIED, snap.get("drop_reasons", {}))
 
@@ -4451,15 +4427,14 @@ class TestCounters(unittest.TestCase):
         process enforcing' with a subset, in the one file whose purpose is
         that the answer is not a guess."""
         _, listener, _ = self._listener(
-            "GET api.example /v1/* allow",
+            "GET api.example /v1/* allow credential=k",
             "POST api.example /v1/logs block 202",
-            hosts=(), tls="inspect", default="allow",
-            credentials={"api.example": "k"})
+            hosts=(), tls="inspect", default="allow")
         lists = listener.status()["lists"]
         self.assertEqual(
             sorted(lists["rules"], key=lambda r: r["method"]),
             [{"method": "GET", "host": "api.example", "path": "/v1/*",
-              "action": "allow"},
+              "action": "allow", "credential": "k"},
              {"method": "POST", "host": "api.example", "path": "/v1/logs",
               "action": "block", "status": 202}])
         self.assertEqual(lists["default"], {"action": "allow"})
@@ -4525,8 +4500,7 @@ class TestCounters(unittest.TestCase):
         each is in the record, with the method and path a name alone
         lacks."""
         mod, listener, _ = self._listener()
-        for reason in (DROP_BLOCKED, DROP_READINGS_SPLIT,
-                       DROP_CREDENTIAL_UNNAMED, DROP_MISDIRECTED):
+        for reason in (DROP_BLOCKED, DROP_READINGS_SPLIT, DROP_MISDIRECTED):
             self.assertNotIn(reason, PER_HOST_REASONS)
         listener.inspection.counters.record_drop(DROP_BLOCKED, "a.example")
         self.assertNotIn(DROP_BLOCKED, listener.status()["per_host"])

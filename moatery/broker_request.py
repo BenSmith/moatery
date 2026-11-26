@@ -15,12 +15,17 @@ HOP_BY_HOP = frozenset({
     "te", "trailer", "transfer-encoding", "upgrade",
 })
 
+# The header the inspector says by whether a request is keyed: the
+# credential's id, or KEYLESS. The broker keys nothing it does not name.
+CREDENTIAL_HEADER = "Moat-Credential"
+KEYLESS = "none"
+
 # A caller's own credential headers are dropped, so the broker cannot relay
 # a key the guest found. The configured auth header is stripped by name as
-# well, in forwarded_headers.
+# well, in forwarded_headers, and with it the guest's placeholder.
 STRIP_FROM_REQUEST = frozenset({
     "authorization", "x-api-key", "api-key", "x-goog-api-key",
-    "cookie", "host", "content-length",
+    "cookie", "host", "content-length", CREDENTIAL_HEADER.lower(),
 })
 
 # Dropped from a relayed response: the hop-by-hop set, and Content-Length,
@@ -32,17 +37,34 @@ DROP_FROM_RESPONSE = HOP_BY_HOP | {"content-length"}
 MAX_REQUEST_BYTES = 64 * 1024 * 1024
 
 
-def forwarded_headers(incoming, profile):
-    """The headers to send upstream, given the ones the caller sent.
+def forwarded_headers(incoming, profile, keyed=True):
+    """The headers to send upstream, given the ones the caller sent: the
+    same strip either way, and the key only when `keyed`.
 
     Compared lowercased: the dict keeps the caller's spelling, so a caller's
     `x-custom-key` would otherwise go up beside our `X-Custom-Key`.
     """
     strip = STRIP_FROM_REQUEST | HOP_BY_HOP | {profile.auth_header.lower()}
     headers = {k: v for k, v in incoming.items() if k.lower() not in strip}
-    headers[profile.auth_header] = profile.auth_value
+    if keyed:
+        headers[profile.auth_header] = profile.auth_value
     headers["Host"] = profile.host
     return headers
+
+
+def keyed_by(values, profile):
+    """(keyed, refusal) from the CREDENTIAL_HEADER values a request
+    carries. A refusal is a log reason; with none sent, or two, nothing is
+    keyed, so an inspector that never says keys nothing."""
+    if len(values) != 1:
+        return False, ("no-credential-named" if not values
+                       else "credential-named-twice")
+    said = values[0].strip()
+    if said == KEYLESS:
+        return False, None
+    if said != profile.credential:
+        return False, "credential-not-the-hosts"
+    return True, None
 
 
 def request_framing(path, headers):

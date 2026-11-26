@@ -46,18 +46,17 @@ cat > ~/claude-policy.json <<'END'
     {"method": "*", "host": "files.pythonhosted.org", "path": "*", "action": "allow"},
     {"method": "*", "host": "github.com", "path": "*", "action": "allow"},
     {"method": "*", "host": "*.githubusercontent.com", "path": "*", "action": "allow"},
-    {"method": "GET", "host": "api.anthropic.com", "path": "/v1/messages/*", "action": "allow"},
-    {"method": "GET", "host": "api.anthropic.com", "path": "/api/*", "action": "allow"},
-    {"method": "GET", "host": "api.anthropic.com", "path": "/mcp-registry/*", "action": "allow"},
-    {"method": "HEAD", "host": "api.anthropic.com", "path": "/v1/messages/*", "action": "allow"},
-    {"method": "HEAD", "host": "api.anthropic.com", "path": "/api/*", "action": "allow"},
-    {"method": "HEAD", "host": "api.anthropic.com", "path": "/mcp-registry/*", "action": "allow"},
-    {"method": "POST", "host": "api.anthropic.com", "path": "/v1/messages/*", "action": "allow"},
-    {"method": "POST", "host": "api.anthropic.com", "path": "/api/*", "action": "allow"},
-    {"method": "POST", "host": "api.anthropic.com", "path": "/mcp-registry/*", "action": "allow"},
+    {"method": "GET", "host": "api.anthropic.com", "path": "/v1/messages/*", "action": "allow", "credential": "claude"},
+    {"method": "GET", "host": "api.anthropic.com", "path": "/api/*", "action": "allow", "credential": "claude"},
+    {"method": "GET", "host": "api.anthropic.com", "path": "/mcp-registry/*", "action": "allow", "credential": "claude"},
+    {"method": "HEAD", "host": "api.anthropic.com", "path": "/v1/messages/*", "action": "allow", "credential": "claude"},
+    {"method": "HEAD", "host": "api.anthropic.com", "path": "/api/*", "action": "allow", "credential": "claude"},
+    {"method": "HEAD", "host": "api.anthropic.com", "path": "/mcp-registry/*", "action": "allow", "credential": "claude"},
+    {"method": "POST", "host": "api.anthropic.com", "path": "/v1/messages/*", "action": "allow", "credential": "claude"},
+    {"method": "POST", "host": "api.anthropic.com", "path": "/api/*", "action": "allow", "credential": "claude"},
+    {"method": "POST", "host": "api.anthropic.com", "path": "/mcp-registry/*", "action": "allow", "credential": "claude"},
     {"method": "GET", "host": "platform.claude.com", "path": "/v1/oauth/hello", "action": "allow"}
-  ],
-  "credentials": {"api.anthropic.com": "claude"}
+  ]
 }
 END
 ```
@@ -65,9 +64,9 @@ END
 - `claude.ai` serves the installer; remove it once Claude Code is
   installed.
 - `downloads.claude.ai` serves the binary, and its updates.
-- `api.anthropic.com` is brokered: `credentials` gives it the
-  `claude` credential, so every request its rules allow carries your
-  token, attached on the way out. Its rules allow the model and Claude
+- `api.anthropic.com` is brokered: its rules name the `claude`
+  credential, so every request they allow carries your token, attached
+  on the way out. Its rules allow the model and Claude
   Code's own endpoints there (settings, feature flags, event logging,
   the MCP registry); a path ending `/*` is that path and everything
   under it.
@@ -143,7 +142,8 @@ A host Claude Code or a tool needs and the policy lacks shows up in
 ## Logging in inside the hut instead
 
 For Remote Control or the Chrome integration, log in in the hut rather
-than seal a token. Leave out `credential add` and `credentials`, and
+than seal a token. Leave out `credential add` and each rule's
+`credential`, and
 give the policy rules allowing every request to `api.anthropic.com`,
 unbrokered, `platform.claude.com` and `console.anthropic.com`: one of them is where the login
 trades its code for a token (which, untested; `moathut log claude`
@@ -164,8 +164,8 @@ moathut credential add anthropic --host api.anthropic.com \
     --env ANTHROPIC_API_KEY
 ```
 
-and `"credentials": {"api.anthropic.com": "anthropic"}` in the policy
-above. On first
+and `"credential": "anthropic"` in place of `"credential": "claude"`
+on the policy's rules above. On first
 start Claude Code asks whether to use the key it finds; say yes.
 
 ## Not covered

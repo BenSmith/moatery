@@ -161,7 +161,8 @@ class TestCopilotRecipe(unittest.TestCase):
             host: "copilot" for host in credential.hosts})
         def allowed(host, method, path):
             decision = policy.decide(method, host, path)
-            return not decision.blocked and decision.credential == "copilot"
+            return (not decision.blocked and decision.keyed
+                    and decision.credential == "copilot")
         for host in self.recipe.PROVIDERS:
             self.assertTrue(allowed(host, "POST", "/responses"))
             self.assertTrue(allowed(host, "POST", "/mcp/readonly"))
@@ -182,6 +183,7 @@ class TestCopilotRecipe(unittest.TestCase):
             decision = policy.decide("GET", host, "/")
             self.assertFalse(decision.blocked, host)
             self.assertIsNone(decision.credential)
+            self.assertFalse(decision.keyed)
 
 
 if __name__ == "__main__":

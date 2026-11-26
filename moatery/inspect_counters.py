@@ -194,7 +194,8 @@ def _lists(policy):
     return {
         "tls": policy.tls,
         "default": _rule(policy.default, ("action", "status")),
-        "rules": [_rule(r, ("method", "host", "path", "action", "status"))
+        "rules": [_rule(r, ("method", "host", "path", "action", "status",
+                            "credential"))
                   for r in policy.rules],
         "credentials": dict(policy.credentials),
         "internal_expected": list(policy.internal_expected),
@@ -206,8 +207,8 @@ def _lists(policy):
 
 
 def _rule(rule, keys):
-    """A rule as the document spells it, with each block's status."""
+    """A rule as the document spells it, with each block's status and
+    each keyed allow's credential."""
     out = {k: getattr(rule, k) for k in keys}
-    if out["status"] is None:
-        del out["status"]
-    return out
+    return {k: v for k, v in out.items()
+            if v is not None or k not in ("status", "credential")}

@@ -45,8 +45,7 @@ cat > ~/.config/moatery/policy.json <<'EOF'
    {"method": "*", "host": "files.pythonhosted.org", "path": "*",
     "action": "allow"},
    {"method": "POST", "host": "api.example.com", "path": "/v1/messages",
-    "action": "allow"}],
- "credentials": {"api.example.com": "example"}}
+    "action": "allow", "credential": "example"}]}
 EOF
 ```
 

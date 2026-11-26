@@ -36,7 +36,7 @@ _moathut_takes_value() {
         --network-policy | --image | --mount | --seccomp | --like | \
             --request-filters | --method | --path | --host | --env | \
             --auth-header | --auth-format | --placeholder-prefix | \
-            --preserve-fds | --status)
+            --preserve-fds | --status | --credential)
             return 0 ;;
     esac
     return 1
@@ -74,6 +74,9 @@ _moathut() {
             return ;;
         --like)
             COMPREPLY=($(compgen -W "$(_moathut_huts)" -- "$cur"))
+            return ;;
+        --credential)
+            COMPREPLY=($(compgen -W "$(_moathut_credentials)" -- "$cur"))
             return ;;
         --method)
             COMPREPLY=($(compgen -W "GET HEAD POST PUT PATCH DELETE
@@ -115,8 +118,11 @@ _moathut() {
         log)
             options="--refused"
             ((n == 0)) && names=$(_moathut_huts) ;;
-        explain | allow)
+        explain)
             options="--method --path"
+            ((n == 0)) && names=$(_moathut_huts) ;;
+        allow)
+            options="--method --path --credential"
             ((n == 0)) && names=$(_moathut_huts) ;;
         block)
             options="--method --path --status"

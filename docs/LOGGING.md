@@ -89,7 +89,6 @@ Every reason, as the journal, the record and `drop_reasons` spell it:
 |---|---|
 | `blocked by rule` | a `block` rule decided it, or `default`; `rule=` names which, and the guest was answered the rule's status |
 | `path readings decided differently` | two readings of the path, an encoded slash's or a loose one, were decided by rules that disagree, so neither decides; answered 403 ([POLICY.md](POLICY.md), "A path's readings") |
-| `brokered host allowed by a pattern` | a request to a name in `credentials` was allowed only by a pattern or `default`, which never carries its key; answered 403 |
 | `not TLS` | the TLS port was sent something else (suspect) |
 | `malformed ClientHello` | a hello no TLS library writes, or a server name with a character or an empty label no name has (suspect) |
 | `ClientHello incomplete` | the hello did not arrive whole: closed, cut short or too slow |
@@ -105,7 +104,7 @@ Every reason, as the journal, the record and `drop_reasons` spell it:
 | `relay failed` | the network, either end, or an origin's answer this relay does not pass on, such as a header that frames the body only for a parser that trims it, answered 502; the line's text says which |
 | `upstream certificate unverified` | the origin's certificate did not verify |
 | `upstream wants a client certificate` | the host needs a `splice` rule |
-| `credential broker unreachable` | the request needs a key and the broker did not answer; nothing was sent |
+| `credential broker unreachable` | the request is to a brokered host, keyed or not, and the broker did not answer; nothing was sent |
 | `refused by filter` | the host's request filter exited 77; `filter_reason=` has its reason, and nothing was sent |
 | `filter failed` | the filter exited with neither 0 nor 77, was killed by a signal, wrote past the cap, or could not be run; answered 502, and nothing was sent |
 | `filter timed out` | the filter outran its 10 seconds and was killed; answered 504 |
@@ -162,7 +161,7 @@ where it was not measured:
 | `rule` | the rule that decided it, by its name, or `default`; null where no rule was asked |
 | `rule_split` | the rule that decided another reading of the path, where another rule did ([POLICY.md](POLICY.md), "A path's readings") |
 | `upstream` | the address actually dialled, or `unix:PATH` for the broker |
-| `credential` | the credential's name for a brokered request, never the key |
+| `credential` | the credential's name for a keyed request, never the key; null for a keyless one, which `upstream` still shows went to the broker |
 | `duration_ms` | |
 | `filter` | for a filtered host, what its filter decided: `passed`, `rewrote` or `refused`; null where no filter decided |
 | `filter_ms` | the filter's time |
@@ -214,9 +213,10 @@ program may rely on. Those most read by hand:
   is incomplete.
 - `policy_digest` and `lists`: the policy this process enforces, which
   is not always what the file says: `lists.tls`, `lists.default`,
-  `lists.rules`, normalised, with each block's status, and
-  `lists.credentials`. `request_filters_digest` and
-  `lists.request_filters` are the same for the request filters.
+  `lists.rules`, normalised, with each block's status and each keyed
+  allow's credential, and `lists.credentials`, the host each keys.
+  `request_filters_digest` and `lists.request_filters` are the same for
+  the request filters.
 - `filtered.passed` and `filtered.rewrote`: requests a filter let
   through, unchanged and changed. Its refusals and failures are in
   `drop_reasons`.
@@ -244,6 +244,24 @@ did not need. Under an allow `default` it counts the names reached on
 whether a host offers HTTP/3 or ECH, and the empty answer tells it
 neither is offered. Browsers ask before connecting, so a count here is
 normal: it measures the clients that would use HTTP/3 if they could.
+
+## The broker
+
+moat-broker writes a line per request to stderr, the journal's:
+`ok` for one sent with its key, `keyless` for one the inspector named
+`Moat-Credential: none`, sent with none, and `deny` with a `reason=`
+for a refusal. Each names the `sandbox` (the hut and the host), the
+method and the path without its query, and never a header or the key.
+
+```
+  ok sandbox=agent/api.github.com method=GET path=/repos/x status=200 bytes=812 ms=140
+  keyless sandbox=agent/api.github.com method=GET path=/user status=200 bytes=97 ms=88
+  deny reason=no-credential-named sandbox=agent/api.github.com
+```
+
+A `deny` with `no-credential-named`, `credential-named-twice` or
+`credential-not-the-hosts` is the inspector and the broker
+disagreeing, and nothing was sent upstream.
 
 ## What is not seen
 

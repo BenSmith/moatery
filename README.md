@@ -25,12 +25,13 @@ which systemd hands it in `$CREDENTIALS_DIRECTORY`:
   its method, host and path, and re-originates the ones a rule allows
   itself. The workload sees no proxy variable and no proxy
   address; an agent that ignores its whole environment is inspected anyway.
-- **moat-broker** — holds the real provider key. When the policy's
-  `credentials` names a host, a request to it that a rule naming that
-  host allows goes to the broker instead of the origin. The broker
-  discards whatever header the workload
-  sent (a placeholder, so the SDK is happy), attaches the real one, and
-  dials the provider itself, from outside the workload. The placeholder
+- **moat-broker** — holds the real provider key. When an allow rule
+  names a credential, every allowed request to its host goes to the
+  broker instead of the origin. The broker discards whatever header the
+  workload sent (a placeholder, so the SDK is happy), attaches the real
+  one to the requests a rule naming the credential decides and nothing
+  to the rest, and dials the provider itself, from outside the
+  workload. The placeholder
   never leaves the host; the key never enters the workload.
 - **moat-resolve** — the workload's nameserver. It answers every name
   with the address the redirect catches, or from the `--static` map, and

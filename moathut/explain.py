@@ -9,13 +9,15 @@ from moatery.inspect_document import (host_matches, hostname_match,
 from moatery.inspect_policy import readings
 from moatery.request_filter import FILTER_BODY_MAX
 
-from .rules import keyless
-
 
 def _action(rule):
     """A rule's action as `moathut rules` shows it: a block with its
-    status."""
-    return f"block {rule.status}" if rule.action == "block" else rule.action
+    status, and a keyed allow with its credential."""
+    if rule.action == "block":
+        return f"block {rule.status}"
+    if rule.credential:
+        return f"{rule.action} credential={rule.credential}"
+    return rule.action
 
 
 def _table(rules, decides=None):
@@ -30,8 +32,11 @@ def _table(rules, decides=None):
 def _verdict(decision):
     if decision.blocked:
         return f"blocked, {decision.status}: {decision.reason}"
+    if decision.keyed:
+        return f"allowed, keyed with {decision.credential}"
     if decision.credential:
-        return f"allowed, brokered with {decision.credential}"
+        return (f"allowed, keyless: through the broker without "
+                f"{decision.credential}")
     return "allowed"
 
 
@@ -55,11 +60,9 @@ def _hello(policy, host, sole):
         return [f"  tls         every request blocked, {sole.status}, by "
                 f"{by}: answered through a handshake, its origin never "
                 "dialled"]
-    if keyless(policy, host, sole):
-        return [f"  tls         terminated, every request blocked, 403: "
-                f"{by} allows it, and only a rule for {host} itself "
-                "carries its key"]
-    return [f"  tls         terminated, every request allowed by {by}"]
+    return [f"  tls         terminated, every request allowed by {by}"
+            + (f", keyed with {sole.credential}" if sole.credential
+               else "")]
 
 
 def _judge(policy, host, method, path, scheme):
@@ -111,8 +114,9 @@ def report(policy, host, method=None, path=None, *, credential_error=None):
                      f"cannot attach: {credential_error}")
     else:
         lines.append(f"  credential  {credential}, which the broker "
-                     "attaches to a request a rule for "
-                     f"{host} itself allows")
+                     "attaches to a request a rule naming it decides;")
+        lines.append(f"              every other request to {host} goes "
+                     "through the broker without it")
     run = policy.request_filters.filter_for(host)
     if run is None:
         lines.append("  filter      none")

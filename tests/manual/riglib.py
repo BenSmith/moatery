@@ -227,8 +227,7 @@ def write_policy(path):
         "tls": "inspect",
         "default": {"action": "block"},
         "rules": [{"method": "*", "host": PROVIDER, "path": "*",
-                   "action": "allow"}],
-        "credentials": {PROVIDER: CREDENTIAL},
+                   "action": "allow", "credential": CREDENTIAL}],
         "internal_expected": [],
     }, indent=2) + "\n")
     path.chmod(0o644)

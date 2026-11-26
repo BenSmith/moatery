@@ -10,12 +10,12 @@ import time
 from collections import Counter
 
 from moatery.egress_record import (
-    DROP_BLOCKED, DROP_CREDENTIAL_UNNAMED, DROP_READINGS_SPLIT,
+    DROP_BLOCKED, DROP_READINGS_SPLIT,
     SUSPECT_REASONS,
 )
 
 # The reasons a rule gives, which the policy on disk is asked again.
-_DECIDED = (DROP_BLOCKED, DROP_READINGS_SPLIT, DROP_CREDENTIAL_UNNAMED)
+_DECIDED = (DROP_BLOCKED, DROP_READINGS_SPLIT)
 
 # How far back the first lines are looked for: a line is under a
 # kilobyte.

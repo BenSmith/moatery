@@ -104,6 +104,10 @@ def build_parser():
                    help="a path the host is allowed, or a prefix ending "
                         "/*, which matches it and everything under it; "
                         "repeatable")
+    p.add_argument("--credential", metavar="ID",
+                   help="key the rules with this credential, which the "
+                        "broker attaches to the requests they allow; "
+                        "without it they are keyless")
     p = sub.add_parser("block", help="write a block rule for a host or a "
                                      "pattern, or a method or path on it; "
                                      "its listeners reload")
@@ -241,6 +245,10 @@ def _applied(name, what, unchanged, applied, responder=True):
     print(f"hut {name}: {what}; {listeners}"
           + ("; the workload has its new variables from its next start"
              if applied.moved else ""))
+    if applied.keyless:
+        print(f"hut {name}: the rule is keyless: its requests go through "
+              f"the broker without {applied.keyless}; key one with "
+              f"--credential {applied.keyless}")
 
 
 def print_refused(name, rows, names):
@@ -304,10 +312,13 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
                             path=args.path, dirs=dirs):
             print(line)
     elif args.command == "allow":
-        _applied(args.name, f"{args.host} allowed",
+        _applied(args.name, f"{args.host} allowed"
+                 + (f", keyed with {args.credential}" if args.credential
+                    else ""),
                  "its policy allows that already",
                  allow(args.name, args.host, methods=args.method,
-                       paths=args.path, dirs=dirs))
+                       paths=args.path, credential=args.credential,
+                       dirs=dirs))
     elif args.command == "block":
         _applied(args.name, f"{args.host} blocked",
                  "its policy blocks that already",

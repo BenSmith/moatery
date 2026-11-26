@@ -87,9 +87,9 @@ EXPERIMENTS = ("exp.githubcopilot.com", *(
     if host != "api.githubcopilot.com"))
 
 
-def _allow(method, host, paths):
+def _allow(method, host, paths, **keyed):
     return [{"method": method, "host": host, "path": path,
-             "action": "allow"} for path in paths]
+             "action": "allow", **keyed} for path in paths]
 
 
 def policy():
@@ -100,19 +100,18 @@ def policy():
         "/copilot_internal/team_customizations",
         "/copilot/mcp_registry",
         "/repos/github/copilot-cli/releases",
-        "/repos/github/copilot-cli/releases/latest"))
+        "/repos/github/copilot-cli/releases/latest"),
+        credential="copilot")
     for host in PROVIDERS:
         rules += _allow("GET", host, (
             "/meta", "/models", "/responses",
-            "/agents/swe/internal/memory/v0/enabled"))
+            "/agents/swe/internal/memory/v0/enabled"), credential="copilot")
         rules += _allow("POST", host, (
             "/responses", "/chat/completions", "/v1/messages",
-            "/mcp/readonly"))
+            "/mcp/readonly"), credential="copilot")
     for host in ("github.com", "*.githubusercontent.com", *EXPERIMENTS):
         rules += _allow("*", host, ("*",))
-    return {"default": {"action": "block"}, "rules": rules,
-            "credentials": {host: "copilot"
-                            for host in ("api.github.com", *PROVIDERS)}}
+    return {"default": {"action": "block"}, "rules": rules}
 
 
 def version_matches(binary):

@@ -90,8 +90,12 @@ Three programs run beside each workload, the same in every placement:
   read from `$CREDENTIALS_DIRECTORY`, and the inspector is its only
   caller: it listens on a filesystem socket (`--listen unix:PATH`) the
   workload has no path to, and serves one uid (`--caller-uid`), checked
-  with `SO_PEERCRED`. It discards whatever credential header a request
-  carries, attaches the real one, and dials the provider itself.
+  with `SO_PEERCRED`. It sees every request to a brokered host, and
+  keys only the ones the inspector names: its `Moat-Credential` header
+  carries the credential's id where the deciding rule names one, and
+  `none` otherwise. It discards whatever credential header a request
+  carries, attaches the real one where it is named and nothing where
+  it is not, and dials the provider itself.
 - **`moat-resolve`**, the workload's nameserver. The workload's port
   53 is redirected to it, on `:8053`, UDP and TCP. It answers and never
   forwards ("DNS" below). It is socket-activated like the inspector.
@@ -116,9 +120,9 @@ And three pieces of configuration:
     "default": {"action": "block"},
     "rules": [
       {"method": "POST", "host": "api.example.com",
-       "path": "/v1/messages", "action": "allow"}
+       "path": "/v1/messages", "action": "allow",
+       "credential": "example"}
     ],
-    "credentials": {"api.example.com": "example"},
     "internal_expected": []
   }
   ```

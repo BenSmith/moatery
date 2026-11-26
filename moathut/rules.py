@@ -68,27 +68,34 @@ def word(action, status):
     return "block" if status == BLOCK_STATUS else str(status)
 
 
-def keyless(policy, host, sole):
-    """Whether `sole` allows a brokered name by a pattern or `default`,
-    which never carries its key, so decide blocks every request to it,
-    403."""
-    return (sole is not None and sole.action == "allow" and sole.host != host
-            and policy.credential_for(host) is not None)
+def deciding(policy, group):
+    """(the draft's action word, the deciding rules) for a group, as the
+    policy decides it now."""
+    if group.method is None:
+        sole = policy.sole(group.host)
+        if sole is None:
+            return PER_REQUEST, ()
+        return word(sole.action, sole.status), (sole,)
+    d = policy.decide(group.method, group.host, group.path)
+    return word(d.action, d.status), (d.rule,) + (
+        (d.rule_split,) if d.rule_split else ())
 
 
 def decided(policy, group):
     """(the draft's action word, the deciding rules' names) for a group,
     as the policy decides it now."""
-    if group.method is None:
-        sole = policy.sole(group.host)
-        if sole is None:
-            return PER_REQUEST, ()
-        if keyless(policy, group.host, sole):
-            return word("block", BLOCK_STATUS), (sole.name,)
-        return word(sole.action, sole.status), (sole.name,)
-    d = policy.decide(group.method, group.host, group.path)
-    names = (d.rule.name,) + ((d.rule_split.name,) if d.rule_split else ())
-    return word(d.action, d.status), names
+    action, rules = deciding(policy, group)
+    return action, tuple(rule.name for rule in rules)
+
+
+def _by(group, rules):
+    """The `decided by` column: each deciding rule but the group's own
+    line, and each one's credential."""
+    return " ".join(
+        " ".join(([] if _own(group, rule.name) else [rule.name])
+                 + ([f"credential={rule.credential}"] if rule.credential
+                    else []))
+        for rule in rules).strip()
 
 
 def _own(group, name):
@@ -119,9 +126,8 @@ def draft(policy, all_groups, narrow=None):
     for g in shown:
         if g not in keep:
             continue
-        action, names = decided(policy, g)
-        by = " ".join(n for n in names if not _own(g, n)) if names else (
-            "each request")
+        action, rules = deciding(policy, g)
+        by = _by(g, rules) if rules else "each request"
         rows.append(((action, *g.fields), g.n, by))
     # The header's `# ` is the action column's, so a line's words sit
     # under their headings.
@@ -149,6 +155,8 @@ def draft(policy, all_groups, narrow=None):
     lines.append("# it is written as a rule. A line left alone or deleted")
     lines.append("# writes nothing. An action is allow, block (a 403), a")
     lines.append("# block's status (202), or splice; - is *.")
+    lines.append("# A rule written here is keyless: a credential is given")
+    lines.append("# with moathut allow --credential or network-policy.")
     return "\n".join(lines) + "\n", {r[0] for r in rows}
 
 
@@ -231,26 +239,30 @@ def written(doc, text, original, all_groups):
 
 
 def outcome(policy, group, forwarded=False):
-    """What happens to a group's requests: `allowed`, `blocked STATUS`,
-    `spliced`, or, for a host line no one rule decides, `per request`.
-    `forwarded` asks of its requests read on port 80, which a splice
-    rule allows. An allowed request's status is the origin's, which no
-    replay can know."""
+    """What happens to a group's requests: `allowed`, `allowed with ID`
+    where the broker keys them, `blocked STATUS`, `spliced`, or, for a
+    host line no one rule decides, `per request`. `forwarded` asks of
+    its requests read on port 80, which a splice rule allows. An allowed
+    request's status is the origin's, which no replay can know."""
     if group.method is None:
         sole = policy.sole(group.host)
         if sole is None:
             return "per request"
         if sole.action == "splice":
             return "spliced"
-        if keyless(policy, group.host, sole):
-            return f"blocked {BLOCK_STATUS}"
-        return "allowed" if sole.action == "allow" else (
-            f"blocked {sole.status}")
+        if sole.action != "allow":
+            return f"blocked {sole.status}"
+        return _allowed(sole.credential)
     d = policy.decide(group.method, group.host, group.path)
     if d.blocked:
         return f"blocked {d.status}"
-    return "spliced" if d.action == "splice" and not forwarded else (
-        "allowed")
+    if d.action == "splice" and not forwarded:
+        return "spliced"
+    return _allowed(d.rule.credential)
+
+
+def _allowed(credential):
+    return f"allowed with {credential}" if credential else "allowed"
 
 
 def replay(before, after, all_groups):

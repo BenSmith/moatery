@@ -57,6 +57,20 @@ def status_paths(heading="The inspector's status file"):
             if line.strip()]
 
 
+class TestTheBrokersHeader(unittest.TestCase):
+    """The header the inspector and the broker agree by, as published:
+    a broker run apart from the inspector is written to these words."""
+
+    def test_the_header_and_its_keyless_word_are_the_code_s(self):
+        from moatery import broker_request, http_request
+        lines = _block("The broker's request header")
+        said = {tuple(line.split()[:2]) for line in lines if line.strip()}
+        self.assertEqual(said, {
+            (http_request.CREDENTIAL_HEADER + ":", "ID"),
+            (broker_request.CREDENTIAL_HEADER + ":",
+             broker_request.KEYLESS)})
+
+
 class TestPublishedInterface(unittest.TestCase):
 
     def test_the_list_is_read(self):
@@ -89,8 +103,8 @@ class TestPublishedStatusPaths(unittest.TestCase):
         state = self.tmp / "state"
         mint_ca("demo", state)
         policy = rules_policy(
-            "* pypi.org * allow", "POST api.example.com /v1/messages allow",
-            credentials={"api.example.com": "example"})
+            "* pypi.org * allow",
+            "POST api.example.com /v1/messages allow credential=example")
         status = self.tmp / "status.json"
         listener = Listener([], io.StringIO(), policy=policy,
                             status_path=str(status),

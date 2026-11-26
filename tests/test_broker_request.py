@@ -41,7 +41,7 @@ def headers(**pairs):
 
 def profile(auth_header="x-api-key", auth_value="REAL-SECRET", host="api.example.com"):
     return broker_profiles.Profile(
-        name="agent/api.example.com", host=host, port=443,
+        name="agent/api.example.com", credential="k", host=host, port=443,
         auth_header=auth_header, auth_format="{secret}",
         secret="REAL-SECRET", auth_value=auth_value,
     )
@@ -138,6 +138,57 @@ class TestForwardedHeaders(unittest.TestCase):
         self.assertEqual(out["anthropic-version"], "2023-06-01")
         self.assertEqual(out["anthropic-beta"], "a,b")
         self.assertEqual(out["Content-Type"], "application/json")
+
+
+    def test_keyless_strips_the_same_and_attaches_nothing(self):
+        """The guest's placeholder rides in the auth header, and many
+        APIs answer a bad token 401 even where none is needed."""
+        out = broker_request.forwarded_headers(
+            headers(x_api_key="PLACEHOLDER", Authorization="Bearer x",
+                    anthropic_version="2023-06-01"),
+            profile(), keyed=False)
+        self.assertEqual(out, {"anthropic-version": "2023-06-01",
+                               "Host": "api.example.com"})
+
+    def test_the_inspectors_header_never_goes_upstream(self):
+        for keyed in (True, False):
+            with self.subTest(keyed=keyed):
+                out = broker_request.forwarded_headers(
+                    headers(moat_credential="k"), profile(), keyed)
+                self.assertNotIn("moat-credential",
+                                 [k.lower() for k in out])
+
+
+class TestKeyedBy(unittest.TestCase):
+    """What the inspector's Moat-Credential says, read fail-closed."""
+
+    def test_the_inspector_says_it_in_the_brokers_words(self):
+        """Each side spells the header and the keyless word apart, since
+        the inspector never imports the broker."""
+        from moatery import http_request, inspect_document
+        self.assertEqual(http_request.CREDENTIAL_HEADER,
+                         broker_request.CREDENTIAL_HEADER)
+        self.assertEqual(inspect_document.KEYLESS, broker_request.KEYLESS)
+        self.assertIn(broker_request.CREDENTIAL_HEADER.lower(),
+                      http_request._NOT_FORWARDED)
+
+    def test_the_hosts_id_is_keyed(self):
+        self.assertEqual(broker_request.keyed_by([" k "], profile()),
+                         (True, None))
+
+    def test_none_is_keyless(self):
+        self.assertEqual(broker_request.keyed_by(["none"], profile()),
+                         (False, None))
+
+    def test_each_refusal(self):
+        for values, reason in (([], "no-credential-named"),
+                               (["k", "k"], "credential-named-twice"),
+                               (["other"], "credential-not-the-hosts"),
+                               ([""], "credential-not-the-hosts")):
+            with self.subTest(values=values):
+                self.assertEqual(
+                    broker_request.keyed_by(values, profile()),
+                    (False, reason))
 
 
 class TestRequestFraming(unittest.TestCase):
@@ -358,6 +409,7 @@ class TestOneCallerCannotTakeThePool(BrokerServerCase):
             held = [self.connect() for _ in range(4)]
             for sock in held:
                 sock.sendall(b"GET /v1/models HTTP/1.1\r\nHost: x\r\n"
+                             b"Moat-Credential: k\r\n"
                              b"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
             for sock in held:
                 self.assertIn(b"411", self.drain(sock))
@@ -392,7 +444,8 @@ class TestOtherCallersShareOneSmallBucket(BrokerServerCase):
             # A slot freed by the previous caller is usable, not leaked: the
             # bookkeeping is a live count, not a high-water mark.
             second = self.connect()
-            second.sendall(b"GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n")
+            second.sendall(b"GET /v1/models HTTP/1.1\r\nHost: x\r\n"
+                           b"Moat-Credential: k\r\n\r\n")
             self.assertIn(b"403", self.drain(second))
 
 
@@ -441,6 +494,7 @@ class TestAFailedSpawnDoesNotLeakASlot(unittest.TestCase):
             after = socket.create_connection(("127.0.0.1", port), timeout=5)
             self.addCleanup(after.close)
             after.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n"
+                          b"Moat-Credential: k\r\n"
                           b"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
             after.settimeout(5)
             self.assertIn(b"411", after.recv(200),
@@ -467,9 +521,11 @@ class TestARefusalEndsTheConnection(BrokerServerCase):
     def test_a_chunked_request_is_refused_and_the_connection_closed(self):
         sock = self.connect()
         sock.sendall(b"POST /first HTTP/1.1\r\nHost: x\r\n"
+                     b"Moat-Credential: k\r\n"
                      b"Transfer-Encoding: chunked\r\n\r\n"
                      b"4\r\nabcd\r\n0\r\n\r\n"
-                     b"GET /second HTTP/1.1\r\nHost: x\r\n\r\n")
+                     b"GET /second HTTP/1.1\r\nHost: x\r\n"
+                     b"Moat-Credential: k\r\n\r\n")
         received = self.drain(sock)
         self.assertIn(b"411", received)
         self.assertEqual(received.count(b"HTTP/1.1"), 1,
@@ -514,6 +570,7 @@ class TestTheBodyBudgetIsShared(BrokerServerCase):
         with mock.patch.object(broker_server, "MAX_INFLIGHT_BYTES", 64):
             sock = self.connect()
             sock.sendall(b"POST /v1/messages HTTP/1.1\r\nHost: x\r\n"
+                         b"Moat-Credential: k\r\n"
                          b"Content-Length: 128\r\n\r\n" + b"x" * 128)
             received = self.drain(sock)
         self.assertIn(b"503", received.split(b"\r\n")[0])
@@ -543,6 +600,7 @@ class TestTheBodyBudgetIsShared(BrokerServerCase):
             for _ in range(3):
                 sock = self.connect()
                 sock.sendall(b"POST /v1/messages HTTP/1.1\r\nHost: x\r\n"
+                             b"Moat-Credential: k\r\n"
                              b"Content-Length: 128\r\n\r\n" + b"x" * 128)
                 self.drain(sock)
         self.assertEqual(self.server._inflight, 0)
@@ -586,7 +644,8 @@ class TestAnUpstreamDyingMidResponse(BrokerServerCase):
         upstream.response = StubResponse(status, hdrs, chunks, die=die)
         with mock.patch.object(broker_server.http.client, "HTTPSConnection", upstream):
             sock = self.connect()
-            sock.sendall(b"GET /v1/messages HTTP/1.1\r\nHost: x\r\n\r\n")
+            sock.sendall(b"GET /v1/messages HTTP/1.1\r\nHost: x\r\n"
+                         b"Moat-Credential: k\r\n\r\n")
             return self.drain(sock)
 
     def test_a_streaming_response_is_truncated_not_capped_with_a_502(self):
@@ -625,7 +684,8 @@ class TestAnUpstreamDyingMidResponse(BrokerServerCase):
         with mock.patch.object(broker_server.http.client, "HTTPSConnection",
                                DeadOnArrival):
             sock = self.connect()
-            sock.sendall(b"GET /v1/messages HTTP/1.1\r\nHost: x\r\n\r\n")
+            sock.sendall(b"GET /v1/messages HTTP/1.1\r\nHost: x\r\n"
+                         b"Moat-Credential: k\r\n\r\n")
             received = self.drain(sock)
 
         self.assertIn(b"502", received.split(b"\r\n")[0])
@@ -687,7 +747,8 @@ class TestAnUnsendableCredentialStaysOutOfTheJournal(BrokerServerCase):
                 mock.patch.object(broker_server, "log") as log:
             sock = self.connect()
             sock.sendall(b"GET /v1/messages HTTP/1.1\r\n"
-                         b"Host: api.example.com\r\n\r\n")
+                         b"Host: api.example.com\r\n"
+                         b"Moat-Credential: k\r\n\r\n")
             received = self.drain(sock)
         self.assertNotIn("sk-first", err.getvalue())
         self.assertNotIn("sk-second", err.getvalue())
@@ -719,7 +780,8 @@ class TestARefusalSaysNothingOfTheBroker(BrokerServerCase):
                                Unresolvable), \
                 mock.patch.object(broker_server, "log") as log:
             sock = self.connect()
-            sock.sendall(b"GET /v1/messages HTTP/1.1\r\nHost: x\r\n\r\n")
+            sock.sendall(b"GET /v1/messages HTTP/1.1\r\nHost: x\r\n"
+                         b"Moat-Credential: k\r\n\r\n")
             received = self.drain(sock)
         self._assert_generic(received, 502, b"Bad Gateway")
         log.assert_any_call("upstream-error", sandbox="agent/api.example.com",
@@ -740,6 +802,7 @@ class TestARefusalSaysNothingOfTheBroker(BrokerServerCase):
         with mock.patch.object(broker_server, "log") as log:
             sock = self.connect()
             sock.sendall(b"POST / HTTP/1.1\r\nHost: x\r\n"
+                         b"Moat-Credential: k\r\n"
                          b"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
             received = self.drain(sock)
         self._assert_generic(received, 411, b"Length Required")
@@ -754,7 +817,8 @@ class TestARefusalSaysNothingOfTheBroker(BrokerServerCase):
         own answer is an HTML page in Python's words."""
         with mock.patch.object(broker_server, "log") as log:
             sock = self.connect()
-            sock.sendall(b"TRACE / HTTP/1.1\r\nHost: x\r\n\r\n")
+            sock.sendall(b"TRACE / HTTP/1.1\r\nHost: x\r\n"
+                         b"Moat-Credential: k\r\n\r\n")
             received = self.drain(sock)
         self._assert_generic(received, 501, b"Not Implemented")
         self.assertEqual(log.call_args.args, ("deny",))
@@ -791,6 +855,7 @@ class TestEveryApiMethodIsRelayed(BrokerServerCase):
     def _send(self, method):
         sock = self.connect()
         sock.sendall(method.encode() + b" /v1/x HTTP/1.1\r\nHost: x\r\n"
+                                       b"Moat-Credential: k\r\n"
                      b"Content-Length: 0\r\nConnection: close\r\n\r\n")
         return self.drain(sock)
 
@@ -870,7 +935,7 @@ class TestTheHostSelectsTheCredential(BrokerServerCase):
         self.enterContext(mock.patch.object(
             broker_server.http.client, "HTTPSConnection", Recording))
 
-    def _get(self, host, extra=b""):
+    def _get(self, host, extra=b"Moat-Credential: k\r\n"):
         # Connection: close so drain() returns on EOF rather than on its own
         # timeout -- these assertions are about dispatch, and paying five
         # seconds each to prove keep-alive works is a cost the keep-alive test
@@ -906,7 +971,8 @@ class TestTheHostSelectsTheCredential(BrokerServerCase):
         with mock.patch.object(broker_server, "log") as log:
             sock = self.connect()
             sock.sendall(b"GET /v1/x?token=LEAKED HTTP/1.1\r\n"
-                         b"Host: api.example.com\r\nConnection: close\r\n"
+                         b"Host: api.example.com\r\n"
+                         b"Moat-Credential: k\r\nConnection: close\r\n"
                          b"\r\n")
             self.drain(sock)
         self.assertEqual([p for _, p, _ in self.seen], ["/v1/x?token=LEAKED"])
@@ -926,6 +992,7 @@ class TestTheHostSelectsTheCredential(BrokerServerCase):
         sock = self.connect()
         payload = b'{"host":"api.github.com"}'
         sock.sendall(b"POST /v1/x HTTP/1.1\r\nHost: api.example.com\r\n"
+                     b"Moat-Credential: k\r\n"
                      b"Connection: close\r\nContent-Length: " +
                      str(len(payload)).encode() + b"\r\n\r\n" + payload)
         self.drain(sock)
@@ -933,13 +1000,53 @@ class TestTheHostSelectsTheCredential(BrokerServerCase):
         self.assertEqual([hdrs["x-api-key"] for _, _, hdrs in self.seen],
                          ["KEY-FOR-EXAMPLE"])
 
+    def test_no_credential_named_is_refused(self):
+        """Fails closed: an inspector that never says keys nothing."""
+        with mock.patch.object(broker_server, "log") as log:
+            received = self._get("api.example.com", extra=b"")
+        self.assertIn(b" 403 ", received.split(b"\r\n")[0])
+        self.assertEqual(self.seen, [])
+        log.assert_called_with("deny", reason="no-credential-named",
+                               sandbox="agent/api.example.com")
+
+    def test_another_id_is_refused_and_logged(self):
+        with mock.patch.object(broker_server, "log") as log:
+            received = self._get("api.example.com",
+                                 extra=b"Moat-Credential: gh\r\n")
+        self.assertIn(b" 403 ", received.split(b"\r\n")[0])
+        self.assertEqual(self.seen, [])
+        log.assert_called_with("deny", reason="credential-not-the-hosts",
+                               sandbox="agent/api.example.com")
+
+    def test_keyless_goes_up_with_no_key_and_no_placeholder(self):
+        with mock.patch.object(broker_server, "log") as log:
+            received = self._get("api.example.com",
+                                 extra=b"Moat-Credential: none\r\n"
+                                       b"X-Api-Key: PLACEHOLDER\r\n")
+        self.assertIn(b" 200 ", received.split(b"\r\n")[0])
+        ((host, _, hdrs),) = self.seen
+        self.assertEqual(host, "api.example.com")
+        self.assertNotIn("x-api-key", [k.lower() for k in hdrs])
+        self.assertNotIn("PLACEHOLDER", repr(hdrs))
+        self.assertNotIn("KEY-FOR-EXAMPLE", repr(hdrs))
+        self.assertNotIn("moat-credential", [k.lower() for k in hdrs])
+        self.assertEqual(log.call_args.args, ("keyless",))
+
+    def test_keyed_goes_up_with_the_key_and_not_the_header(self):
+        self._get("api.example.com")
+        ((_, _, hdrs),) = self.seen
+        self.assertEqual(hdrs["x-api-key"], "KEY-FOR-EXAMPLE")
+        self.assertNotIn("moat-credential", [k.lower() for k in hdrs])
+
     def test_two_hosts_on_one_keep_alive_connection_get_their_own(self):
         """Identity is per connection and the Host is per REQUEST. Resolving
         the profile once at setup would give the second request the first's
         credential, which no test sending one request per connection can see."""
         sock = self.connect()
-        sock.sendall(b"GET /v1/x HTTP/1.1\r\nHost: api.example.com\r\n\r\n"
+        sock.sendall(b"GET /v1/x HTTP/1.1\r\nHost: api.example.com\r\n"
+                     b"Moat-Credential: k\r\n\r\n"
                      b"GET /v1/y HTTP/1.1\r\nHost: api.github.com\r\n"
+                     b"Moat-Credential: k\r\n"
                      b"Connection: close\r\n\r\n")
         self.drain(sock)
         self.assertEqual([hdrs["x-api-key"] for _, _, hdrs in self.seen],

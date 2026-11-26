@@ -181,8 +181,7 @@ class _FilterRig(unittest.TestCase):
                    if run is not None else RequestFilters((), ""))
         return rules_policy(
             f"* {FILTERED} * allow", f"* {PLAIN} * allow",
-            f"* {BROKERED} * allow", *rules,
-            credentials={BROKERED: "example"})._replace(
+            f"* {BROKERED} * allow credential=example", *rules)._replace(
                 request_filters=filters)
 
     def inspection(self, policy):

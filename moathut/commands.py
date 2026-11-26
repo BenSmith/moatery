@@ -1075,21 +1075,26 @@ def explain(name, host, *, method=None, path=None, dirs, runner=run):
     return lines
 
 
-def allow(name, host, *, methods, paths, dirs, runner=run,
-          pause=time.sleep):
-    """Widen the hut's policy for HOST and apply it. None if the policy
-    allows it already."""
+def allow(name, host, *, methods, paths, credential=None, dirs,
+          runner=run, pause=time.sleep):
+    """Widen the hut's policy for HOST and apply it, keyed with
+    `credential` if given. None if the policy allows it already."""
     hut, settings = _inspected(name, dirs)
     policy = _policy(hut.policy)
     try:
+        host = document.host_name(host)
         doc = document.allow(json.loads(hut.policy.read_text()), policy,
-                             document.host_name(host), methods, paths)
+                             host, methods, paths, credential)
     except RuleRefused as exc:
         raise HutError(f"allow: {exc}") from None
     if doc is None:
         return None
     staged, broker = _checked(hut, document.dumps(doc), dirs)
-    return _apply_policy(hut, settings, staged, broker, runner, pause)
+    applied = _apply_policy(hut, settings, staged, broker, runner, pause)
+    if credential is None:
+        applied = applied._replace(
+            keyless=policy_from_document(doc).credential_for(host))
+    return applied
 
 
 def block(name, host, *, methods, paths, status=None, dirs, runner=run,
@@ -1333,10 +1338,12 @@ class Applied(NamedTuple):
     """What a new policy did to a hut. `restarted` is why its inspector
     was restarted rather than reloaded, or None; `moved`, whether the
     workload's unit changed while it ran, which it has from its next
-    start."""
+    start. `keyless` is the credential of a brokered host an `allow`
+    wrote rules without, which the broker sends without its key."""
     running: bool
     restarted: str | None = None
     moved: bool = False
+    keyless: str | None = None
 
 
 def _apply_policy(hut, settings, staged, broker, runner, pause):

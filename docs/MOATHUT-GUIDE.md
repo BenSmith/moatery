@@ -411,8 +411,8 @@ client checks a key's shape before sending it, `--placeholder-prefix`
 starts the placeholder the way the real key does, such as `gho_`.
 
 **2. Name it in the hut's policy.** Use `moathut network-policy work`
-to give the host its credential in `credentials`, and allow the
-endpoints the hut calls with rules for that host:
+to allow the endpoints the hut calls with rules for that host, each
+keyed with the credential:
 
 ```json
 {
@@ -422,18 +422,21 @@ endpoints the hut calls with rules for that host:
     {"method": "*", "host": "files.pythonhosted.org", "path": "*",
      "action": "allow"},
     {"method": "POST", "host": "api.anthropic.com",
-     "path": "/v1/messages", "action": "allow"}
-  ],
-  "credentials": {"api.anthropic.com": "anthropic"}
+     "path": "/v1/messages", "action": "allow",
+     "credential": "anthropic"}
+  ]
 }
 ```
 
-Give a brokered host's rules paths, listing the endpoints the hut
-actually calls. A rule of every path would let the hut call any
+Key a brokered host's rules by path, listing the endpoints the hut
+actually calls. A keyed rule of every path would let the hut call any
 endpoint with the real key attached, including one that echoes the
 request's headers back, which would hand it the key. The key goes only
-with a request a rule naming that host allows: one a pattern or
-`default` lets through is blocked.
+with a request a keyed rule decides: any other request to the host
+that a rule, a pattern or `default` allows goes through the broker
+with no key, and with the hut's placeholder taken off.
+`moathut allow work api.anthropic.com --method POST --path
+/v1/messages --credential anthropic` writes the keyed rule above.
 
 The first credential a hut names gives it a broker, the process that
 holds the keys, so this edit restarts the inspector. The variable

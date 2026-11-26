@@ -46,10 +46,18 @@ class Request(NamedTuple):
 # (RFC 9110 §7.6.1): honouring that would let the guest choose which of our
 # headers survive. An extra name it lists is forwarded, and the origin
 # ignores what it does not know.
+# The broker's header is never the guest's to send: the inspector sets it
+# on every request it sends the broker.
 _NOT_FORWARDED = frozenset((
     "host", "content-length", "transfer-encoding", "connection",
     "proxy-connection", "keep-alive", "te", "trailer", "upgrade", "expect",
+    "moat-credential",
 ))
+
+# What the inspector tells the broker of a request to a brokered host: the
+# credential's id where the deciding rule names it, or KEYLESS. The
+# broker's own copy is broker_request's, which this never imports.
+CREDENTIAL_HEADER = "Moat-Credential"
 
 
 # Upgrades not carried. h2c moves the connection onto frames this relay
@@ -120,8 +128,9 @@ def parse_request(head, scheme=SCHEME_HTTP):
         wants_close=wants_close, upgrade=upgrade, withheld=withheld)
 
 
-def rebuild_request(req):
-    """The bytes sent upstream: our framing, and the name we authorised.
+def rebuild_request(req, added=()):
+    """The bytes sent upstream: our framing, the name we authorised, and
+    the (name, value) headers `added`.
 
     Header names go up lowercased, as _split_head folded them. That is
     legal, and only an origin matching names case-sensitively notices.
@@ -130,6 +139,7 @@ def rebuild_request(req):
              f"Host: {req.authority}"]
     lines += [f"{name}: {value}" for name, value in req.headers
               if name not in _NOT_FORWARDED]
+    lines += [f"{name}: {value}" for name, value in added]
     if req.framing.kind == "length":
         lines.append(f"Content-Length: {req.framing.length}")
     elif req.framing.kind == "chunked":

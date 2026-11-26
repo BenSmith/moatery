@@ -159,7 +159,8 @@ class TestTheCompletion(unittest.TestCase):
         self.make_credential("anthropic")
         self.make_hut("work")
         for line in ("moathut credential rm ", "moathut credential add ",
-                     "moathut credential add --env KEY "):
+                     "moathut credential add --env KEY ",
+                     "moathut allow work api.x --credential "):
             with self.subTest(line=line):
                 self.assertEqual(self.complete(line), {"anthropic"})
         self.assertEqual(self.complete("moathut credential ls "), set())

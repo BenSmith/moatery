@@ -51,6 +51,7 @@ from moatery.http_framing import (
     ResetWhileIdle, _Stream, _is_count, _split_response_head,
     is_http_request_start, request_framing, response_framing,
 )
+from moatery import broker_profiles, broker_server
 from moatery import egress_mint, egress_upstream
 from moatery.egress_upstream import tls_failure
 from moatery import inspect_listener
@@ -62,7 +63,6 @@ from moatery.egress_record import (
     DROP_BLOCKED,
     DROP_BROKER_UNREACHABLE,
     DROP_CLIENT_CERT,
-    DROP_CREDENTIAL_UNNAMED,
     DROP_INTERNAL,
     DROP_NOT_HTTP,
     DROP_NOT_HTTP_POLICY,
@@ -276,7 +276,7 @@ class TerminationCase(unittest.TestCase):
                   trust=True, minter=None, **document):
         """A terminating listener for `rules`, spelt as tests.policy_document
         takes them, with `document`'s other keys (`default`,
-        `credentials`)."""
+        `tls`)."""
         out = io.StringIO()
         policy = rules_policy(*rules, **document)
         listener = Listener([unittest.mock.Mock()], out, policy=policy,
@@ -1311,28 +1311,6 @@ class TestARuleDecidesBeforeAnythingIsSent(TerminationCase):
         self.assertIn('splice id=', out.getvalue())
         self.assertIn('rule="* *.apple.com *"', out.getvalue())
 
-    def test_an_open_default_never_carries_a_key(self):
-        """A brokered name's request goes only where a rule naming it
-        allows; `default` allowing it is blocked before the broker is
-        dialled."""
-        mod = _mod()
-        origin = _Origin(self.origin_pem)
-        self.addCleanup(origin.close)
-        listener, out = self._listener(mod, origin, rules=(),
-                                       default="allow",
-                                       credentials={"localhost": "gh"})
-        dials = self._no_dial(listener)
-        response, error = self._exchange(listener, origin)
-        self.assertIsNone(error)
-        assert_bare_refusal(self, response, 403, "Forbidden")
-        dials["dial_broker"].assert_not_called()
-        dials["dial_tls"].assert_not_called()
-        self.assertEqual(origin.requests, [])
-        status = listener.status()
-        self.assertEqual(status["drop_reasons"][DROP_CREDENTIAL_UNNAMED], 1)
-        self.assertEqual(status["credentialed"], 0)
-        self.assertIn('rule="default"', out.getvalue())
-
 
 class TestASpliceLoadedMidSessionIsNeverRead(TerminationCase):
     """A reload that splices a name an open session already terminated:
@@ -2156,7 +2134,7 @@ class TestARedialThatCannotBeVerifiedSaysSo(TerminationCase):
         mod = _mod()
         _, response, log = self._drive(
             mod, ConnectionRefusedError("connection refused"),
-            credentials={"localhost": "api-key"})
+            rules=("* localhost * allow credential=api-key",))
         self.assertTrue(response.endswith(b"\r\n\r\nBad Gateway\n"),
                         response)
         self.assertIn(DROP_BROKER_UNREACHABLE, log)
@@ -2448,3 +2426,87 @@ class TestARepairedHeadReachesTheGuest(TerminationCase):
         self.assertNotIn(b"hello", got)
         self.assertIn("relay failed", log)
         self.assertIn("a parser that trims it", log)
+
+
+class TestTheBrokerKeysOnlyWhatARuleNames(TerminationCase):
+    """The inspector, a real broker and an origin, each a socket: a path
+    whose rule names the credential arrives keyed, and every other path to
+    the host arrives through the broker with neither the key nor the
+    guest's placeholder.
+
+    Each half goes red with its side broken: a broker that keys `none`,
+    an inspector that sends a keyless request straight to the origin, or
+    one that forwards the guest's own Moat-Credential.
+    """
+
+    RULES = ("* localhost * allow",
+             "GET localhost /repos/* allow credential=k")
+
+    def setUp(self):
+        super().setUp()
+        self.origin = _Origin(self.origin_pem)
+        self.addCleanup(self.origin.close)
+        upstream_ctx = ssl.create_default_context(
+            cafile=str(self.origin_ca_cert))
+        prof = broker_profiles.Profile(
+            name="agent/localhost", credential="k", host="localhost",
+            port=self.origin.port, auth_header="Authorization",
+            auth_format="Bearer {secret}", secret="SEALED",
+            auth_value="Bearer SEALED")
+
+        class H(broker_server.Handler):
+            name = "agent"
+            workload_uid = os.getuid()
+            profiles = {"localhost": prof}
+            upstream_context = upstream_ctx
+            connect_timeout = 3.0
+            read_timeout = 3.0
+
+        self.broker = broker_server.Server(("127.0.0.1", 0), H)
+        thread = threading.Thread(target=self.broker.serve_forever,
+                                  daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(self.broker.server_close)
+        self.addCleanup(self.broker.shutdown)
+        self.enterContext(unittest.mock.patch.object(broker_server, "log"))
+        self.listener, self.out = self._listener(_mod(), self.origin,
+                                                 rules=self.RULES)
+        self.listener.inspection.upstream._broker_endpoint = (
+            self.broker.server_address)
+
+    def _get(self, path, extra=b""):
+        response, error = self._exchange(
+            self.listener, self.origin,
+            request=b"GET " + path + b" HTTP/1.1\r\nHost: localhost\r\n"
+                    b"Authorization: Bearer PLACEHOLDER\r\n" + extra +
+                    b"Connection: close\r\n\r\n")
+        self.assertIsNone(error)
+        return response
+
+    def _arrived(self):
+        (arrived,) = self.origin.requests
+        self.origin.requests.clear()
+        return arrived.lower()
+
+    def test_a_keyed_path_arrives_with_the_key(self):
+        response = self._get(b"/repos/x")
+        self.assertTrue(response.startswith(b"HTTP/1.1 200 "), response)
+        arrived = self._arrived()
+        self.assertIn(b"authorization: bearer sealed\r\n", arrived)
+        self.assertNotIn(b"placeholder", arrived)
+        self.assertNotIn(b"moat-credential", arrived)
+        self.assertEqual(self.listener.status()["credentialed"], 1)
+
+    def test_a_keyless_path_arrives_with_no_authorization(self):
+        response = self._get(b"/user")
+        self.assertTrue(response.startswith(b"HTTP/1.1 200 "), response)
+        arrived = self._arrived()
+        self.assertNotIn(b"authorization", arrived)
+        self.assertNotIn(b"moat-credential", arrived)
+        self.assertEqual(self.listener.status()["credentialed"], 0)
+
+    def test_the_guests_own_moat_credential_changes_nothing(self):
+        response = self._get(b"/user", extra=b"Moat-Credential: k\r\n")
+        self.assertTrue(response.startswith(b"HTTP/1.1 200 "), response)
+        self.assertNotIn(b"authorization", self._arrived())

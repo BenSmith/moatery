@@ -12,6 +12,8 @@ import dataclasses
 import os
 from pathlib import Path
 
+from .broker_request import KEYLESS
+
 # The auth convention for a credential whose flags name none: Anthropic's.
 BROKER_DEFAULT_AUTH_HEADER = "x-api-key"
 BROKER_DEFAULT_AUTH_FORMAT = "{secret}"
@@ -32,9 +34,11 @@ class Profile:
     """Everything a request needs, resolved per Host.
 
     `auth_value` is rendered once at start, so a bad --auth-format is a
-    refusal to start rather than a failure on every request.
+    refusal to start rather than a failure on every request. `credential`
+    is the id the inspector names a keyed request by.
     """
     name: str
+    credential: str
     host: str
     port: int
     auth_header: str
@@ -209,6 +213,10 @@ def build_profiles(name, hosts, placeholders=(), auth_headers=(),
             raise BrokerConfigError(
                 f"{where}: no credential. A host with no credential is a "
                 f"host the broker would forward for while attaching nothing")
+        if cred_id == KEYLESS:
+            raise BrokerConfigError(
+                f"{where}: {KEYLESS!r} is what the inspector says of a "
+                f"keyless request, so no credential is named it")
         if cred_id not in secrets:
             secrets[cred_id] = load(cred_id)
         placeholder = placeholders.get(cred_id)
@@ -248,6 +256,7 @@ def build_profiles(name, hosts, placeholders=(), auth_headers=(),
                 f"--auth-format does; neither is shown here")
         profiles[host] = Profile(
             name=f"{name}/{host}",
+            credential=cred_id,
             host=host,
             port=UPSTREAM_PORT,
             auth_header=auth_header,

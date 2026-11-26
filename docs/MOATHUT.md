@@ -55,7 +55,7 @@ moathut enter NAME [--root] [--preserve-fds N] [-- COMMAND...]
 moathut cp SRC... DEST
 moathut log NAME [--refused]
 moathut explain NAME HOST [--method M] [--path P]
-moathut allow NAME HOST [--method M]... [--path P]...
+moathut allow NAME HOST [--method M]... [--path P]... [--credential ID]
 moathut block NAME HOST [--method M]... [--path P]... [--status N]
 moathut rules NAME [HOST]
 moathut network-policy NAME
@@ -222,21 +222,22 @@ rules would have done to it before they apply.
   what the responder counts as listed; how its ClientHello is decided
   (spliced, every request blocked through a handshake, every request
   allowed, or its requests decided one by one, and then whether its
-  origin is dialled); the credential its requests are brokered with
-  (and why the broker cannot attach it, if it cannot); the filter its
+  origin is dialled); the credential its keyed rules name (and why the
+  broker cannot attach it, if it cannot); the filter its
   request bodies go through; and an `internal_expected` pattern naming
   it:
 
   ```
   api.github.com
     rules       3 match it, most specific first, then default:
-                  POST api.github.com /graphql  allow
-                  GET api.github.com /repos/*   allow
+                  POST api.github.com /graphql  allow credential=gh
+                  GET api.github.com /repos/*   allow credential=gh
                   * *.github.com *              allow
                   default                       block 403
     listed      yes
     tls         terminated, its requests decided one by one
-    credential  gh, which the broker attaches to a request a rule for api.github.com itself allows
+    credential  gh, which the broker attaches to a request a rule naming it decides;
+                every other request to api.github.com goes through the broker without it
     filter      none
   ```
 
@@ -251,7 +252,7 @@ rules would have done to it before they apply.
     request     POST /user
                   * *.github.com *  allow  <- decides
                   default           block 403
-                blocked, 403: brokered host allowed by a pattern
+                allowed, keyless: through the broker without gh
   ```
 
   A path holding an encoded slash is shown read both ways, and a loose
@@ -268,8 +269,12 @@ rules would have done to it before they apply.
   It edits no other rule, so one broader than it still decides what it
   does not match ([POLICY.md](POLICY.md)). When
   every rule it would write is an `allow` already, it says the policy
-  allows that already and changes nothing. A brokered name needs
-  `--path`, or its key would go with every request. Under `tls`
+  allows that already and changes nothing. With `--credential ID` the
+  rules are keyed: the broker attaches the key to the requests they
+  decide, every path included where no `--path` is given. Without it
+  they are keyless, and on a brokered host it says so: their requests
+  go through the broker with no key. A host is keyed with one
+  credential, so another ID for a brokered host is refused. Under `tls`
   `"splice"` nothing is decrypted, so it is refused: a splice rule is
   written with `network-policy`. HOST is a name; a pattern is written
   with `rules` or `network-policy`.
@@ -287,8 +292,8 @@ rules would have done to it before they apply.
   one that does not load is refused, and opened again if there is a
   terminal to ask on.
 - Each checks the edited document with the inspector's own loader
-  (`moatery.inspect_policy.load_policy`), and its credentials as
-  `create` does, before it replaces the file, so a mistake is an error
+  (`moatery.inspect_policy.load_policy`), and the credentials its rules
+  name as `create` does, before it replaces the file, so a mistake is an error
   at the command and not a hut whose inspector will not start. `rules`
   and `network-policy` write nothing if the document on disk changed
   while the editor was open, by an `allow` or another edit, which would
@@ -328,7 +333,8 @@ block     GET     resources.jetbrains.com             /storage/fus/config/v4/FUS
   asked of the inspector's own `decide`, not what the record says was
   done. `decided by` is blank where the rule that decides is the line's
   own; where another decides another reading of its path, its name
-  follows.
+  follows. A keyed rule shows `credential=ID` after its name, or alone
+  on the rule's own line.
 - The action is `allow`, `block` (a 403), the status of a block with
   another (`202`), or `splice`. `-` is `*`.
 - A connection's line, with a host alone (a splice, a close, a bump),
@@ -349,7 +355,10 @@ document. Widening is a host to `*.` and a suffix of it, a path to a
 prefix of it ending `/*`, or any of the three to `*`. A line left
 alone, deleted or folded writes nothing, and no line edits a broader
 rule that decides it, which would change every line under it: that is
-written with `network-policy`. A line whose path holds `%2F` also writes
+written with `network-policy`. A rule a line writes is keyless, so a
+credential is given only by `allow --credential` or `network-policy`; a
+line left alone keeps its rule, credential and all, and a keyed rule's
+own line changed to a block takes the key off. A line whose path holds `%2F` also writes
 the rule for its other reading. A line's rule may be another spelling
 of its path (`/X` for `/x/`), which its loose reading matches.
 
@@ -367,6 +376,10 @@ first, and it asks before it applies:
  1  GET  resources.jetbrains.com/storage/fus/config/v4...  blocked 403 -> allowed
 apply? [y/N]
 ```
+
+An outcome is `allowed`, `allowed with ID` where the broker keys it,
+`blocked STATUS`, `spliced` or `per request`, so a draft that takes a
+key off a path shows `allowed with gh -> allowed`.
 
 An allowed side shows no status: the origin's cannot be predicted. A
 group's requests read on port 80, where a splice rule's are allowed,
@@ -461,9 +474,9 @@ nothing changes.
 hosts, and the huts whose policy names it. **credential rm** refuses
 while a hut's policy names the credential.
 
-A credential's hosts are the most it is sent to. A hut's policy gives
-a name its credential in `credentials` ([POLICY.md](POLICY.md)), and
-each name must be one of that credential's hosts, exactly. Each hut has
+A credential's hosts are the most it is sent to. A hut's policy keys a
+rule with a credential ([POLICY.md](POLICY.md), "Brokered hosts"), and
+each rule's host must be one of that credential's hosts, exactly. Each hut has
 its own broker, holding the credentials its policy names, for the names
 it gives them. The broker picks a credential by `Host`, so a broker for every hut lets two
 huts hold different keys for one provider, and `rm` takes the hut's
@@ -686,8 +699,8 @@ them; one that dies is started again (`Restart=on-failure`).
   units that load a hut's rules, which a hut able to write them could
   drop;
 - a name outside `[a-z0-9-]`, or one podman already uses;
-- a policy naming a credential that has not been added, a name in its
-  `credentials` that is not one of that credential's hosts, and two
+- a policy naming a credential that has not been added, a rule keyed
+  for a host that is not one of that credential's hosts, and two
   credentials setting one variable;
 - a credential in a hut when `XDG_RUNTIME_DIR` is not set, since the
   broker's socket is in it.

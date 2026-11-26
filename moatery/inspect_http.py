@@ -30,8 +30,9 @@ from .http_framing import (
     copy_body, drain, read_body, response_framing, send_response,
     status_phrase,
 )
-from .http_request import parse_request, rebuild_request
+from .http_request import CREDENTIAL_HEADER, parse_request, rebuild_request
 from .http_target import SCHEME_HTTP, redirect_target
+from .inspect_document import KEYLESS
 from .inspect_scope import quoted, rule_fields
 from .request_filter import (
     FAILED, FILTER_BODY_MAX, FILTER_TIMEOUT, PASSED, REFUSED, REWROTE,
@@ -168,20 +169,21 @@ def serve_request(insp, client, conn, where, upstreams, first, rec, *,
                        status_phrase(decision.status))
     if pinned_host is not None and decision.action == "splice":
         return _spliced_since(insp, client, conn, where, rec, req, decision)
-    # A brokered request goes to the broker instead of the origin, with the
-    # same head; the broker picks the credential by its Host.
-    credential = decision.credential
-    if credential:
-        rec.set(credential=credential)
+    # Every allowed request to a brokered host goes to the broker instead
+    # of the origin, with the same head: the broker picks the credential by
+    # its Host, and attaches it only where this names it.
+    brokered = decision.credential
+    if decision.keyed:
+        rec.set(credential=brokered)
     run = policy.request_filters.filter_for(req.host)
     if run is None:
         return _forward(insp, client, conn, where, upstreams, rec, req,
-                        policy, credential, pinned_host)
+                        policy, brokered, decision.keyed, pinned_host)
     taken = _Taken(insp.filter_budget)
     try:
         return _serve_filtered(insp, client, conn, where, upstreams, rec,
-                               req, policy, credential, pinned_host, run,
-                               taken)
+                               req, policy, brokered, decision.keyed,
+                               pinned_host, run, taken)
     finally:
         # After the dial, the send and every early return.
         taken.give_back()
@@ -225,7 +227,7 @@ def _unfilterable(req):
 
 
 def _serve_filtered(insp, client, conn, where, upstreams, rec, req, policy,
-                    credential, pinned_host, run, taken):
+                    brokered, keyed, pinned_host, run, taken):
     """A request to a filtered host: refused, answered for its filter, or
     forwarded with the body the filter wrote."""
     refusal = _unfilterable(req)
@@ -237,7 +239,7 @@ def _serve_filtered(insp, client, conn, where, upstreams, rec, req, policy,
     if req.framing.kind == "none" or (req.framing.kind == "length"
                                       and req.framing.length == 0):
         return _forward(insp, client, conn, where, upstreams, rec, req,
-                        policy, credential, pinned_host)
+                        policy, brokered, keyed, pinned_host)
     if req.expects_continue:
         # As _forward grants it: after policy, here before the body is read.
         conn.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
@@ -275,7 +277,8 @@ def _serve_filtered(insp, client, conn, where, upstreams, rec, req, policy,
         held = req._replace(framing=Framing("length", len(outcome.body)),
                             expects_continue=False)
         return _forward(insp, client, conn, where, upstreams, rec, held,
-                        policy, credential, pinned_host, outcome=outcome)
+                        policy, brokered, keyed, pinned_host,
+                        outcome=outcome)
     reason, status, phrase = FILTER_ANSWERS[outcome.kind]
     fields = dict(f.split("=", 1) for f in outcome.fields if "=" in f)
     if outcome.kind == REFUSED:
@@ -290,12 +293,14 @@ def _serve_filtered(insp, client, conn, where, upstreams, rec, req, policy,
 
 
 def _forward(insp, client, conn, where, upstreams, rec, req, policy,
-             credential, pinned_host, outcome=None):
+             brokered, keyed, pinned_host, outcome=None):
     """Dial, send the request and relay its answer. True to stay on the
     connection.
 
-    With a filter's `outcome`, its body is sent in place of the guest's,
-    which has been read already.
+    `brokered` is the host's credential, whose requests go to the broker,
+    and `keyed` whether this one is sent with it. With a filter's
+    `outcome`, its body is sent in place of the guest's, which has been
+    read already.
     """
     # An HTTP/1.0 request is sent with `Connection: close`, so its upstream
     # is not pooled.
@@ -305,8 +310,8 @@ def _forward(insp, client, conn, where, upstreams, rec, req, policy,
             req.host, upstreams, reusable=not transient,
             # Its own pool slot: the terminated plane seeds the pool with an
             # origin connection under the host's name.
-            key=BROKER_UPSTREAM_KEY + req.host if credential else req.host,
-            dial=insp.upstream.dial_broker if credential
+            key=BROKER_UPSTREAM_KEY + req.host if brokered else req.host,
+            dial=insp.upstream.dial_broker if brokered
             else (insp.upstream.dial_tls if pinned_host is not None
                   else insp.upstream.dial_cleartext))
     except ssl.SSLError as exc:
@@ -317,7 +322,7 @@ def _forward(insp, client, conn, where, upstreams, rec, req, policy,
     except OSError as exc:
         # A dead broker is not the host's failure, so it is not attributed
         # by resolving the host.
-        if credential:
+        if brokered:
             reason = DROP_BROKER_UNREACHABLE
             text = (f"{req.host} is brokered and this workload's "
                     f"credential broker did not answer ({exc}). The "
@@ -330,14 +335,16 @@ def _forward(insp, client, conn, where, upstreams, rec, req, policy,
             text = f"{req.host} could not be reached: {exc}"
         insp.drop(where, reason, text, host=req.host, rec=rec, answered=502)
         return _refuse(client, conn, req, 502, "Bad Gateway")
-    if credential:
-        insp.counters.record_credentialed(req.host, credential)
+    if keyed:
+        insp.counters.record_credentialed(req.host, brokered)
+    added = ((CREDENTIAL_HEADER, brokered if keyed else KEYLESS),) if (
+        brokered) else ()
     # From here the wait is transfer, bounded by idleness.
     conn.settimeout(egress_relay.RELAY_IDLE_TIMEOUT)
     rec.dialled(up.sock)
     try:
         try:
-            up.sock.sendall(rebuild_request(req))
+            up.sock.sendall(rebuild_request(req, added))
         except OSError as exc:
             # Nothing has been sent either way yet, so this is answered like
             # a failed dial rather than closed. Under TLS 1.3 an origin that
@@ -383,7 +390,7 @@ def _forward(insp, client, conn, where, upstreams, rec, req, policy,
                       f"would end the per-request check",
                       host=req.host)
         keep = _relay_response(insp, up, client, conn, req, where, rec)
-        if credential and rec.fields.get("status") in (401, 403):
+        if keyed and rec.fields.get("status") in (401, 403):
             insp.counters.record_credential_unauthorized()
         return keep
     except _ClientCertDemanded as exc:

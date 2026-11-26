@@ -292,7 +292,11 @@ BLOCK_STATUS = 403
 # method, host and path.
 DEFAULT_NAME = "default"
 
-RULE_KEYS = ("method", "host", "path", "action", "status")
+RULE_KEYS = ("method", "host", "path", "action", "status", "credential")
+
+# What the inspector tells the broker in place of a credential's id, for a
+# request to a brokered host that no rule naming the credential decided.
+KEYLESS = "none"
 
 # The drop reasons a decision gives, here because the decision is made
 # here; egress_record lists them with every other.
@@ -300,9 +304,6 @@ DROP_BLOCKED = "blocked by rule"
 # Two readings of a path decided differently, an encoded slash's or a
 # loose one: the origin chooses between them, so neither decides.
 DROP_READINGS_SPLIT = "path readings decided differently"
-# A brokered name's request allowed by a pattern or `default`, which would
-# carry its key to a rule that never named it.
-DROP_CREDENTIAL_UNNAMED = "brokered host allowed by a pattern"
 DEFAULT_KEYS = ("action", "status")
 
 # RFC 9110 §5.6.2 tchar: what a method is spelled with.
@@ -367,7 +368,8 @@ class Rule(NamedTuple):
     """One rule, normalised: what it matches and what happens to it.
 
     `status` is a block's answer, BLOCK_STATUS where the rule named none,
-    and None for an allow or a splice. The document's `default` is a Rule
+    and None for an allow or a splice. `credential` is the id an allow
+    keys its requests with, or None. The document's `default` is a Rule
     too, matching every request and outranked by every rule.
     """
 
@@ -377,6 +379,7 @@ class Rule(NamedTuple):
     action: str
     status: int | None = None
     default: bool = False
+    credential: str | None = None
 
     @property
     def name(self) -> str:
@@ -412,6 +415,13 @@ class Rule(NamedTuple):
                 or ((self.method == "*" or self.method == method)
                     and host_matches(self.host, host)
                     and path_matches(pattern, path)))
+
+    @property
+    def said(self) -> tuple:
+        """What the rule decides: its action, a block's status and an
+        allow's credential. Readings of one path decided by rules that
+        say differently are a split."""
+        return (self.action, self.status, self.credential)
 
     @property
     def whole_host(self) -> bool:
@@ -536,10 +546,6 @@ def _status(value, where) -> int:
 
 
 def _refuse_unknown_keys(table, known, where):
-    if "credential" in table:
-        raise ValueError(
-            f"{where} has 'credential'; a credential is named in the "
-            f"document's 'credentials', by the host it is brokered to")
     unknown = sorted(set(table) - set(known))
     if unknown:
         raise ValueError(
@@ -584,7 +590,31 @@ def parse_rule(table, i=0) -> Rule:
         raise ValueError(
             f"{where}: a status is a block's answer, and an {action} is "
             f"answered by the origin")
-    return Rule(method, host, path, action, status)
+    credential = None
+    if "credential" in table:
+        credential = _credential(table["credential"], action, host, where)
+    return Rule(method, host, path, action, status, credential=credential)
+
+
+def _credential(value, action, host, where):
+    """An allow's credential id, or ValueError: a key goes only to a
+    name someone wrote."""
+    if action != "allow":
+        raise ValueError(
+            f"{where}: a credential keys what an allow sends, and a "
+            f"{action} sends nothing keyed")
+    if host == "*" or host.startswith("*."):
+        raise ValueError(
+            f"{where}: a credential is sent to a name, and {host} is a "
+            f"pattern, so its key would go to a host no one named")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(
+            f"{where}: credential {value!r} is not a credential's id")
+    if value.strip() == KEYLESS:
+        raise ValueError(
+            f"{where}: credential {KEYLESS!r} is the word the broker is "
+            f"told a request is keyless by, so no credential has it")
+    return value.strip()
 
 
 def parse_default(table, tls) -> Rule:
@@ -596,6 +626,10 @@ def parse_default(table, tls) -> Rule:
     """
     if not isinstance(table, dict):
         raise ValueError(f"'default' is not a table: {table!r}")
+    if "credential" in table:
+        raise ValueError(
+            "'default' has 'credential': a credential is sent to a name a "
+            "rule writes, and 'default' names none")
     _refuse_unknown_keys(table, DEFAULT_KEYS, "'default'")
     action = table.get("action")
     if action == "splice":
@@ -643,7 +677,23 @@ def parse_rules(items, tls) -> tuple:
         seen.add(rule[:3])
     _refuse_loose_twins(rules)
     _refuse_unread(rules, tls)
+    _refuse_two_credentials(rules)
     return tuple(rules)
+
+
+def _refuse_two_credentials(rules):
+    """Refuse two rules giving one host different credentials: the broker
+    holds one per host."""
+    given = {}
+    for rule in rules:
+        if rule.credential is None:
+            continue
+        other = given.setdefault(rule.host, rule)
+        if other.credential != rule.credential:
+            raise ValueError(
+                f"rules {other.name} and {rule.name} give {rule.host} two "
+                f"credentials, {other.credential} and {rule.credential}; "
+                f"its broker sends one")
 
 
 def _refuse_loose_twins(rules):
@@ -659,8 +709,7 @@ def _refuse_loose_twins(rules):
             # more specific one, which ranks above it.
             overlap = twin.method == rule.method or (
                 "*" in (twin.method, rule.method) and twin.path != rule.path)
-            if overlap and (twin.action, twin.status) != (rule.action,
-                                                          rule.status):
+            if overlap and twin.said != rule.said:
                 raise ValueError(
                     f"rules {twin.name} and {rule.name} differ only by "
                     f"case, ;params or a trailing /, which some origins "

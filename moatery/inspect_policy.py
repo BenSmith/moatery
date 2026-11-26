@@ -15,7 +15,6 @@ from typing import NamedTuple
 
 from .inspect_document import (
     DROP_BLOCKED,
-    DROP_CREDENTIAL_UNNAMED,
     DROP_READINGS_SPLIT,
     TLS_DEFAULT,
     TLS_MODES,
@@ -31,7 +30,6 @@ from .inspect_document import (
     parse_default,
     parse_rules,
     path_readings,
-    rule_host,
 )
 
 
@@ -48,10 +46,11 @@ class Decision(NamedTuple):
     """What happens to one request, and which rules said so.
 
     `action` is the deciding rule's, or "block" where a path's readings
-    disagree or a brokered name is reached by a pattern. `rule` decided
-    the path as written and `rule_split`, where another rule did, another
-    of its readings (`readings`). `reason` is a block's drop reason.
-    `credential` is the one an allowed request is brokered with.
+    disagree. `rule` decided the path as written and `rule_split`, where
+    another rule did, another of its readings (`readings`). `reason` is a
+    block's drop reason. `credential` is the host's, for an allowed
+    request to a brokered host, which goes to the broker; `keyed` is
+    whether the broker attaches it, which only a rule naming it says.
     """
 
     action: str
@@ -60,6 +59,7 @@ class Decision(NamedTuple):
     rule_split: Rule | None
     reason: str | None
     credential: str | None
+    keyed: bool = False
 
     @property
     def blocked(self) -> bool:
@@ -70,11 +70,11 @@ class Policy(NamedTuple):
     """One workload's rules, as read at start or at a reload. Tuples, since
     nothing may edit them after load: a reload replaces the whole.
 
-    `credentials` pairs a name with the credential its requests are
-    brokered with. `internal_expected` admits nothing. It names the hosts
-    the host's own private-address rule excepts, so a failed dial into
-    private space can be reported as a missing exception rather than a
-    host that is down.
+    `credentials` pairs a name with the credential a rule for it names,
+    derived from the rules: its every allowed request goes to the broker.
+    `internal_expected` admits nothing. It names the hosts the host's own
+    private-address rule excepts, so a failed dial into private space can
+    be reported as a missing exception rather than a host that is down.
     """
 
     tls: str
@@ -115,19 +115,17 @@ class Policy(NamedTuple):
         name, and a normalised path without its query.
 
         Each reading of the path is decided by its most specific rule, or
-        `default`. Readings decided differently are blocked, since the
-        origin chooses between them. A brokered name's request goes only
-        where a rule whose host is that name allows it, so a pattern or
-        `default` never carries its key.
+        `default`. Readings decided differently, by action, status or
+        credential, are blocked, since the origin chooses between them. An
+        allowed request to a brokered name goes to the broker, keyed only
+        where the deciding rule names the credential.
         """
         decided = [self._deciding(method, host, reading, loose)
                    for reading, loose in readings(path)]
         rule = decided[0]
         # Every reading against the first: one that decides alike by
         # another rule says nothing of the readings after it.
-        split = next((r for r in decided[1:]
-                      if (r.action, r.status) != (rule.action, rule.status)),
-                     None)
+        split = next((r for r in decided[1:] if r.said != rule.said), None)
         if split is not None:
             return Decision("block", 403, rule, split, DROP_READINGS_SPLIT,
                             None)
@@ -136,10 +134,8 @@ class Policy(NamedTuple):
             return Decision("block", rule.status, rule, split, DROP_BLOCKED,
                             None)
         credential = self.credential_for(host)
-        if credential is not None and any(r.host != host for r in decided):
-            return Decision("block", 403, rule, split,
-                            DROP_CREDENTIAL_UNNAMED, None)
-        return Decision(rule.action, None, rule, split, None, credential)
+        return Decision(rule.action, None, rule, split, None, credential,
+                        rule.credential is not None)
 
     def _deciding(self, method, host, path, loose=False):
         found = matching_rules(self.rules, method, host, path, loose)
@@ -209,8 +205,7 @@ def _said(rule):
         f"{rule.action}:{rule.status}")
 
 
-DOCUMENT_KEYS = ("tls", "default", "rules", "credentials",
-                 "internal_expected")
+DOCUMENT_KEYS = ("tls", "default", "rules", "internal_expected")
 
 
 def load_policy(path):
@@ -261,52 +256,13 @@ def policy_from_document(doc):
             'rule matches, {"action": "allow"} or {"action": "block"}')
     default = parse_default(doc["default"], tls)
     rules = parse_rules(doc.get("rules", []), tls)
-    credentials = _credentials(doc.get("credentials"), tls, rules)
+    credentials = tuple(sorted({(r.host, r.credential) for r in rules
+                                if r.credential is not None}))
     internal_expected = _names(doc, "internal_expected")
     return Policy(tls=tls, default=default, rules=rules,
                   credentials=credentials,
                   internal_expected=tuple(
                       normalize_hostname(h) for h in internal_expected))
-
-
-def _credentials(value, tls, rules):
-    """The `credentials` table: a name to the credential its requests are
-    brokered with. A name, never a pattern, so a key never goes to a host
-    no one named."""
-    if value is None:
-        return ()
-    if not isinstance(value, dict):
-        raise ValueError("'credentials' is not a table")
-    if value and tls == "splice":
-        raise ValueError(
-            "'credentials' with tls 'splice': a spliced connection is "
-            "never decrypted, so no credential could be brokered")
-    out = {}
-    for key, credential in value.items():
-        try:
-            name = rule_host(key)
-        except ValueError as exc:
-            raise ValueError(f"'credentials': {exc}") from None
-        if name == "*" or name.startswith("*."):
-            raise ValueError(
-                f"'credentials': {key!r} is a pattern; a credential is "
-                f"brokered to a name, so its key never goes to a host no "
-                f"one named")
-        if not isinstance(credential, str) or not credential.strip():
-            raise ValueError(
-                f"'credentials': {key!r} is {credential!r}, which is not "
-                f"a credential's id")
-        if name in out:
-            raise ValueError(f"'credentials' names {name!r} twice")
-        for rule in rules:
-            if rule.action == "splice" and host_matches(rule.host, name):
-                raise ValueError(
-                    f"'credentials' names {name!r}, which splice "
-                    f"{rule.name} covers: a spliced connection is never "
-                    f"decrypted, so the credential could never be "
-                    f"brokered")
-        out[name] = credential.strip()
-    return tuple(sorted(out.items()))
 
 
 def _names(doc, key):

@@ -151,6 +151,12 @@ class TestProfiles(unittest.TestCase):
     def test_a_host_with_no_credential_is_refused(self):
         self.assertIn("attaching nothing", refused(build, ["api.example.com="]))
 
+    def test_a_credential_named_as_the_keyless_word_is_refused(self):
+        """The inspector says `none` of a keyless request, so a credential
+        of that id would be attached to the requests no rule keyed."""
+        self.assertIn("keyless request",
+                      refused(build, ["api.example.com=none"]))
+
     def test_the_upstream_is_the_host_and_nothing_else(self):
         """`upstream` was a key and could carry a port and, once, a path.
         A base path was prepended to every forwarded request, which

@@ -14,7 +14,7 @@ import tempfile
 import unittest
 
 from moatery.inspect_document import (
-    DROP_BLOCKED, DROP_CREDENTIAL_UNNAMED, DROP_READINGS_SPLIT,
+    DROP_BLOCKED, DROP_READINGS_SPLIT,
     inspect_policy_digest, normalise_path,
 )
 from moatery.inspect_policy import load_policy, policy_from_document
@@ -76,46 +76,88 @@ class TestLoading(unittest.TestCase):
 
 class TestLoadingCredentials(unittest.TestCase):
 
-    def test_a_name_and_its_credential(self):
-        loaded = policy("* API.GitHub.com /repos/* allow",
-                        credentials={"API.GitHub.com.": " gh "})
+    def test_a_rule_and_its_credential(self):
+        loaded = policy("* API.GitHub.com. /repos/* allow",
+                        "GET api.github.com /repos/* allow credential=gh")
+        self.assertEqual(loaded.rules[1].credential, "gh")
+        self.assertIsNone(loaded.rules[0].credential)
         self.assertEqual(loaded.credentials, (("api.github.com", "gh"),))
         self.assertEqual(loaded.credential_for("api.github.com"), "gh")
         self.assertIsNone(loaded.credential_for("github.com"))
 
-    def test_a_pattern_is_refused(self):
-        for key in ("*.github.com", "*"):
-            with self.subTest(key=key):
-                self.assertIn("is a pattern", refused(policy_document(
-                    credentials={key: "gh"})))
+    def test_an_every_path_rule_may_carry_one(self):
+        loaded = policy("* api.github.com * allow credential=gh")
+        self.assertEqual(loaded.credential_for("api.github.com"), "gh")
 
-    def test_not_a_name(self):
-        self.assertIn("'credentials'", refused(policy_document(
-            credentials={"a b": "gh"})))
+    def test_the_id_is_stripped(self):
+        doc = policy_document("* a.example * allow")
+        doc["rules"][0]["credential"] = " gh "
+        self.assertEqual(policy_from_document(doc).credentials,
+                         (("a.example", "gh"),))
+
+    def test_on_a_block_or_a_splice(self):
+        for text in ("* a.example /x block credential=gh",
+                     "* a.example * splice credential=gh"):
+            with self.subTest(text=text):
+                message = refused(policy_document(text))
+                self.assertIn("rule * a.example", message)
+                self.assertIn("sends nothing keyed", message)
+
+    def test_on_default(self):
+        doc = policy_document()
+        doc["default"] = {"action": "allow", "credential": "gh"}
+        self.assertIn("'default' has 'credential'", refused(doc))
+
+    def test_on_a_pattern(self):
+        for host in ("*.github.com", "*"):
+            with self.subTest(host=host):
+                message = refused(policy_document(
+                    f"* {host} * allow credential=gh"))
+                self.assertIn(f"rule * {host} *", message)
+                self.assertIn("is a pattern", message)
 
     def test_not_a_credentials_id(self):
         for value in ("", "  ", 3, None, ["gh"]):
             with self.subTest(value=value):
-                self.assertIn("not a credential's id", refused(
-                    policy_document(credentials={"a.example": value})))
+                doc = policy_document("* a.example * allow")
+                doc["rules"][0]["credential"] = value
+                self.assertIn("not a credential's id", refused(doc))
 
-    def test_one_name_twice_once_normalised(self):
-        self.assertIn("twice", refused(policy_document(
-            credentials={"a.example": "x", "A.example.": "y"})))
+    def test_one_host_two_credentials(self):
+        message = refused(policy_document(
+            "GET a.example /x allow credential=x",
+            "POST a.example /y allow credential=y"))
+        self.assertIn("two credentials", message)
+        self.assertIn("GET a.example /x", message)
+
+    def test_one_host_one_credential_on_two_rules(self):
+        loaded = policy("GET a.example /x allow credential=k",
+                        "POST a.example /y allow credential=k")
+        self.assertEqual(loaded.credentials, (("a.example", "k"),))
 
     def test_a_name_a_splice_covers(self):
         self.assertIn("splice * *.apple.com *", refused(policy_document(
             "* *.apple.com * splice",
-            credentials={"api.apple.com": "k"})))
+            "* api.apple.com /x allow credential=k")))
 
     def test_under_tls_splice(self):
+        """Every rule there is a splice or a block, and neither sends
+        anything keyed; an allow is refused for itself."""
+        self.assertIn("sends nothing keyed", refused(policy_document(
+            "* a.example * splice credential=k", tls="splice")))
         self.assertIn("tls 'splice'", refused(policy_document(
-            "* a.example * splice", tls="splice",
-            credentials={"a.example": "k"})))
+            "* a.example * allow credential=k", tls="splice")))
 
-    def test_not_a_table(self):
-        self.assertIn("not a table", refused(
-            dict(policy_document(), credentials=[["a.example", "k"]])))
+    def test_the_old_table_is_an_unknown_key(self):
+        self.assertIn("'credentials'", refused(
+            dict(policy_document(), credentials={"a.example": "k"})))
+
+    def test_loose_twins_differing_by_credential(self):
+        """A request to either has a loose reading the other decides, so
+        whether it is keyed would be the origin's choice."""
+        self.assertIn("differ only by case", refused(policy_document(
+            "GET a.example /x allow credential=k",
+            "GET a.example /X allow")))
 
 
 class TestDecide(unittest.TestCase):
@@ -126,9 +168,8 @@ class TestDecide(unittest.TestCase):
         "POST *.datadoghq.com /api/v2/logs block 202",
         "* *.apple.com * splice",
         "* tracking.apple.com * block",
-        "* api.github.com /repos/* allow",
-        "* *.github.com * allow",
-        credentials={"api.github.com": "gh"})
+        "* api.github.com /repos/* allow credential=gh",
+        "* *.github.com * allow")
 
     def decide(self, method, host, path):
         return self.POLICY.decide(method, host, path)
@@ -163,33 +204,59 @@ class TestDecide(unittest.TestCase):
 
     def test_a_brokered_name_allowed_by_its_own_rule(self):
         d = self.decide("GET", "api.github.com", "/repos/x")
-        self.assertEqual((d.action, d.credential), ("allow", "gh"))
+        self.assertEqual((d.action, d.credential, d.keyed),
+                         ("allow", "gh", True))
 
-    def test_a_brokered_name_allowed_by_a_pattern_is_blocked(self):
-        """`* *.github.com * allow` matches api.github.com, but a key only
-        goes where a rule naming it allows it."""
-        policy_ = policy("* api.github.com /repos/* allow",
-                         "* *.github.com /user allow",
-                         credentials={"api.github.com": "gh"})
+    def test_an_unbrokered_allow_is_not_keyed(self):
+        d = self.decide("GET", "www.github.com", "/")
+        self.assertEqual((d.action, d.credential, d.keyed),
+                         ("allow", None, False))
+
+    def test_keyed_and_keyless_on_one_host(self):
+        policy_ = policy("* api.github.com * allow",
+                         "GET api.github.com /repos/* allow credential=gh")
+        keyed = policy_.decide("GET", "api.github.com", "/repos/x")
+        keyless = policy_.decide("GET", "api.github.com", "/user")
+        self.assertEqual((keyed.action, keyed.credential, keyed.keyed),
+                         ("allow", "gh", True))
+        self.assertEqual((keyless.action, keyless.credential,
+                          keyless.keyed), ("allow", "gh", False))
+
+    def test_a_brokered_name_allowed_by_a_pattern_is_keyless(self):
+        """`* *.github.com /user allow` matches api.github.com; it goes to
+        the broker, which sends it without the key no rule gave it."""
+        policy_ = policy("* api.github.com /repos/* allow credential=gh",
+                         "* *.github.com /user allow")
         d = policy_.decide("GET", "api.github.com", "/user")
         self.assertEqual(d.rule.name, "* *.github.com /user")
-        self.assertEqual((d.status, d.reason, d.credential),
-                         (403, DROP_CREDENTIAL_UNNAMED, None))
+        self.assertEqual((d.action, d.reason, d.credential, d.keyed),
+                         ("allow", None, "gh", False))
 
-    def test_a_brokered_name_allowed_by_default_is_blocked(self):
-        open_ = policy(default="allow", credentials={"api.github.com": "gh"})
+    def test_a_brokered_name_allowed_by_default_is_keyless(self):
+        open_ = policy("GET api.github.com /repos/* allow credential=gh",
+                       default="allow")
         d = open_.decide("GET", "api.github.com", "/")
-        self.assertEqual((d.action, d.status, d.reason, d.credential),
-                         ("block", 403, DROP_CREDENTIAL_UNNAMED, None))
+        self.assertEqual((d.action, d.credential, d.keyed),
+                         ("allow", "gh", False))
         self.assertEqual(d.rule.name, "default")
 
+    def test_readings_split_on_credential_are_blocked(self):
+        """One reading keyed and one keyless: the origin's choice of
+        reading would decide whether the key went."""
+        policy_ = policy("* api.github.com * allow",
+                         "* api.github.com /repos/* allow credential=gh")
+        d = policy_.decide("GET", "api.github.com", "/repos%2Fx")
+        self.assertEqual((d.action, d.status, d.reason, d.keyed),
+                         ("block", 403, DROP_READINGS_SPLIT, False))
+        self.assertEqual((d.rule.name, d.rule_split.name),
+                         ("* api.github.com *", "* api.github.com /repos/*"))
+
     def test_a_brokered_name_whose_split_reading_a_pattern_allows(self):
-        policy_ = policy("* api.github.com /repos/a%2Fb allow",
-                         "* *.github.com /repos/* allow",
-                         credentials={"api.github.com": "gh"})
+        policy_ = policy("* api.github.com /repos/a%2Fb allow credential=gh",
+                         "* *.github.com /repos/* allow")
         d = policy_.decide("GET", "api.github.com", "/repos/a%2Fb")
         self.assertEqual((d.reason, d.rule_split.name),
-                         (DROP_CREDENTIAL_UNNAMED, "* *.github.com /repos/*"))
+                         (DROP_READINGS_SPLIT, "* *.github.com /repos/*"))
 
     def test_readings_decided_differently_are_blocked(self):
         d = self.decide("GET", "forge.local", "/ben/customs.git%2Fx")
@@ -382,6 +449,8 @@ HOSTS = ("a.b.example.com", "b.example.com", "example.com", "*.example.com",
 PATHS = ("/", "/a", "/a/b", "/a/*", "/a/b/*", "/x%2Fy", "*")
 METHODS = ("GET", "POST", "*")
 ACTIONS = ("allow", "block", "block 202")
+# Every one of them on a name, where a credential may go.
+NAMED_ACTIONS = ACTIONS + ("allow credential=k",)
 NAMES = ("a.b.example.com", "c.a.b.example.com", "b.example.com",
          "c.b.example.com", "example.com", "x.example.com", "other.com",
          "other.org")
@@ -435,7 +504,7 @@ class TestMayAllowAgainstBruteForce(unittest.TestCase):
         self.assertGreater(said_false, self.ROUNDS)
 
 
-# --- Randomised: no spelling of a blocked path is allowed ---
+# --- Randomised: no spelling of a path is decided otherwise ---
 
 LOOSE_PATHS = ("/a", "/A", "/a/", "/a;v=1", "/a/b", "/a/B", "/a/b/",
                "/a/b/c", "/a/*", "/A/*", "/a;v=1/*", "/a/b/*", "*")
@@ -459,15 +528,18 @@ class TestSpellingsAgainstBruteForce(unittest.TestCase):
     SEED = 20261125
     ROUNDS = 400
 
-    def test_a_path_a_rule_blocks_is_blocked_however_spelt(self):
+    def test_a_path_is_decided_alike_or_blocked_however_spelt(self):
+        """A path a rule blocks is blocked in every spelling, and one it
+        allows is allowed keyed as it is, or blocked: never keyed where
+        the path as written is keyless, or keyless where it is keyed."""
         rng = random.Random(self.SEED)
-        split = refused = 0
+        split = refused = keyed = 0
         for round_ in range(self.ROUNDS):
             chosen = {}
             for _ in range(rng.randint(1, 8)):
                 key = (rng.choice(METHODS), "a.example",
                        rng.choice(LOOSE_PATHS))
-                chosen[key] = f"{' '.join(key)} {rng.choice(ACTIONS)}"
+                chosen[key] = f"{' '.join(key)} {rng.choice(NAMED_ACTIONS)}"
             try:
                 policy_ = policy(*chosen.values(),
                                  default=rng.choice(("allow", "block")))
@@ -482,21 +554,32 @@ class TestSpellingsAgainstBruteForce(unittest.TestCase):
             for method, path in itertools.product(("GET", "POST"), paths):
                 # A path refused because its readings disagree may be
                 # another spelling's, which a rule of its own allows.
-                if policy_.decide(method, "a.example",
-                                  path).reason != DROP_BLOCKED:
+                written = policy_.decide(method, "a.example", path)
+                if written.reason == DROP_READINGS_SPLIT:
                     continue
+                keyed += written.keyed
                 for spelt in spellings(path):
                     d = policy_.decide(method, "a.example", spelt)
                     split += d.reason == DROP_READINGS_SPLIT
-                    self.assertTrue(
-                        d.blocked,
+                    if d.blocked:
+                        continue
+                    self.assertEqual(
+                        (written.blocked, written.keyed), (False, d.keyed),
                         f"seed {self.SEED} round {round_}: {method} {path} "
-                        f"is blocked by rule and {spelt} allowed, by "
+                        f"is {_shown(written)} and {spelt} {_shown(d)}, by "
                         f"{d.rule.name}")
         # A check that never met a rule the spelling steps around would
-        # pass with no loose reading at all.
+        # pass with no loose reading at all, and one that never met a
+        # keyed path would pass with no credential.
         self.assertGreater(split, self.ROUNDS)
+        self.assertGreater(keyed, self.ROUNDS)
         self.assertLess(refused, self.ROUNDS // 2)
+
+
+def _shown(decision):
+    if decision.blocked:
+        return "blocked"
+    return "allowed keyed" if decision.keyed else "allowed keyless"
 
 
 if __name__ == "__main__":

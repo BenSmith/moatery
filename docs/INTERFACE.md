@@ -68,10 +68,11 @@ concurrency.open            connections held now
 concurrency.refused         refused at the connection ceiling
 internal_refusals_total     per_host_totals' internal destination
 caller_unresolved           connections whose caller was not named
-credentialed                requests sent to the broker
+credentialed                requests the broker was told to key
 credential_unauthorized     of those, answered 401 or 403
 per_credential              {credential: count}, bounded
-lists.rules                 the rules as loaded, with each block's status
+lists.rules                 the rules as loaded, a block's status, a credential
+lists.credentials           {host: credential}, from the keyed rules
 lists.request_filters       the request filters as loaded, with spliced
 record_failures             records the request log could not take
 bumped                      refusals answered inside terminated TLS
@@ -89,6 +90,22 @@ mint.denials
 
 A key may be added; one of these is not renamed or removed without a
 release that says so.
+
+## The broker's request header
+
+`moat-inspect --broker` sends the broker every allowed request to a
+brokered host ([POLICY.md](POLICY.md), "Brokered hosts"), and sets one
+header on each, so a broker run as a program of its own (the sidecar's,
+say) is told what to key:
+
+```
+Moat-Credential: ID      the deciding rule's credential: attach its key
+Moat-Credential: none    keyless: send it with no key
+```
+
+The inspector removes any copy the workload sent. `moat-broker`
+refuses, 403, a request with no `Moat-Credential`, with two, or with an
+id other than its host's, and never sends the header upstream.
 
 ## A request filter
 

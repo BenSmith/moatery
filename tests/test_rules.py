@@ -232,9 +232,11 @@ class TestReadingARule(unittest.TestCase):
     def test_an_unknown_key(self):
         self.refused(rule("*", "a", "*", methods=["GET"]), "'methods'")
 
-    def test_a_credential_is_pointed_at_credentials(self):
-        self.refused(rule("*", "a", "*", credential="gh"),
-                     "'credentials'")
+    def test_an_allow_takes_a_credential(self):
+        self.assertEqual(
+            parse_rule(rule("*", "a", "*", credential="gh")).credential,
+            "gh")
+        self.assertIsNone(parse_rule(rule("*", "a", "*")).credential)
 
     def test_each_of_the_four_is_stated(self):
         for key in ("method", "host", "path", "action"):

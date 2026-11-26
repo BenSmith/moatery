@@ -4,9 +4,9 @@ A policy says what a workload may send out. The workload's outbound HTTP
 and HTTPS are redirected to the inspector, which decides each request by
 the policy's rules: each rule names a method, a host and a path, and
 says what happens to the requests it matches. A request no rule matches
-takes the document's `default`, which the document states. The policy
-also names the hosts that need a credential the workload is not given;
-their requests go to the broker, which attaches the real one, so the
+takes the document's `default`, which the document states. An allow
+rule may also name a credential the workload is not given: the requests
+it decides go to the broker, which attaches the real one, so the
 workload never holds it.
 
 A policy names hosts, not addresses, and is checked against the name the
@@ -30,13 +30,13 @@ looks up that no rule names.
     {"method": "POST", "host": "forge.local",
      "path": "/ben/customs.git/git-receive-pack", "action": "block"},
     {"method": "POST", "host": "api.anthropic.com",
-     "path": "/v1/messages", "action": "allow"},
+     "path": "/v1/messages", "action": "allow",
+     "credential": "anthropic"},
     {"method": "POST", "host": "*.datadoghq.com",
      "path": "/api/v2/logs", "action": "block", "status": 202},
     {"method": "*", "host": "*.apple.com", "path": "*",
      "action": "splice"}
   ],
-  "credentials": {"api.anthropic.com": "anthropic"},
   "internal_expected": ["forge.local"]
 }
 ```
@@ -64,18 +64,18 @@ Every other request is refused, 403.
 | `tls` | `"inspect"` or `"splice"` | the mode for every TLS connection. Default `"inspect"`, which needs the workload to trust the inspector's CA before it first runs ([DESIGN.md](DESIGN.md), "The parts"). Anything else fails the start. |
 | `default` | a table | what happens to a request no rule matches: `{"action": "allow"}` or `{"action": "block"}`, with a block's `status`. Required, so the document says plainly whether the workload is open. |
 | `rules` | list of rules | what happens to each kind of request. Absent is none. |
-| `credentials` | table of name to id | the hosts whose requests are brokered, and the credential each is brokered with |
 | `internal_expected` | list of names | hosts the operator has deliberately given a private address; changes how a failed dial is reported, and opens nothing |
 
 ## Rules
 
 ```
 {"method": "METHOD", "host": "HOST", "path": "PATH",
- "action": "ACTION", "status": STATUS}
+ "action": "ACTION", "status": STATUS, "credential": "ID"}
 ```
 
-A rule states all four of `method`, `host`, `path` and `action`, and
-`status` with a `block` alone. A rule's method, host and path are its
+A rule states all four of `method`, `host`, `path` and `action`,
+`status` with a `block` alone, and `credential` with an `allow` alone
+("Brokered hosts"). A rule's method, host and path are its
 name, and the record, the journal and `moathut` show it by them:
 `POST forge.local /ben/customs.git/git-receive-pack`. `default` is shown
 as `default`.
@@ -170,38 +170,61 @@ rule matches.
 
 ## Brokered hosts
 
-`credentials` maps a host's name to the id of the credential its
-requests are brokered with:
+An allow rule's `credential` names the credential the requests it
+decides are sent with:
 
 ```json
 {
   "default": {"action": "block"},
   "rules": [
-    {"method": "POST", "host": "api.anthropic.com",
-     "path": "/v1/messages", "action": "allow"}
-  ],
-  "credentials": {"api.anthropic.com": "anthropic"}
+    {"method": "*", "host": "api.github.com", "path": "*",
+     "action": "allow"},
+    {"method": "GET", "host": "api.github.com", "path": "/repos/*",
+     "action": "allow", "credential": "gh"},
+    {"method": "POST", "host": "api.github.com", "path": "/graphql",
+     "action": "allow", "credential": "gh"}
+  ]
 }
 ```
 
-A key is a name, never a pattern, so a key never goes to a host no one
-named. A brokered request goes to the broker named by
-`moat-inspect --broker`, and the broker attaches the real credential.
-The broker selects the credential by the request's `Host`, from its own
-`--host HOST=ID` flags, so the two must agree: `credentials` names the
-id in the record, and the broker's flag decides what is sent. An
-inspector started without `--broker` refuses every brokered request
-with a 502.
+A host is brokered when a rule names it with a credential, and every
+allowed request to a brokered host goes to the broker named by
+`moat-inspect --broker`. The broker attaches the key only to a request
+whose deciding rule carries the credential: here a GET under `/repos`
+and a POST to `/graphql`. Every other request to `api.github.com`,
+which the first rule allows, goes through the broker keyless. The
+broker strips the workload's own auth headers from both, its
+placeholder among them, so a keyless request reaches the origin with no
+credential at all rather than with a fake one, which many APIs answer
+401 even where none is needed. A pattern or `default` that allows a
+request to a brokered host sends it keyless too.
 
-A credential says where a request goes, not whether: a blocked request
-never reaches the broker. A brokered request goes only where a rule
-whose host is that name allows it. One a `*.` pattern, `*` or `default`
-allows is blocked, 403, with the reason `brokered host allowed by a
-pattern`, so an open `default` never carries a key.
+The inspector tells the broker which with one header,
+`Moat-Credential`: the credential's id on a keyed request, `none` on a
+keyless one ([INTERFACE.md](INTERFACE.md)). It removes any the
+workload sent first. The broker refuses, 403, a request that names
+none, or an id that is not its host's. The broker selects the key by
+the request's `Host`, from its own `--host HOST=ID` flags, so the two
+must agree. An inspector started without `--broker` refuses every
+request to a brokered host with a 502.
 
-A brokered host must be terminated and read, so a name a splice rule
-covers is refused in `credentials`, and so is every name under
-`"tls": "splice"`.
+A credential says how an allowed request is sent, not whether: a
+blocked request never reaches the broker. Readings of a path decided
+by rules that differ in credential are blocked ("A path's readings"),
+so no spelling of a path is keyed where another is not.
+
+The document is refused, naming the rule, for a `credential`:
+
+- on a `block` or a `splice`, or on `default`;
+- on a rule whose host is a `*.` pattern or `*`: a key goes only to a
+  name someone wrote;
+- that differs from another rule's for the same host, since the broker
+  holds one per host;
+- that is not a credential's id, or is `none`.
+
+A brokered host must be terminated and read, so there is no credential
+under `"tls": "splice"`, where every rule is a splice or a block, nor at
+or inside a splice's host, where an allow is refused.
 
 A brokered request needs a `Content-Length`. The broker reads the body
 whole before it forwards it, and refuses a chunked one with `411 Length
@@ -211,10 +234,12 @@ status 411. A client that streams its upload (`Transfer-Encoding:
 chunked`) fails against a brokered host. Provider SDKs send JSON bodies
 with a length and are not affected.
 
-Give a brokered host's rules a path. A rule of every path for it lets
+Key a brokered host's rules by path. A keyed rule of every path lets
 the workload call any endpoint on the host with the real credential
 attached, including any that echoes a request's headers back in its
-response, which hands the workload the key.
+response, which hands the workload the key. It is allowed, as a choice
+written on the rule; a rule of every path without the credential is
+the way to open the rest of the host.
 
 ## `splice`
 
@@ -261,8 +286,8 @@ rule is a `splice` or a `block`, with method and path `*` and no
 `status`; `default` is `{"action": "block"}`; and a block closes the
 connection after its hello, unanswered. A block inside a splice's host
 is how one name under it is refused. An `allow` is refused, saying to
-write `splice`, so a rule says what the record will show.
-`credentials` and request filters are refused: nothing is decrypted.
+write `splice`, so a rule says what the record will show. A
+`credential` and request filters are refused: nothing is decrypted.
 
 ```json
 {
@@ -299,7 +324,8 @@ opens with the HTTP/2 preface is answered 400.
 A rule matches a path in its normalised form, but an origin may serve
 one resource under more than one path. So `decide` asks about each
 reading an origin might take, and where two are decided differently, by
-action or by status, the request is blocked, 403, with the reason
+action, by status or by credential, the request is blocked, 403, with
+the reason
 `path readings decided differently`. The record names the rule that
 decided the path as written (`rule`) and one that decided another
 reading otherwise (`rule_split`). Where every reading falls to one rule,
@@ -398,18 +424,18 @@ each request recorded, a provider's key held by the broker. Its
   "default": {"action": "allow"},
   "rules": [
     {"method": "POST", "host": "api.anthropic.com",
-     "path": "/v1/messages", "action": "allow"}
-  ],
-  "credentials": {"api.anthropic.com": "anthropic"}
+     "path": "/v1/messages", "action": "allow",
+     "credential": "anthropic"}
+  ]
 }
 ```
 
 A request to any host, with any method and path, is let through and
 recorded. The key is attached to a POST to `/v1/messages`, the one
-request a rule naming `api.anthropic.com` allows, and every other
-request to `api.anthropic.com`, which `default` alone allows, is
-blocked. Without `credentials`, `{"default": {"action": "allow"}}`
-allows everything and brokers nothing.
+request the keyed rule decides, and every other request to
+`api.anthropic.com`, which `default` allows, goes through the broker
+keyless. Without the rule, `{"default": {"action": "allow"}}` allows
+everything and brokers nothing.
 
 An open `default` is also how rules are tried. There is no mode in
 which rules are recorded but not applied: a workload whose rules are
@@ -478,11 +504,9 @@ fallback to an empty policy.
 
 The document is refused whole, naming the key or the rule, for:
 
-- a key the document, `default` or a rule does not take; a rule's
-  `credential` is told about `credentials`;
+- a key the document, `default` or a rule does not take;
 - a missing `default`, or one that is a `splice`; a key of the wrong
-  type (`rules` not a list, `credentials` not a table, a name that is
-  empty or not a string);
+  type (`rules` not a list, a name that is empty or not a string);
 - a rule missing any of its four; a method that is neither `*` nor an
   HTTP token; a host or a path that is not one of the shapes under
   "Patterns", or a path not in the form a request is matched in;
@@ -496,10 +520,8 @@ The document is refused whole, naming the key or the rule, for:
   of host `*`; a rule at or inside a splice's host, other than a block
   of every method and path;
 - under `"tls": "splice"`: an allow, a method or path other than `*`, a
-  `status`, a `default` other than `{"action": "block"}`, and any
-  `credentials`;
-- a `credentials` key that is a pattern, not a name, named twice, or
-  covered by a splice rule, or a value that is not a credential's id.
+  `status`, and a `default` other than `{"action": "block"}`;
+- a `credential` that "Brokered hosts" refuses.
 
 ## Request filters
 

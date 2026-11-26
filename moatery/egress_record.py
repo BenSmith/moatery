@@ -15,7 +15,7 @@ import threading
 import time
 
 from .inspect_document import (
-    DROP_BLOCKED, DROP_CREDENTIAL_UNNAMED, DROP_READINGS_SPLIT,
+    DROP_BLOCKED, DROP_READINGS_SPLIT,
 )
 
 
@@ -36,9 +36,9 @@ def format_endpoint(addr):
 # constants, never literals, and a reason added here is one the counters
 # pre-seed. DROP_REASONS is the whole set, for anything filtering the record
 # to validate against: the guest is told only the status, so `reason` is the
-# only place one refusal is told from another. The three a rule's decision
-# gives are inspect_document's: DROP_BLOCKED (a block, `default`'s
-# included), DROP_READINGS_SPLIT and DROP_CREDENTIAL_UNNAMED.
+# only place one refusal is told from another. The two a rule's decision
+# give are inspect_document's: DROP_BLOCKED (a block, `default`'s
+# included) and DROP_READINGS_SPLIT.
 # A ClientHello that could not be read, three ways: the bytes are not
 # TLS, they are and do not parse, or they stopped arriving. And one read
 # whole that names no server.
@@ -95,7 +95,6 @@ DROP_NOT_FILTERABLE = "request not filterable"
 DROP_REASONS = (
     DROP_BLOCKED,
     DROP_READINGS_SPLIT,
-    DROP_CREDENTIAL_UNNAMED,
     DROP_NOT_TLS,
     DROP_HELLO_MALFORMED,
     DROP_HELLO_INCOMPLETE,

@@ -33,12 +33,12 @@ from tests.policy_document import policy_document
 from tests.test_quadlet_example import _ruleset
 
 from moatery.egress_record import (
-    DROP_BLOCKED, DROP_CREDENTIAL_UNNAMED, DROP_MISDIRECTED,
+    DROP_BLOCKED, DROP_MISDIRECTED,
     DROP_READINGS_SPLIT,
 )
 from moatery.inspect_document import INSPECT_DIGEST_KEY, inspect_policy_digest
 from moatery.inspect_document import RequestFilter, RequestFilters
-from moatery.inspect_policy import load_policy
+from moatery.inspect_policy import load_policy, policy_from_document
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY
 from moathut import commands, document, netns, record, seccomp
 from moathut import rules as hut_rules
@@ -664,9 +664,9 @@ class TestCredentials(unittest.TestCase):
             if credential not in held:
                 raise CredentialError(f"no credential {credential}")
             return held[credential]
-        rules = [f"* {host} /v1/* allow" for host in credentials]
-        return brokering(_policy(self, "* pypi.org * allow", *rules,
-                                 credentials=credentials), load)
+        rules = [f"* {host} /v1/* allow credential={credential}"
+                 for host, credential in credentials.items()]
+        return brokering(_policy(self, "* pypi.org * allow", *rules), load)
 
     def test_a_policy_with_no_credential_has_no_broker(self):
         self.assertIsNone(self._brokering({}))
@@ -904,9 +904,8 @@ class TestAllowDocument(unittest.TestCase):
     too, and it allows what was asked."""
 
     DOC = policy_document("* pypi.org * allow", "* *.github.com * allow",
-                          "POST api.x /v1/* allow", "GET api.y * allow",
-                          "POST api.y /x block",
-                          credentials={"api.x": "k"})
+                          "POST api.x /v1/* allow credential=k",
+                          "GET api.y * allow", "POST api.y /x block")
 
     def _load(self, doc):
         path = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -979,18 +978,47 @@ class TestAllowDocument(unittest.TestCase):
         self.assertFalse(after.decide("POST", "api.y", "/x").blocked)
         self.assertTrue(after.decide("POST", "api.y", "/y").blocked)
 
-    def test_a_brokered_host_takes_paths_or_nothing(self):
-        """Its key is sent with every request a rule for it allows."""
+    def test_a_brokered_host_takes_a_keyless_rule_of_every_path(self):
+        """Without a credential the rule is keyless, every path or not:
+        the broker sends its requests without the key."""
+        doc, after = self._allow("api.x", ["GET"])
+        self.assertIn({"method": "GET", "host": "api.x", "path": "*",
+                       "action": "allow"}, doc["rules"])
+        d = after.decide("GET", "api.x", "/anything")
+        self.assertEqual((d.action, d.credential, d.keyed),
+                         ("allow", "k", False))
+        self.assertTrue(after.decide("POST", "api.x", "/v1/m").keyed)
+
+    def test_a_credential_keys_the_rule(self):
+        doc = self.DOC
+        before = self._load(doc)
+        doc = document.allow(doc, before, "api.x", ["GET"], ["/v1/models"],
+                             "k")
+        self.assertIn({"method": "GET", "host": "api.x",
+                       "path": "/v1/models", "action": "allow",
+                       "credential": "k"}, doc["rules"])
+        self.assertTrue(self._load(doc).decide(
+            "GET", "api.x", "/v1/models").keyed)
+        self.assertIsNone(document.allow(doc, self._load(doc), "api.x",
+                                         ["GET"], ["/v1/models"], "k"))
+
+    def test_a_keyed_rule_of_every_path_is_written(self):
+        doc = document.allow(self.DOC, self._load(self.DOC), "api.z",
+                             (), (), "z")
+        self.assertIn({"method": "*", "host": "api.z", "path": "*",
+                       "action": "allow", "credential": "z"}, doc["rules"])
+
+    def test_a_second_credential_for_a_host_is_refused(self):
         with self.assertRaisesRegex(document.RuleRefused,
                                     "brokered with k"):
-            self._allow("api.x", ["GET"])
-        with self.assertRaisesRegex(document.RuleRefused,
-                                    "brokered with k"):
-            self._allow("api.x", ["GET"], ["*"])
-        doc, after = self._allow("api.x", ["GET"], ["/v1/models"])
-        decision = after.decide("GET", "api.x", "/v1/models")
-        self.assertEqual((decision.action, decision.credential),
-                         ("allow", "k"))
+            document.allow(self.DOC, self._load(self.DOC), "api.x",
+                           ["GET"], ["/v2/*"], "other")
+
+    def test_a_keyless_allow_over_a_keyed_rule_drops_its_key(self):
+        """Its own method, host and path, written again without one."""
+        doc, after = self._allow("api.x", ["POST"], ["/v1/*"])
+        self.assertFalse(after.decide("POST", "api.x", "/v1/m").keyed)
+        self.assertEqual(after.credentials, ())
 
     def test_under_tls_splice_it_says_to_write_a_splice(self):
         doc = policy_document("* pypi.org * splice", tls="splice")
@@ -1085,9 +1113,9 @@ class TestExplain(unittest.TestCase):
     DOC = policy_document(
         "* pypi.org * allow", "* *.github.com * allow",
         "* *.pythonhosted.org * splice", "* git.internal * splice",
-        "POST api.x /v1/* allow", "* api.x /models allow",
+        "POST api.x /v1/* allow credential=k", "* api.x /models allow",
         "POST *.datadoghq.com /api/v2/logs block 202",
-        credentials={"api.x": "k"}, internal_expected=["git.internal"])
+        internal_expected=["git.internal"])
 
     def _policy(self, doc=None):
         path_ = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1116,16 +1144,18 @@ class TestExplain(unittest.TestCase):
         said = self._report("api.x")
         self.assertIn("rules       2 match it", said)
         self.assertIn("* api.x /models   allow", said)
-        self.assertIn("POST api.x /v1/*  allow", said)
+        self.assertIn("POST api.x /v1/*  allow credential=k", said)
         self.assertIn("tls         terminated, its requests decided one by "
                       "one", said)
         self.assertIn("credential  k, which the broker attaches", said)
+        self.assertIn("every other request to api.x goes through the "
+                      "broker without it", said)
         self.assertNotIn("  request ", said)
         for method, path, verdict in (
-                ("POST", "/v1/m", "allowed, brokered with k"),
-                ("GET", "/models", "allowed, brokered with k"),
+                ("POST", "/v1/m", "allowed, keyed with k"),
+                ("GET", "/models", "allowed, keyless: through the broker without k"),
                 ("GET", "/v1/m", "blocked, 403: blocked by rule"),
-                ("POST", "/v1/a/../m?q=/x", "allowed, brokered with k")):
+                ("POST", "/v1/a/../m?q=/x", "allowed, keyed with k")):
             with self.subTest(method=method, path=path):
                 said = self._report("api.x", method, path)
                 self.assertIn(f"request     {method} {path}", said)
@@ -1137,7 +1167,7 @@ class TestExplain(unittest.TestCase):
         self.assertIn("POST /v1/..;/admin: refused, 400: the segment",
                       self._report("api.x", "POST", "/v1/..;/admin"))
         self.assertTrue(self._report("api.x", path="/models").endswith(
-            "allowed, brokered with k"))
+            "allowed, keyless: through the broker without k"))
         self.assertTrue(self._report("api.x", "POST").endswith(
             "blocked, 403: blocked by rule"))
 
@@ -1150,7 +1180,7 @@ class TestExplain(unittest.TestCase):
         self.assertIn("POST /v1/a%2fb (matched as /v1/a%2Fb and as "
                       "/v1/a/b)\n              /v1/a%2Fb:", said)
         self.assertIn("\n              /v1/a/b:", said)
-        self.assertTrue(said.endswith("allowed, brokered with k"))
+        self.assertTrue(said.endswith("allowed, keyed with k"))
 
     def test_readings_decided_differently(self):
         doc = policy_document("* a.example /a/* allow")
@@ -1231,26 +1261,28 @@ class TestExplain(unittest.TestCase):
                       "body a rule allows\n", said)
         self.assertIn("Content-Encoding", said)
         self.assertTrue(said.endswith(
-            "allowed, brokered with k, then a body goes through "
+            "allowed, keyed with k, then a body goes through "
             "/usr/libexec/f, which may refuse or rewrite it"))
         self.assertTrue("\n".join(report(policy, "api.x", "GET", "/v1/m"))
                         .endswith("blocked, 403: blocked by rule"))
         self.assertIn("filter      none", "\n".join(
             report(policy, "pypi.org")))
 
-    def test_a_brokered_name_a_pattern_allows_is_said_blocked(self):
-        """decide blocks every request to it, so the hello's line says
-        so, as the request's does."""
-        for doc in (policy_document(default="allow",
-                                    credentials={"api.x": "k"}),
-                    policy_document("* *.x * allow",
-                                    credentials={"api.x": "k"})):
+    def test_a_brokered_name_a_pattern_allows_is_said_keyless(self):
+        """decide sends it through the broker without the key, so the
+        hello's line says it is allowed, and the request's says how."""
+        for doc in (policy_document("GET api.x /v1/* allow credential=k",
+                                    default="allow"),
+                    policy_document("GET api.x /v1/* allow credential=k",
+                                    "* *.x * allow")):
             with self.subTest(doc=doc["rules"]):
                 said = self._report("api.x", "GET", "/", doc=doc)
-                self.assertIn("tls         terminated, every request "
-                              "blocked, 403", said)
                 self.assertTrue(said.endswith(
-                    "blocked, 403: brokered host allowed by a pattern"))
+                    "allowed, keyless: through the broker without k"))
+        said = self._report("api.x", doc=policy_document(
+            "* api.x * allow credential=k"))
+        self.assertIn("every request allowed by rule * api.x *, keyed "
+                      "with k", said)
 
     def test_a_credential_that_cannot_be_read_is_said(self):
         said = "\n".join(report(self._policy(), "api.x",
@@ -1358,17 +1390,12 @@ class TestRecordReading(unittest.TestCase):
         self.assertEqual(record.refusals(docs, policy), [
             (1, "shut.example", DROP_BLOCKED, "")])
 
-    def test_a_split_or_an_unnamed_key_still_made(self):
-        policy = _policy(self, "* a.example /a/* allow",
-                         "* *.b.example * allow",
-                         credentials={"api.b.example": "k"})
+    def test_a_split_still_made(self):
+        policy = _policy(self, "* a.example /a/* allow")
         docs = [_line(host="a.example", method="GET", path="/a%2Fb",
-                      decision="blocked", reason=DROP_READINGS_SPLIT),
-                _line(host="api.b.example", method="GET", path="/",
-                      decision="blocked", reason=DROP_CREDENTIAL_UNNAMED)]
+                      decision="blocked", reason=DROP_READINGS_SPLIT)]
         self.assertEqual(record.refusals(docs, policy), [
-            (1, "a.example", DROP_READINGS_SPLIT, "GET /a%2Fb"),
-            (1, "api.b.example", DROP_CREDENTIAL_UNNAMED, "GET /")])
+            (1, "a.example", DROP_READINGS_SPLIT, "GET /a%2Fb")])
 
     def test_lines_written_before_rules_are_skipped(self):
         """Their reasons name lists no policy has, so whether the policy
@@ -1491,16 +1518,20 @@ class TestRulesDraft(unittest.TestCase):
         self.assertRegex(text, r"(?m)\s/p/22\s")
         self.assertIn("# 3 more under * files.example /p/*\nblock", text)
 
-    def test_a_brokered_name_a_pattern_allows_is_blocked_by_host_too(self):
-        """A host line agrees with the request lines under it: decide
-        blocks every request a pattern or default allows a brokered name."""
-        before = _policy(self, credentials={"api.x": "k"})
-        after = _policy(self, default="allow", credentials={"api.x": "k"})
+    def test_a_keyed_host_line_says_the_key(self):
+        """A host line agrees with the request lines under it: a pattern
+        or default that allows a brokered name allows it keyless, and a
+        keyed rule of every path keys it."""
+        before = _policy(self, "* api.x * allow credential=k")
+        after = _policy(self, "GET api.x /v1/* allow credential=k",
+                        default="allow")
         groups = self._groups((1, None, "api.x", None),
                               (1, "GET", "api.x", "/"))
-        self.assertEqual(hut_rules.replay(before, after, groups), [])
-        self.assertEqual(hut_rules.decided(after, groups[0]),
-                         ("block", ("default",)))
+        self.assertEqual(hut_rules.replay(before, after, groups), [
+            (1, "-", "api.x", "allowed with k", "per request"),
+            (1, "GET", "api.x/", "allowed with k", "allowed")])
+        self.assertEqual(hut_rules.decided(after, groups[1]),
+                         ("allow", ("default",)))
 
     def test_the_replay_says_allowed_without_a_status(self):
         before = _policy(self)
@@ -1515,6 +1546,64 @@ class TestRulesDraft(unittest.TestCase):
         self.assertEqual(hut_rules.said([]), [
             "no request in the record would be decided differently"])
 
+
+    KEYED = ("GET api.x /repos/* allow credential=k",
+             "* api.x * allow")
+
+    def _keyed_draft(self):
+        policy = _policy(self, *self.KEYED)
+        groups = self._groups((2, "GET", "api.x", "/repos/a"),
+                              (1, "GET", "api.x", "/user"),
+                              (1, "GET", "api.x", "/repos/*"))
+        return policy, groups, hut_rules.draft(policy, groups)
+
+    def test_decided_by_shows_the_credential(self):
+        _, _, (text, _) = self._keyed_draft()
+        self.assertRegex(text, r"(?m)^allow\s+GET\s+api\.x\s+/repos/a\s+"
+                               r"2\s+GET api\.x /repos/\* credential=k$")
+        self.assertRegex(text, r"(?m)^allow\s+GET\s+api\.x\s+/user\s+"
+                               r"1\s+\* api\.x \*$")
+        # The rule's own line: only its credential to show.
+        self.assertRegex(text, r"(?m)^allow\s+GET\s+api\.x\s+/repos/\*\s+"
+                               r"1\s+credential=k$")
+
+    def test_an_unchanged_line_keeps_its_rule_and_its_credential(self):
+        policy, groups, (text, original) = self._keyed_draft()
+        doc = policy_document(*self.KEYED)
+        self.assertIsNone(hut_rules.written(doc, text, original, groups))
+        edited = re.sub(r"(?m)^allow(?=.*/user)", "block", text)
+        written = hut_rules.written(doc, edited, original, groups)
+        self.assertIn(doc["rules"][0], written["rules"])
+
+    def test_a_widened_keyed_line_is_written_keyless(self):
+        """A key is added only by allow --credential or network-policy:
+        a line widened to a prefix under the keyed one writes a keyless
+        rule, the requests it covers lose the key, and the replay says
+        so."""
+        policy, groups, (_, original) = self._keyed_draft()
+        doc = policy_document(*self.KEYED)
+        written = hut_rules.written(doc, "allow GET api.x /repos/a/*\n",
+                                    original, groups)
+        self.assertIn({"method": "GET", "host": "api.x",
+                       "path": "/repos/a/*", "action": "allow"},
+                      written["rules"])
+        after = policy_from_document(written)
+        self.assertFalse(after.decide("GET", "api.x", "/repos/a").keyed)
+        self.assertEqual(hut_rules.replay(policy, after, groups), [
+            (2, "GET", "api.x/repos/a", "allowed with k", "allowed")])
+
+    def test_a_keyed_rules_own_line_blocked_drops_its_key(self):
+        policy, groups, (text, original) = self._keyed_draft()
+        doc = policy_document(*self.KEYED)
+        written = hut_rules.written(doc, "block GET api.x /repos/*\n",
+                                    original, groups)
+        self.assertIn({"method": "GET", "host": "api.x", "path": "/repos/*",
+                       "action": "block"}, written["rules"])
+        after = policy_from_document(written)
+        self.assertEqual(after.credentials, ())
+        self.assertEqual(hut_rules.replay(policy, after, groups), [
+            (2, "GET", "api.x/repos/a", "allowed with k", "blocked 403"),
+            (1, "GET", "api.x/repos/*", "allowed with k", "blocked 403")])
 
     def test_a_line_whose_rule_matches_its_requests_loosely(self):
         """A line rewritten to another spelling of its path writes the
@@ -2169,8 +2258,7 @@ class TestCommands(unittest.TestCase):
         bad_policy.write_text('{"default": {"action": "allow"}, '
                               '"rules": {}}')
         brokered = self.policy.with_name("brokered.json")
-        brokered.write_text(_document("* api.x /v1/* allow",
-                                      credentials={"api.x": "k"}))
+        brokered.write_text(_document("* api.x /v1/* allow credential=k"))
         cases = {"exists": dict(name="agent"),
                  "name": dict(name="Agent"),
                  "policy": dict(name="b", policy=bad_policy),
@@ -2604,8 +2692,7 @@ with mock.patch.object(cli, "unit_netns", held):
 
     def _brokered(self, name="brokered.json", host="api.x"):
         path = self.policy.with_name(name)
-        path.write_text(_document(f"* {host} /v1/* allow",
-                                  credentials={host: "k"}))
+        path.write_text(_document(f"* {host} /v1/* allow credential=k"))
         return path
 
     def test_a_secret_is_sealed_by_its_standard_input(self):
@@ -2682,6 +2769,44 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertNotIn("sk-real", unit + hut.container_file.read_text())
         self.assertEqual(commands.credential_ls(dirs=self.dirs),
                          [("k", "K", "api.x", "agent")])
+
+    def test_allow_on_a_brokered_host_says_whether_it_is_keyed(self):
+        self._add()
+        hut, _ = self._create(policy=self._brokered())
+        stopped = FakeHost(self.home, dirs=self.dirs,
+                           listener_state="inactive")
+        applied = commands.allow("agent", "api.x", methods=["GET"],
+                                 paths=["/user"], dirs=self.dirs,
+                                 runner=stopped)
+        self.assertEqual(applied, commands.Applied(False, keyless="k"))
+        applied = commands.allow("agent", "api.x", methods=["GET"],
+                                 paths=["/v2/*"], credential="k",
+                                 dirs=self.dirs, runner=stopped)
+        self.assertEqual(applied, commands.Applied(False))
+        rules = json.loads(hut.policy.read_text())["rules"]
+        self.assertIn({"method": "GET", "host": "api.x", "path": "/user",
+                       "action": "allow"}, rules)
+        self.assertIn({"method": "GET", "host": "api.x", "path": "/v2/*",
+                       "action": "allow", "credential": "k"}, rules)
+        from moathut import cli
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            cli._applied("agent", "api.x allowed", "",
+                         commands.Applied(False, keyless="k"))
+        self.assertIn("the rule is keyless: its requests go through the "
+                      "broker without k", out.getvalue())
+
+    def test_a_keyless_allow_of_the_only_keyed_rule_says_nothing_keyless(
+            self):
+        """Written over its own method, host and path, it leaves no rule
+        naming the credential, so the host is brokered no longer."""
+        self._add()
+        self._create(policy=self._brokered())
+        applied = commands.allow(
+            "agent", "api.x", methods=[], paths=["/v1/*"], dirs=self.dirs,
+            runner=FakeHost(self.home, dirs=self.dirs,
+                            listener_state="inactive"))
+        self.assertEqual(applied, commands.Applied(False))
 
     def test_create_refuses_a_credential_sent_where_it_was_not_added_for(
             self):
@@ -3088,8 +3213,8 @@ with mock.patch.object(cli, "unit_netns", held):
         for bad, words in (('{"hosts": "x"}', "'hosts'"),
                            ('{"rules": []}', "'default' is missing"),
                            ("{", "policy: Expecting"),
-                           (_document("* api.x /v1/* allow",
-                                      credentials={"api.x": "nosuch"}),
+                           (_document("* api.x /v1/* allow "
+                                      "credential=nosuch"),
                             "no credential")):
             host = FakeHost(self.home)
             with self.subTest(bad), \

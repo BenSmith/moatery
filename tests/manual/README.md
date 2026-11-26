@@ -357,6 +357,7 @@ python3 tests/manual/hut_rig.py --cp-unguarded      # must go red
 python3 tests/manual/hut_rig.py --rm-unguarded      # must go red
 python3 tests/manual/hut_rig.py --unfiltered        # must go red
 python3 tests/manual/hut_rig.py --undrained         # must go red
+python3 tests/manual/hut_rig.py --keyed-everywhere  # must go red
 python3 tests/manual/hut_rig.py --unhardened        # must go red
 python3 tests/manual/hut_rig.py --keep              # leave the hut
 python3 tests/manual/hut_rig.py --restarts 10       # more restarts of each
@@ -399,7 +400,9 @@ The break flags change the fixture so:
   with none of their hardening;
 - `--unfiltered`: the inspector's interpreter finds no request filter
   for any host;
-- `--undrained`: the inspector's refusals read no body.
+- `--undrained`: the inspector's refusals read no body;
+- `--keyed-everywhere`: the broker keys a request the inspector names
+  keyless.
 
 The provider is brokered: the rig seals a key with `credential add`, the
 hut holds a placeholder, and the stub answers 200 only to the sealed
@@ -469,6 +472,13 @@ apart, long enough for an `allow` to land in it.
   `credential add` with a new key, which the stub now wants: the next
   request carries it, and the broker restarted while the inspector and
   the workload did not. The inspector's counters.
+- **keyed.** `allow` with no `--credential` writes a keyless rule on the
+  brokered provider and says so. The control: a path the keyed rules
+  decide reaches the stub with the sealed key. A keyless path on the
+  same host reaches it through the broker with no `Authorization`, the
+  placeholder the guest sent stripped, and so does one the guest sends
+  its own `Moat-Credential` on; `network-policy` puts the rig's policy
+  back.
 - **explain.** It says the provider refuses a PUT and permits a GET,
   and that the unlisted host is not admitted, and the inspector does
   the same; with the policy changed on disk and not reloaded, it says
