@@ -33,9 +33,9 @@ status file counts it, so one grep finds both.
 
 A line a rule decided ends with `rule=`, the rule's name, quoted: its
 method, host and path, or `default` ([POLICY.md](POLICY.md), "Which
-rule decides"). Where another rule decided another of its path's
-readings, an encoded slash's or a loose one ([POLICY.md](POLICY.md),
-"A path's readings"), `rule_split=` follows it:
+rule decides"). Where another rule decided another of its readings, of
+its path or its method ([POLICY.md](POLICY.md), "A path's readings" and
+"A method's readings"), `rule_split=` follows it:
 
 ```
 forward id=9a1f03c7be20 plane=tls local=169.254.1.3:8443 peer=10.0.2.100:40118 req=1 host=forge.local method=GET rule="* forge.local /ben/customs.git/*"
@@ -88,7 +88,7 @@ Every reason, as the journal, the record and `drop_reasons` spell it:
 | reason | |
 |---|---|
 | `blocked by rule` | a `block` rule decided it, or `default`; `rule=` names which, and the guest was answered the rule's status |
-| `path readings decided differently` | two readings of the path, an encoded slash's or a loose one, were decided by rules that disagree, so neither decides; answered 403 ([POLICY.md](POLICY.md), "A path's readings") |
+| `readings decided differently` | two readings of the request, of its method (HEAD as GET, an override) or of its path (an encoded slash's or a loose one), were decided by rules that disagree, so neither decides; answered 403 ([POLICY.md](POLICY.md), "A path's readings" and "A method's readings") |
 | `not TLS` | the TLS port was sent something else (suspect) |
 | `malformed ClientHello` | a hello no TLS library writes, or a server name with a character or an empty label no name has (suspect) |
 | `ClientHello incomplete` | the hello did not arrive whole: closed, cut short or too slow |
@@ -159,7 +159,8 @@ where it was not measured:
 | `reason` | a refusal's reason, as above |
 | `status` | after `allowed`, the origin's; after `blocked`, what the rule or the inspector answered, null where the client was told nothing |
 | `rule` | the rule that decided it, by its name, or `default`; null where no rule was asked |
-| `rule_split` | the rule that decided another reading of the path, where another rule did ([POLICY.md](POLICY.md), "A path's readings") |
+| `rule_split` | the rule that decided another reading of the path or the method, where another rule did ([POLICY.md](POLICY.md), "A path's readings" and "A method's readings") |
+| `method_override` | the methods the request's override headers and `_method` named, uppercased, as a list; null where none did ([POLICY.md](POLICY.md), "A method's readings") |
 | `upstream` | the address actually dialled, or `unix:PATH` for the broker |
 | `credential` | the credential's name for a keyed request, never the key; null for a keyless one, which `upstream` still shows went to the broker |
 | `duration_ms` | |

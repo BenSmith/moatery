@@ -14,6 +14,7 @@ from .http_framing import (
     request_framing,
 )
 from .http_target import SCHEME_HTTP, host_from_authority, normalise_target
+from .inspect_document import method_overrides
 
 class Request(NamedTuple):
     """One request head, parsed and normalised to the form we will emit."""
@@ -31,6 +32,9 @@ class Request(NamedTuple):
     upgrade: str = ""
     # An Upgrade value offered and not carried.
     withheld: str = ""
+    # The methods its override headers and `_method` name, which the
+    # origin may run instead (method_overrides).
+    overrides: tuple = ()
 
     @property
     def path(self) -> str:
@@ -101,6 +105,10 @@ def parse_request(head, scheme=SCHEME_HTTP):
     if method != method.upper():
         raise RequestUnreadable(f"method {method!r} is not uppercase")
     target, authority = normalise_target(method, target, scheme)
+    try:
+        overrides = method_overrides(headers, target.partition("?")[2])
+    except ValueError as exc:
+        raise RequestUnreadable(str(exc)) from None
     if authority is None:
         hosts = _get_all(headers, "host")
         if len(hosts) != 1:
@@ -125,7 +133,8 @@ def parse_request(head, scheme=SCHEME_HTTP):
         method=method, target=target, version=version, authority=host,
         host=host, headers=headers, framing=request_framing(headers),
         expects_continue=bool(expects) and version == "HTTP/1.1",
-        wants_close=wants_close, upgrade=upgrade, withheld=withheld)
+        wants_close=wants_close, upgrade=upgrade, withheld=withheld,
+        overrides=overrides)
 
 
 def rebuild_request(req, added=()):

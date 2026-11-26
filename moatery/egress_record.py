@@ -188,13 +188,15 @@ NOTE_KINDS = (
 # `upstream`, the address actually dialled, is the broker's. `filter` is
 # what a request filter decided, null where none did. `rule` is the name of
 # the rule that decided, or `default`, and null where no rule was asked;
-# `rule_split` the one that decided an encoded slash's other reading, where
-# another did.
+# `rule_split` the one that decided another reading of its method or path,
+# where another did. `method_override` lists the methods a request's
+# override headers and `_method` named, null where none did: the record
+# keeps no headers, and a replay decides on what the inspector did.
 RECORD_FIELDS = (
     LOG_ID_FIELD, LOG_REQ_FIELD, "ts", "plane", "mode", "host", "method",
     "path", "query", "http", "decision", "reason", "status", "upstream",
     "credential", "duration_ms", "filter", "filter_ms", "rule",
-    "rule_split",
+    "rule_split", "method_override",
 )
 
 # `blocked` is every refusal, with the status the guest was told, null
@@ -278,7 +280,8 @@ class Record:
         credential the guest leaked."""
         path, _, query = req.target.partition("?")
         self.set(host=req.host, method=req.method, path=path,
-                 query=query or None, http=req.version)
+                 query=query or None, http=req.version,
+                 method_override=list(req.overrides) or None)
 
     def dialled(self, sock):
         """The address actually reached. Best effort: a diagnostic may not

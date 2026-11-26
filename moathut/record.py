@@ -93,6 +93,16 @@ def _parse(raw):
     return doc if isinstance(doc, dict) else None
 
 
+def overrides(doc):
+    """A line's method overrides, as `decide` takes them: () where it has
+    none, or holds anything but a list of names."""
+    found = doc.get("method_override")
+    if not isinstance(found, list) or not all(
+            isinstance(m, str) and m for m in found):
+        return ()
+    return tuple(found)
+
+
 def format_line(doc):
     status = doc.get("status")
     what = doc.get("method") or doc.get("mode") or "-"
@@ -109,6 +119,8 @@ def format_line(doc):
         text += f"  rule={doc['rule']}"
     if doc.get("rule_split"):
         text += f"  rule_split={doc['rule_split']}"
+    if overrides(doc):
+        text += f"  override={','.join(overrides(doc))}"
     return text
 
 
@@ -169,11 +181,12 @@ def _tail(handle, count):
 def refusals(docs, policy):
     """(count, host, reason, request) for each refusal in the record that
     the policy would still make, the most frequent first. `request` is
-    the method and path of a request a rule blocked, and empty for every
-    other reason. A rule's block is asked of the policy on disk again:
-    a request by `decide`, a connection blocked at its ClientHello by
-    `sole`, or by `may_allow` where its requests are decided one by
-    one."""
+    the method and path of a request a rule blocked, and its overrides,
+    and empty for every other reason. A line naming `rule_split` is a
+    split, whatever its reason says. A rule's block is asked of the
+    policy on disk again: a request by `decide`, a connection blocked at
+    its ClientHello by `sole`, or by `may_allow` where its requests are
+    decided one by one."""
     counts = Counter()
     for doc in docs:
         if doc.get("decision") != "blocked":
@@ -181,13 +194,15 @@ def refusals(docs, policy):
         host, reason = doc.get("host"), doc.get("reason") or "-"
         method, path = doc.get("method"), doc.get("path")
         request = ""
-        if reason in _DECIDED:
+        if reason in _DECIDED or doc.get("rule_split"):
             if not host:
                 continue
             if method and path is not None:
-                if not policy.decide(method, host, path).blocked:
+                named = overrides(doc)
+                if not policy.decide(method, host, path, named).blocked:
                     continue
-                request = f"{method} {path}"
+                request = f"{method} {path}" + (
+                    f" override={','.join(named)}" if named else "")
             else:
                 sole = policy.sole(host)
                 if sole is None:

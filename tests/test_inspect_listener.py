@@ -2594,6 +2594,38 @@ class TestPolicyEnforcement(_CleartextRig):
                 self.assertIn(b"403", sent)
                 self.assertEqual(dialled, [])
 
+    def test_a_head_where_a_get_rule_blocks_never_reaches_the_origin(self):
+        """Many origins run HEAD as GET, side effects included, so a GET
+        block holds for HEAD; HEAD where GET is allowed is served."""
+        policy = self._policy("GET a.example /admin/* block",
+                              default="allow")
+        log, sent, dialled = self._run(
+            [], self._get("/admin/x", method="HEAD"), policy=policy)
+        self.assertIn(DROP_READINGS_SPLIT, log)
+        self.assertIn('rule_split="GET a.example /admin/*"', log)
+        self.assertIn(b"403", sent)
+        self.assertEqual(dialled, [])
+        log, _, dialled = self._run(
+            [], self._get("/x", method="HEAD"), (_OK,), policy=policy)
+        self.assertIn("forward", log)
+        self.assertEqual(len(dialled), 1)
+
+    def test_a_method_override_never_reaches_the_origin(self):
+        """A POST naming DELETE in an override header is run as DELETE by
+        an origin that honours it; without one it is served."""
+        policy = self._policy("* a.example /repo/* allow",
+                              "DELETE a.example /repo/* block")
+        override = (b"POST /repo/x HTTP/1.1\r\nHost: a.example\r\n"
+                    b"X-HTTP-Method-Override: DELETE\r\n\r\n")
+        log, sent, dialled = self._run([], override, policy=policy)
+        self.assertIn(DROP_READINGS_SPLIT, log)
+        self.assertIn(b"403", sent)
+        self.assertEqual(dialled, [])
+        log, _, dialled = self._run(
+            [], self._get("/repo/x", method="POST"), (_OK,), policy=policy)
+        self.assertIn("forward", log)
+        self.assertEqual(len(dialled), 1)
+
     def test_two_rules_deciding_the_readings_alike_forward(self):
         log, _, dialled = self._run(
             [], self._get("/x%2Fy"), (_OK,),
@@ -4750,9 +4782,9 @@ class TestPolicyReload(unittest.TestCase):
         insp = listener.inspection
 
         class Swapping(Policy):
-            def decide(self, method, host, path):
+            def decide(self, method, host, path, overrides=()):
                 insp.policy = narrowed
-                return super().decide(method, host, path)
+                return super().decide(method, host, path, overrides)
 
         insp.policy = Swapping(*insp.policy)
         log, _sent, dialled = _serve_with(

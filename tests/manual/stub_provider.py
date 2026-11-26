@@ -90,6 +90,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.flush()
             time.sleep(SLOW_PAUSE)
 
+    def do_HEAD(self):
+        got = self.headers.get("authorization", "")
+        self.send_response(200 if got == f"Bearer {SECRET}" else 401)
+        self.send_header("content-length", "0")
+        self.end_headers()
+
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _reply
 
 

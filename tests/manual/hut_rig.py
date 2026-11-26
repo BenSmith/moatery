@@ -19,6 +19,7 @@ on the proving host as an ordinary user, from a checkout:
                                     [--uninspected-ruled] [--cp-unguarded]
                                     [--rm-unguarded] [--unhardened]
                                     [--unfiltered] [--undrained]
+                                    [--without-method-readings]
                                     [--restarts N]
 
 The tool is the checkout's bin/moathut running the checkout's
@@ -31,7 +32,8 @@ removes them before `rm`:
   inspector SSL_CERT_FILE names the stub's certificate, which no system
             store holds; with --without-reload, an empty ExecReload=;
             with --unfiltered, a PYTHONPATH whose sitecustomize finds no
-            request filter for any host.
+            request filter for any host; with --without-method-readings,
+            one that reads a method as sent and no other way.
   broker    the same, and a PYTHONPATH whose sitecustomize sleeps 3 s, so
             the broker's start has a window a request can fall in; with
             --keyed-everywhere, one that sleeps and keys a request named
@@ -192,6 +194,12 @@ THE ROWS
             judges the PUT by the disk's, allowed, and says the inspector
             holds another policy, which still refuses it; restored, it
             says nothing of the inspector.
+  method    a HEAD to the provider is served; with a GET block on a
+            prefix, a HEAD under it is refused as readings decided
+            differently and never reaches the stub, until a HEAD rule as
+            specific allows it. A POST overridden to DELETE, which no rule
+            allows, is refused the same, and its record names the
+            override and the rule that split; the POST alone is served.
   root      root, by sudo, which drops the CA variables, is inspected the
             same: the listed host verifies through the bundle mounted over
             the system store, and the unlisted one gets the 403.
@@ -316,7 +324,7 @@ for the holder, so the hut starts with no rules in its namespace: first,
 the premise that the rules are there, enter (which refuses) and every
 row through it on the rig's hut (warn's first and the broker's
 placeholder among them), held's nft row (no rules to keep), dns,
-silent, quic, ssh, listed, unlisted, root, the broker's requests,
+silent, quic, ssh, listed, unlisted, method, root, the broker's requests,
 rotate, the loop's rows that make a request or read one back, the
 record's rotation, the killed inspector's, and enter's, restart,
 stop's enter and its first request, autostart's, outside's rows that
@@ -395,6 +403,13 @@ the document the status names, stay green.
 makes both refusals close without reading the body: refused's two rows
 must go red, and explain's two that send a PUT with a body; explain's
 others stay green.
+
+`--without-method-readings` puts a sitecustomize on the inspector's
+PYTHONPATH that reads a request's method as sent alone, with no override
+and no GET for a HEAD: method's rows that the HEAD under the GET block
+and the overridden POST are refused, and the overridden POST's record,
+must go red; the first HEAD, the HEAD the HEAD rule allows and the POST
+alone stay green.
 
 `--keyed-everywhere` puts a sitecustomize on the broker's PYTHONPATH
 that keys a request the inspector names `none`: keyed's two keyless
@@ -598,6 +613,7 @@ FILTERS = RIG / "hut-request-filters.json"
 FILTERS_EDITOR = RIG / "hut-filters-editor"
 UNFILTERED = RIG / "hut-unfiltered"
 UNDRAINED = RIG / "hut-undrained"
+UNREAD = RIG / "hut-unread"
 EXAMPLE_WRAPPER = CHECKOUT / "examples" / "request-filter" / "sandboxed"
 # The logged example, as it ships but for LOG=, which names a directory
 # beside it; the document naming it, and the $EDITOR that writes it.
@@ -936,6 +952,14 @@ from moatery import inspect_http, inspect_tls
 inspect_http.drain = inspect_tls.drain = lambda *args, **kwargs: False
 """
 
+UNREAD_SCRIPT = """\
+# written by tests/manual/hut_rig.py: --without-method-readings. The
+# inspector reads a request's method as sent and no other way.
+from moatery import inspect_policy
+
+inspect_policy.method_readings = lambda method, overrides=(): (method,)
+"""
+
 # A request with a body of SIZE, by urllib, as a client that sends
 # Connection: close and no Expect; its status, or the error in its place.
 BODY_REQUEST = """
@@ -1218,7 +1242,7 @@ def served(path, code):
     and the broker: the stub's 200, which it answers only the sealed key,
     the path in the stub's log, the record's allow under the
     credential."""
-    logged = await_(lambda: stub_logged(path), 5)
+    logged = await_(lambda: stub_saw(path), 5)
     rec = await_(lambda: record_for(path), 5)
     ok = (code == "200" and logged and rec is not None
           and rec.get("decision") == "allowed" and rec.get("status") == 200
@@ -1978,6 +2002,78 @@ def refused_rows():
             all(g == "403" for g in got) and unreached,
             f"{len(got)} requests of {REFUSED_SIZES} bytes: {got}; the stub "
             f"{'never saw' if unreached else 'saw'} {path}")
+
+
+READ_PREFIX = "/method-get"
+
+
+def split_refused(path, code):
+    """(whether a request at `path` was refused 403 as readings decided
+    differently, unseen by the stub; its record; the detail)."""
+    rec = await_(lambda: record_for(path), 5)
+    seen = stub_saw(path)
+    return (code == "403" and not seen and rec is not None
+            and rec.get("reason") == DROP_READINGS_SPLIT), rec, (
+        f"http={code!r}; the stub {'saw' if seen else 'never saw'} it; "
+        "record: " + (f"{rec.get('status')} {rec.get('reason')} "
+                      f"rule={rec.get('rule')!r} "
+                      f"split={rec.get('rule_split')!r} "
+                      f"override={rec.get('method_override')!r}" if rec
+                      else "none"))
+
+
+def method_rows():
+    say("method: a request's method readings")
+    head = [*CURL, "--head"]
+    path = f"/method-head/{os.urandom(8).hex()}"
+    got = exec_in([*head, f"https://{PROVIDER}{path}"])
+    row("method: a HEAD to the provider is served",
+        *served(path, got.stdout.strip()))
+
+    blocked = hut("block", HUT, PROVIDER, "--method", "GET",
+                  "--path", f"{READ_PREFIX}/*")
+    row("method: block writes a GET block on a prefix, and the inspector "
+        "holds it",
+        blocked.returncode == 0 and status_digest() == policy_digest(),
+        f"rc={blocked.returncode} {blocked.stderr.strip()[-200:]!r}")
+    path = f"{READ_PREFIX}/{os.urandom(8).hex()}"
+    got = exec_in([*head, f"https://{PROVIDER}{path}"])
+    ok, _rec, detail = split_refused(path, got.stdout.strip())
+    row("method: a HEAD under the GET block is refused 403, as readings "
+        "decided differently, and never reaches the stub", ok, detail)
+
+    allowed = hut("allow", HUT, PROVIDER, "--method", "HEAD",
+                  "--path", f"{READ_PREFIX}/*", "--credential", CREDENTIAL)
+    path = f"{READ_PREFIX}/{os.urandom(8).hex()}"
+    got = exec_in([*head, f"https://{PROVIDER}{path}"])
+    ok, detail = served(path, got.stdout.strip())
+    rec = record_for(path) or {}
+    row("method: with a HEAD rule as specific as the block, that HEAD is "
+        "served, by the HEAD rule alone",
+        allowed.returncode == 0 and ok
+        and rec.get("rule") == f"HEAD {PROVIDER} {READ_PREFIX}/*"
+        and rec.get("rule_split") is None,
+        f"rc={allowed.returncode}; {detail}; rule={rec.get('rule')!r} "
+        f"split={rec.get('rule_split')!r}")
+
+    post = [*CURL, "-X", "POST", "--data", "x"]
+    path = f"/method-override/{os.urandom(8).hex()}"
+    got = exec_in([*post, "-H", "X-HTTP-Method-Override: DELETE",
+                   f"https://{PROVIDER}{path}"])
+    ok, rec, detail = split_refused(path, got.stdout.strip())
+    row("method: a POST overridden to DELETE, which no rule allows, is "
+        "refused 403, as readings decided differently, and never reaches "
+        "the stub", ok, detail)
+    row("method: and its record names the override and the rule that "
+        "split",
+        rec is not None and rec.get("method_override") == ["DELETE"]
+        and rec.get("rule") is not None
+        and rec.get("rule_split") is not None
+        and rec.get("rule") != rec.get("rule_split"), detail)
+    path = f"/method-override/{os.urandom(8).hex()}"
+    got = exec_in([*post, f"https://{PROVIDER}{path}"])
+    row("method: the same POST with no override is served",
+        *served(path, got.stdout.strip()))
 
 
 def explain(*args):
@@ -3608,18 +3704,23 @@ def probe(args, tag, secret):
     chain_rows()
     pythonpath = ":".join([*([str(UNFILTERED)] if args.unfiltered else []),
                            *([str(UNDRAINED)] if args.undrained else []),
+                           *([str(UNREAD)] if args.without_method_readings
+                             else []),
                            *PROGRAM_ENV.values()])
     write_drop_in("inspect",
                   f"[Service]\nEnvironment=SSL_CERT_FILE={riglib.STUB_CERT}\n"
                   + ("ExecReload=\n" if args.without_reload else "")
                   + (f"Environment=PYTHONPATH={pythonpath}\n"
-                     if args.unfiltered or args.undrained else ""))
+                     if args.unfiltered or args.undrained
+                     or args.without_method_readings else ""))
     if args.without_reload:
         say("  the inspector's unit has no ExecReload=, as asked")
     if args.unfiltered:
         say("  the inspector finds no request filter, as asked")
     if args.undrained:
         say("  the inspector's refusals read no body, as asked")
+    if args.without_method_readings:
+        say("  the inspector reads a method as sent alone, as asked")
     pythonpath = ":".join([
         str(KEYED_EVERYWHERE if args.keyed_everywhere else SLOW),
         *PROGRAM_ENV.values()])
@@ -3672,6 +3773,7 @@ def probe(args, tag, secret):
     request_rows()
     refused_rows()
     explain_rows()
+    method_rows()
     broker_rows(secret)
     keyed_rows(secret)
     secret = rotate_rows()
@@ -3710,7 +3812,7 @@ def clear_leftovers():
     for path in (MARKER, HOME / WRITTEN, SEALED, DESCRIBED):
         path.unlink(missing_ok=True)
     shutil.rmtree(SLOW, ignore_errors=True)
-    for path in (FILTER_DIR, UNFILTERED, UNDRAINED, LOGGED_DIR):
+    for path in (FILTER_DIR, UNFILTERED, UNDRAINED, UNREAD, LOGGED_DIR):
         shutil.rmtree(path, ignore_errors=True)
     for path in (FILTERS, FILTERS_EDITOR):
         path.unlink(missing_ok=True)
@@ -3791,6 +3893,8 @@ def material():
     (UNFILTERED / "sitecustomize.py").write_text(UNFILTERED_SCRIPT)
     UNDRAINED.mkdir(parents=True, exist_ok=True)
     (UNDRAINED / "sitecustomize.py").write_text(UNDRAINED_SCRIPT)
+    UNREAD.mkdir(parents=True, exist_ok=True)
+    (UNREAD / "sitecustomize.py").write_text(UNREAD_SCRIPT)
     SLOW.mkdir(parents=True, exist_ok=True)
     (SLOW / "sitecustomize.py").write_text(SITECUSTOMIZE)
     KEYED_EVERYWHERE.mkdir(parents=True, exist_ok=True)
@@ -3911,6 +4015,10 @@ def main():
                     help="give the inspector a sitecustomize whose "
                          "refusals read no body; refused's rows must go "
                          "red")
+    ap.add_argument("--without-method-readings", action="store_true",
+                    help="give the inspector a sitecustomize that reads "
+                         "a method as sent alone; method's refusals and "
+                         "the override's record must go red")
     ap.add_argument("--keyed-everywhere", action="store_true",
                     help="give the broker a sitecustomize that keys a "
                          "request the inspector names keyless; keyed's "
@@ -4018,6 +4126,11 @@ def main():
         expected.append(
             "--unfiltered: filter's /rewrite, /refuse, /crash, /probe, "
             "record and two logged rows are expected red")
+    if args.without_method_readings:
+        expected.append(
+            "--without-method-readings: method's rows that the HEAD under "
+            "the GET block and the overridden POST are refused, and the "
+            "override's record, are expected red")
     if args.keyed_everywhere:
         expected.append(
             "--keyed-everywhere: keyed's two keyless rows are expected red")

@@ -11,6 +11,7 @@ tests/test_closure.py holds that line.
 import fnmatch
 import functools
 import hashlib
+import urllib.parse
 from typing import NamedTuple
 
 
@@ -143,6 +144,57 @@ def loosen_path(path):
     segments = (segment.replace("%3B", ";").partition(";")[0]
                 for segment in path.split("/"))
     return ("/" + "/".join(s for s in segments if s)).lower()
+
+
+# --- A request method's readings ---
+
+# Where a request names another method for the origin to run. A closed
+# list: an override spelt any other way is not read. A CGI-style origin
+# reads `_` in a header's name as `-`, and PHP reads a query key with a
+# space or `.` for `_`, an unmatched `[` too, and leading spaces dropped.
+OVERRIDE_HEADERS = ("x-http-method-override", "x-http-method",
+                    "x-method-override")
+OVERRIDE_QUERY_KEY = "_method"
+_PHP_KEY = str.maketrans(" .[", "___")
+
+# More is no client's request, and each is asked of every rule.
+OVERRIDES_MAX = 4
+
+
+def method_overrides(headers, query):
+    """The methods a request's overrides name, uppercased and once each:
+    each element of each override header in `headers`, (name, value)
+    with names lowercased, then each `_method` in `query`, split on `&`
+    and `;` and percent-decoded. An empty one names nothing; one that is
+    not a token, or more than OVERRIDES_MAX, is a ValueError.
+    """
+    found = []
+    for name, value in headers:
+        if name.replace("_", "-") in OVERRIDE_HEADERS:
+            found += (v.strip() for v in value.split(","))
+    for pair in query.replace(";", "&").split("&") if query else ():
+        key, _, value = pair.partition("=")
+        key = urllib.parse.unquote_plus(key).lstrip(" ")
+        if key.translate(_PHP_KEY) == OVERRIDE_QUERY_KEY:
+            found.append(urllib.parse.unquote_plus(value))
+    for value in found:
+        if any(c not in HTTP_TOKEN_CHARS for c in value):
+            raise ValueError(f"method override {value!r} is not a token")
+    found = tuple(dict.fromkeys(v.upper() for v in found if v))
+    if len(found) > OVERRIDES_MAX:
+        raise ValueError(f"{len(found)} method overrides, more than "
+                         f"{OVERRIDES_MAX}")
+    return found
+
+
+def method_readings(method, overrides=()):
+    """The methods an origin may run for a request: as sent, then each
+    override, then GET where one is HEAD, which many origins run as GET.
+    `Policy.decide` drops that GET where a HEAD rule decides."""
+    found = (method,) + tuple(overrides)
+    if "HEAD" in found:
+        found += ("GET",)
+    return tuple(dict.fromkeys(found))
 
 
 @functools.lru_cache(maxsize=4096)
@@ -301,9 +353,10 @@ KEYLESS = "none"
 # The drop reasons a decision gives, here because the decision is made
 # here; egress_record lists them with every other.
 DROP_BLOCKED = "blocked by rule"
-# Two readings of a path decided differently, an encoded slash's or a
-# loose one: the origin chooses between them, so neither decides.
-DROP_READINGS_SPLIT = "path readings decided differently"
+# Two readings of a request decided differently: its method's, or its
+# path's, an encoded slash's or a loose one. The origin chooses between
+# them, so neither decides.
+DROP_READINGS_SPLIT = "readings decided differently"
 DEFAULT_KEYS = ("action", "status")
 
 # RFC 9110 §5.6.2 tchar: what a method is spelled with.

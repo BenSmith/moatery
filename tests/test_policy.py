@@ -14,10 +14,13 @@ import tempfile
 import unittest
 
 from moatery.inspect_document import (
-    DROP_BLOCKED, DROP_READINGS_SPLIT,
-    inspect_policy_digest, normalise_path,
+    DROP_BLOCKED, DROP_READINGS_SPLIT, OVERRIDES_MAX,
+    inspect_policy_digest, matching_rules, method_overrides,
+    method_readings, normalise_path,
 )
-from moatery.inspect_policy import load_policy, policy_from_document
+from moatery.inspect_policy import (
+    load_policy, policy_from_document, readings,
+)
 from tests.policy_document import policy, policy_document
 
 
@@ -574,6 +577,302 @@ class TestSpellingsAgainstBruteForce(unittest.TestCase):
         self.assertGreater(split, self.ROUNDS)
         self.assertGreater(keyed, self.ROUNDS)
         self.assertLess(refused, self.ROUNDS // 2)
+
+
+# --- A method's readings ---
+
+class TestMethodOverrides(unittest.TestCase):
+
+    def test_each_header_is_read(self):
+        for name in ("x-http-method-override", "x-http-method",
+                     "x-method-override"):
+            with self.subTest(name=name):
+                self.assertEqual(method_overrides(((name, "delete"),), ""),
+                                 ("DELETE",))
+
+    def test_other_headers_are_not(self):
+        self.assertEqual(method_overrides(
+            (("x-other-method", "DELETE"), ("method", "PUT")), ""), ())
+
+    def test_a_comma_list_and_repeats_are_every_element(self):
+        headers = (("x-http-method-override", "PUT, delete"),
+                   ("x-http-method-override", "PATCH"),
+                   ("x-method-override", ", ,GET"))
+        self.assertEqual(method_overrides(headers, ""),
+                         ("PUT", "DELETE", "PATCH", "GET"))
+
+    def test_method_in_the_query(self):
+        self.assertEqual(method_overrides((), "a=1&_method=delete&b"),
+                         ("DELETE",))
+        self.assertEqual(method_overrides((), "_method=%64elete"),
+                         ("DELETE",))
+        self.assertEqual(method_overrides((), "%5Fmethod=PUT&_method=x"),
+                         ("PUT", "X"))
+
+    def test_spellings_an_origin_reads_as_the_name_are_read(self):
+        """A CGI-style origin reads `_` in a header name as `-`, and PHP
+        a query key's space, `.` or `[` as `_`, leading spaces dropped;
+        some parsers split a query on `;`."""
+        self.assertEqual(method_overrides(
+            (("x_http_method_override", "DELETE"),), ""), ("DELETE",))
+        for query in (".method=DELETE", "[method=DELETE", "+_method=DELETE",
+                      "%20.method=DELETE", "a=1;_method=DELETE"):
+            with self.subTest(query=query):
+                self.assertEqual(method_overrides((), query), ("DELETE",))
+
+    def test_each_is_named_once(self):
+        self.assertEqual(method_overrides(
+            (("x-http-method", "delete, DELETE"),), "_method=delete"),
+            ("DELETE",))
+
+    def test_more_than_a_client_sends_is_refused(self):
+        """Each is asked of every rule, for every reading of the path."""
+        names = ",".join(f"M{i}" for i in range(OVERRIDES_MAX))
+        self.assertEqual(len(method_overrides(
+            (("x-http-method", names),), "")), OVERRIDES_MAX)
+        with self.assertRaisesRegex(ValueError, "more than"):
+            method_overrides((("x-http-method", names + ",X"),), "")
+
+    def test_other_query_keys_are_not(self):
+        self.assertEqual(method_overrides((), "method=DELETE&_methods=PUT"),
+                         ())
+
+    def test_an_empty_one_names_nothing(self):
+        self.assertEqual(method_overrides(
+            (("x-http-method", ""),), "_method=&_method"), ())
+
+    def test_a_value_not_a_token_is_refused(self):
+        for headers, query in (((("x-http-method", "DE LETE"),), ""),
+                               ((("x-http-method", "DELETE;x"),), ""),
+                               ((), "_method=DE%20LETE"),
+                               ((), "_method=DE+LETE"),
+                               ((), "_method=%C3%A9"),
+                               # Uppercased, these would be tokens.
+                               ((), "_method=%C5%BF"),
+                               ((), "_method=%C3%9F")):
+            with self.subTest(headers=headers, query=query):
+                with self.assertRaises(ValueError):
+                    method_overrides(headers, query)
+
+
+class TestMethodReadings(unittest.TestCase):
+
+    def test_as_sent_then_overrides_folded(self):
+        self.assertEqual(method_readings("POST", ("DELETE", "POST",
+                                                  "DELETE")),
+                         ("POST", "DELETE"))
+
+    def test_head_reads_as_get(self):
+        self.assertEqual(method_readings("HEAD"), ("HEAD", "GET"))
+        self.assertEqual(method_readings("GET", ("HEAD",)), ("GET", "HEAD"))
+
+    def test_an_override_of_head_reads_as_get_too(self):
+        self.assertEqual(method_readings("POST", ("HEAD",)),
+                         ("POST", "HEAD", "GET"))
+
+
+class TestDecideMethods(unittest.TestCase):
+    """HEAD, which many origins run as GET, and the overrides that ask an
+    origin to run another method: each is a reading of the method, and
+    readings decided differently are blocked, as a path's are."""
+
+    RULES = ("GET h.example /admin/* block", "DELETE h.example /repo/* block",
+             "* h.example /repo/* allow")
+    POLICY = policy(*RULES, default="allow")
+
+    def decide(self, method, path, overrides=(), policy_=None):
+        return (policy_ or self.POLICY).decide(method, "h.example", path,
+                                               overrides)
+
+    def assertSplit(self, d, rule, rule_split):
+        self.assertEqual((d.action, d.status, d.reason),
+                         ("block", 403, DROP_READINGS_SPLIT))
+        self.assertEqual((d.rule.name, d.rule_split.name), (rule, rule_split))
+
+    def test_a_get_block(self):
+        d = self.decide("GET", "/admin/u")
+        self.assertEqual((d.status, d.reason, d.rule.name),
+                         (403, DROP_BLOCKED, "GET h.example /admin/*"))
+
+    def test_a_head_where_get_is_blocked(self):
+        self.assertSplit(self.decide("HEAD", "/admin/u"),
+                         "default", "GET h.example /admin/*")
+
+    def test_a_head_where_get_is_allowed(self):
+        d = self.decide("HEAD", "/repo/r")
+        self.assertEqual((d.action, d.rule.name, d.rule_split),
+                         ("allow", "* h.example /repo/*", None))
+
+    def test_an_override_header_naming_a_blocked_method(self):
+        self.assertSplit(self.decide("POST", "/repo/x", ("DELETE",)),
+                         "* h.example /repo/*", "DELETE h.example /repo/*")
+
+    def test_an_override_in_the_query(self):
+        overrides = method_overrides((), "_method=delete")
+        self.assertSplit(self.decide("POST", "/repo/x", overrides),
+                         "* h.example /repo/*", "DELETE h.example /repo/*")
+
+    def test_an_override_naming_an_allowed_method(self):
+        self.assertEqual(self.decide("POST", "/repo/x", ("PUT",)).action,
+                         "allow")
+
+    def test_an_override_of_head(self):
+        self.assertEqual(self.decide("POST", "/repo/x", ("HEAD",)).action,
+                         "allow")
+
+    def test_an_override_in_the_body_is_not_seen(self):
+        """`_method` in a form body is not read: the documented gap."""
+        self.assertEqual(self.decide("POST", "/repo/x").action, "allow")
+
+    def test_a_head_rule_as_specific_as_the_get_rule_decides(self):
+        policy_ = policy(*self.RULES, "HEAD h.example /admin/* allow",
+                         default="allow")
+        d = self.decide("HEAD", "/admin/u", policy_=policy_)
+        self.assertEqual((d.action, d.rule.name, d.rule_split),
+                         ("allow", "HEAD h.example /admin/*", None))
+
+    def test_a_head_rule_broader_than_the_get_rule_does_not(self):
+        policy_ = policy(*self.RULES, "HEAD h.example * allow",
+                         default="allow")
+        self.assertSplit(self.decide("HEAD", "/admin/u", policy_=policy_),
+                         "HEAD h.example *", "GET h.example /admin/*")
+
+    def test_a_head_rule_ranks_by_host_then_path(self):
+        """As every rule does: a HEAD rule for a name outranks a GET rule
+        for a pattern above it, whatever their paths; one for a pattern
+        is outranked by a GET rule for the name."""
+        policy_ = policy("GET *.h.example /admin/* block",
+                         "HEAD a.h.example * allow", default="allow")
+        d = policy_.decide("HEAD", "a.h.example", "/admin/u")
+        self.assertEqual((d.action, d.rule.name, d.rule_split),
+                         ("allow", "HEAD a.h.example *", None))
+        policy_ = policy("GET a.h.example * block",
+                         "HEAD *.h.example /admin/* allow", default="allow")
+        d = policy_.decide("HEAD", "a.h.example", "/admin/u")
+        self.assertSplit(d, "HEAD *.h.example /admin/*", "GET a.h.example *")
+
+    def test_a_head_rule_decides_a_loose_reading(self):
+        """`/Admin/u` is `/admin/u` loosened, where the HEAD rule and the
+        GET rule rank level."""
+        narrow = policy("GET h.example /admin/* block",
+                        "HEAD h.example /admin/* allow", default="allow")
+        broad = policy("GET h.example /admin/* block",
+                       "HEAD h.example * allow", default="allow")
+        self.assertEqual(self.decide("HEAD", "/Admin/u",
+                                     policy_=narrow).action, "allow")
+        self.assertSplit(self.decide("HEAD", "/Admin/u", policy_=broad),
+                         "HEAD h.example *", "GET h.example /admin/*")
+
+    def test_a_head_rule_decides_an_encoded_slash_reading(self):
+        narrow = policy("GET h.example /a/b block",
+                        "HEAD h.example /a/b allow", default="allow")
+        prefix = policy("GET h.example /a/b block",
+                        "HEAD h.example /a/* allow", default="allow")
+        self.assertEqual(self.decide("HEAD", "/a%2Fb",
+                                     policy_=narrow).action, "allow")
+        self.assertSplit(self.decide("HEAD", "/a%2Fb", policy_=prefix),
+                         "default", "GET h.example /a/b")
+
+    def test_a_get_sent_or_named_is_decided_beside_a_head_rule(self):
+        """Only the GET a HEAD reads as is left out: one the request names
+        is its own reading."""
+        policy_ = policy("GET h.example /admin/* block",
+                         "HEAD h.example /admin/* allow", default="allow")
+        self.assertSplit(self.decide("GET", "/admin/u", ("HEAD",),
+                                     policy_=policy_),
+                         "GET h.example /admin/*", "HEAD h.example /admin/*")
+        self.assertSplit(self.decide("HEAD", "/admin/u", ("GET",),
+                                     policy_=policy_),
+                         "HEAD h.example /admin/*", "GET h.example /admin/*")
+
+    def test_a_head_split_on_credential(self):
+        """HEAD keyed by a rule of every method, its GET keyless by a GET
+        rule: the origin's choice of handler would decide whether the key
+        went."""
+        policy_ = policy("* h.example /keyed/* allow credential=c",
+                         "GET h.example /keyed/* allow")
+        self.assertSplit(self.decide("HEAD", "/keyed/x", policy_=policy_),
+                         "* h.example /keyed/*", "GET h.example /keyed/*")
+        d = self.decide("GET", "/keyed/x", policy_=policy_)
+        self.assertEqual((d.action, d.keyed), ("allow", False))
+
+    def test_default_deciding_the_head_never_leaves_the_get_out(self):
+        policy_ = policy("GET h.example /admin/* block", default="allow")
+        by = policy_.deciding_methods("HEAD", "h.example", "/admin/u")
+        self.assertEqual([r.name for r in by.values()],
+                         ["default", "GET h.example /admin/*"])
+
+
+# --- Randomised: decide against a brute force over method readings ---
+
+READING_METHODS = ("GET", "HEAD", "POST", "DELETE")
+READING_RULE_PATHS = ("/a", "/a/*", "/a/b", "/a/b/*", "*")
+READING_PATHS = ("/a", "/a/b", "/a%2Fb", "/A/b", "/a/b/", "/c")
+
+
+def brute_split(policy_, method, host, path, overrides):
+    """(the rule deciding the first pair, whether some pair of readings
+    decides differently from it, whether the path's readings alone did,
+    whether a HEAD rule left a GET out), from matching_rules alone."""
+    sent = (method,) + overrides
+    methods = list(dict.fromkeys(
+        sent + (("GET",) if "HEAD" in sent else ())))
+    decided, as_sent, dropped = [], [], False
+    for reading, loose in readings(path):
+        by = {}
+        for m in methods:
+            found = matching_rules(policy_.rules, m, host, reading, loose)
+            by[m] = found[0] if found else policy_.default
+        as_sent.append(by[method])
+        head = by.get("HEAD")
+        if (head is not None and "GET" not in sent and not head.default
+                and head.method == "HEAD"
+                and head.ranked(loose)[:2] >= by["GET"].ranked(loose)[:2]):
+            del by["GET"]
+            dropped = True
+        decided += by.values()
+    first = decided[0]
+    return (first, any(r.said != first.said for r in decided),
+            any(r.said != first.said for r in as_sent), dropped)
+
+
+class TestMethodReadingsAgainstBruteForce(unittest.TestCase):
+
+    SEED = 20261126
+    ROUNDS = 400
+
+    def test_decide_blocks_exactly_when_some_pair_disagrees(self):
+        rng = random.Random(self.SEED)
+        by_method = dropped = 0
+        for round_ in range(self.ROUNDS):
+            chosen = {}
+            for _ in range(rng.randint(1, 6)):
+                key = (rng.choice(READING_METHODS + ("*",)), "a.example",
+                       rng.choice(READING_RULE_PATHS))
+                chosen[key] = f"{' '.join(key)} {rng.choice(NAMED_ACTIONS)}"
+            policy_ = policy(*chosen.values(),
+                             default=rng.choice(("allow", "block")))
+            for method, path in itertools.product(READING_METHODS,
+                                                  READING_PATHS):
+                overrides = tuple(rng.sample(
+                    ("GET", "HEAD", "DELETE", "PUT"), rng.randint(0, 2)))
+                first, split, path_split, drop = brute_split(
+                    policy_, method, "a.example", path, overrides)
+                d = policy_.decide(method, "a.example", path, overrides)
+                said = (f"seed {self.SEED} round {round_}: {method} {path} "
+                        f"overrides={overrides}")
+                self.assertEqual(d.reason == DROP_READINGS_SPLIT, split,
+                                 said)
+                self.assertEqual(d.rule, first, said)
+                if not split:
+                    self.assertEqual(d.blocked, first.action == "block",
+                                     said)
+                by_method += split and not path_split
+                dropped += drop
+        # A check that never met a split only a method's readings make, or
+        # a GET a HEAD rule left out, would pass without either.
+        self.assertGreater(by_method, self.ROUNDS)
+        self.assertGreater(dropped, self.ROUNDS)
 
 
 def _shown(decision):

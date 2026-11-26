@@ -1233,6 +1233,23 @@ class TestARuleDecidesBeforeAnythingIsSent(TerminationCase):
         self.assertEqual(
             listener.status()["drop_reasons"][DROP_BLOCKED], 1)
 
+    def test_a_head_where_a_get_rule_blocks_never_reaches_the_origin(self):
+        mod = _mod()
+        origin = _Origin(self.origin_pem)
+        self.addCleanup(origin.close)
+        listener, out = self._listener(
+            mod, origin,
+            rules=("* localhost * allow", "GET localhost /admin/* block"))
+        response, error = self._exchange(
+            listener, origin,
+            request=b"HEAD /admin/x HTTP/1.1\r\nHost: localhost\r\n"
+                    b"Connection: close\r\n\r\n")
+        self.assertIsNone(error)
+        assert_bare_refusal(self, response, 403, "Forbidden")
+        self.assertEqual(origin.requests, [],
+                         "a HEAD a GET rule blocks reached the origin")
+        self.assertIn('rule_split="GET localhost /admin/*"', out.getvalue())
+
     def test_a_name_nothing_could_allow_is_terminated_with_no_dial(self):
         """The telemetry shape: every request it could make is blocked, one
         path at a time, so the connection is terminated to answer each and
@@ -1328,9 +1345,9 @@ class TestASpliceLoadedMidSessionIsNeverRead(TerminationCase):
 
         class Reloading(Policy):
             """The reload lands once the first request is decided."""
-            def decide(self, method, host, path):
+            def decide(self, method, host, path, overrides=()):
                 insp.policy = spliced
-                return super().decide(method, host, path)
+                return super().decide(method, host, path, overrides)
 
         insp.policy = Reloading(*insp.policy)
         response, error = self._exchange(

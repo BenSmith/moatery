@@ -1190,7 +1190,7 @@ class TestExplain(unittest.TestCase):
         self.assertIn("/a/b:\n                * a.example /a/*  allow  "
                       "<- decides", said)
         self.assertTrue(said.endswith(
-            "blocked, 403: path readings decided differently"))
+            "blocked, 403: readings decided differently"))
 
     def test_a_loose_reading_decided_differently(self):
         doc = policy_document(
@@ -1204,7 +1204,59 @@ class TestExplain(unittest.TestCase):
                                r"\n +POST forge\.local /ben/customs\.git/"
                                r"git-receive-pack +block 403  <- decides")
         self.assertTrue(said.endswith(
-            "blocked, 403: path readings decided differently"))
+            "blocked, 403: readings decided differently"))
+
+    def test_a_head_is_read_as_a_get(self):
+        doc = policy_document("* h * allow", "GET h /admin/* block")
+        said = self._report("h", "HEAD", "/admin/u", doc=doc)
+        self.assertIn("request     HEAD /admin/u\n"
+                      "              HEAD /admin/u:\n"
+                      "                * h *    allow  <- decides", said)
+        self.assertIn("              GET /admin/u:\n"
+                      "                GET h /admin/*  block 403  <- "
+                      "decides", said)
+        self.assertTrue(said.endswith(
+            "blocked, 403: readings decided differently"))
+
+    def test_a_head_rule_as_specific_as_the_get_rule_decides_alone(self):
+        doc = policy_document("* h * allow", "GET h /admin/* block",
+                              "HEAD h /admin/* allow")
+        said = self._report("h", "HEAD", "/admin/u", doc=doc)
+        self.assertIn("HEAD h /admin/*  allow  <- decides", said)
+        self.assertIn("              GET /admin/u:\n"
+                      "                GET not consulted: decided by its "
+                      "own HEAD rule\n"
+                      "              allowed", said)
+        self.assertNotIn("GET h /admin/*  block 403  <- decides", said)
+
+    def test_a_broader_head_rule_is_outranked(self):
+        doc = policy_document("* h * allow", "GET h /admin/* block",
+                              "HEAD h * allow")
+        said = self._report("h", "HEAD", "/admin/u", doc=doc)
+        self.assertIn("              GET /admin/u:\n"
+                      "                HEAD rule outranked by GET rule\n"
+                      "                GET h /admin/*  block 403  <- "
+                      "decides", said)
+        self.assertTrue(said.endswith(
+            "blocked, 403: readings decided differently"))
+
+    def test_an_override_is_a_reading(self):
+        doc = policy_document("* h * allow", "DELETE h /repo/* block")
+        said = "\n".join(report(self._policy(doc), "h", "POST", "/repo/x",
+                                overrides=("delete",)))
+        self.assertIn("request     POST /repo/x overriding as DELETE\n"
+                      "              POST /repo/x:", said)
+        self.assertIn("              DELETE /repo/x:\n"
+                      "                DELETE h /repo/*  block 403  <- "
+                      "decides", said)
+        self.assertTrue(said.endswith(
+            "blocked, 403: readings decided differently"))
+        said = "\n".join(report(self._policy(doc), "h", "POST", "/repo/x",
+                                overrides=("PUT",)))
+        self.assertTrue(said.endswith("\n              allowed"))
+        self.assertIn("refused, 400: method override 'DE LETE' is not a "
+                      "token", "\n".join(report(
+                          self._policy(doc), "h", overrides=("DE LETE",))))
 
     def test_a_loose_reading_no_rule_tells_apart_is_not_shown(self):
         doc = policy_document("* forge.local /ben/customs.git/* allow")
@@ -1355,6 +1407,10 @@ class TestRecordReading(unittest.TestCase):
                                      rule="default",
                                      rule_split="* a.example /a/*"))
             .endswith("rule=default  rule_split=* a.example /a/*"))
+        self.assertTrue(record.format_line(
+            _line(host="a.example", method="POST", path="/r",
+                  method_override=["DELETE", "PUT"]))
+            .endswith("  override=DELETE,PUT"))
 
     def test_the_refusals_the_policy_still_makes(self):
         """A refusal the policy no longer makes is not one to act on: a
@@ -1396,6 +1452,31 @@ class TestRecordReading(unittest.TestCase):
                       decision="blocked", reason=DROP_READINGS_SPLIT)]
         self.assertEqual(record.refusals(docs, policy), [
             (1, "a.example", DROP_READINGS_SPLIT, "GET /a%2Fb")])
+
+    def test_an_override_is_asked_of_the_policy_again(self):
+        policy = _policy(self, "* a.example * allow",
+                         "DELETE a.example /r/* block")
+        docs = [_line(host="a.example", method="POST", path="/r/x",
+                      decision="blocked", reason=DROP_READINGS_SPLIT,
+                      method_override=["DELETE"]),
+                _line(host="a.example", method="POST", path="/r/x",
+                      decision="blocked", reason=DROP_READINGS_SPLIT,
+                      method_override=["PUT"])]
+        self.assertEqual(record.refusals(docs, policy), [
+            (1, "a.example", DROP_READINGS_SPLIT,
+             "POST /r/x override=DELETE")])
+
+    def test_a_split_is_asked_again_whatever_its_reason(self):
+        """`rule_split` names a split, so the policy can be asked whether
+        it still makes it, though its reason is spelt otherwise."""
+        policy = _policy(self, "* a.example /a/* allow")
+        docs = [_line(host="a.example", method="GET", path="/a%2Fb",
+                      decision="blocked", reason="readings split",
+                      rule="default", rule_split="* a.example /a/*")]
+        self.assertEqual(record.refusals(docs, policy), [
+            (1, "a.example", "readings split", "GET /a%2Fb")])
+        after = _policy(self, "* a.example * allow")
+        self.assertEqual(record.refusals(docs, after), [])
 
     def test_lines_written_before_rules_are_skipped(self):
         """Their reasons name lists no policy has, so whether the policy
@@ -1483,6 +1564,45 @@ class TestRulesDraft(unittest.TestCase):
                           ("GET", "a.example", "/z", 3),
                           ("GET", "b.example", "/a", 1),
                           ("POST", "b.example", "/a", 2)])
+
+    def test_an_override_set_is_its_own_group(self):
+        policy = _policy(self, "* a.example * allow",
+                         "DELETE a.example /r/* block")
+        lines = [_line(host="a.example", method="POST", path="/r/x",
+                       method_override=over)
+                 for over in (None, ["DELETE"], ["DELETE"], ["PUT"])]
+        groups = hut_rules.groups(lines)
+        self.assertEqual([(g.n, g.overrides) for g in groups],
+                         [(1, ()), (2, ("DELETE",)), (1, ("PUT",))])
+        text, original = hut_rules.draft(policy, groups)
+        self.assertRegex(text, r"(?m)^block\s+POST\s+a\.example\s+/r/x\s+"
+                               r"2  override=DELETE  \* a\.example \* "
+                               r"DELETE a\.example /r/\*$")
+        self.assertRegex(text, r"(?m)^allow\s+POST\s+a\.example\s+/r/x\s+"
+                               r"1  override=PUT  \* a\.example \*$")
+        self.assertEqual(original, {
+            (("allow", "POST", "a.example", "/r/x"), ()),
+            (("block", "POST", "a.example", "/r/x"), ("DELETE",)),
+            (("allow", "POST", "a.example", "/r/x"), ("PUT",))})
+        doc = {"rules": []}
+        self.assertIsNone(hut_rules.written(doc, text, original, groups))
+        # Each line's edit is its own, though another line has its words.
+        for old, new in (("allow", "block"), ("block", "allow")):
+            line = next(t for t in text.splitlines()
+                        if t.startswith(old) and "PUT" not in t)
+            edited = text.replace(line, line.replace(old, new, 1))
+            written = hut_rules.written(doc, edited, original, groups)
+            self.assertEqual(written["rules"], [
+                {"method": "POST", "host": "a.example", "path": "/r/x",
+                 "action": new}])
+        self.assertIn("# too, but writes a rule for the method as sent "
+                      "alone.\n", text)
+        plain, _ = hut_rules.draft(policy, groups[:1])
+        self.assertNotIn("override=", plain)
+        after = _policy(self, "* a.example * allow")
+        self.assertEqual(hut_rules.replay(policy, after, groups), [
+            (2, "POST override=DELETE", "a.example/r/x", "blocked 403",
+             "allowed")])
 
     def test_a_host_line_shows_sole_or_that_requests_decide(self):
         policy = _policy(self, "* *.apple.com * splice",
@@ -3647,22 +3767,27 @@ with mock.patch.object(cli, "unit_netns", held):
             commands.explain("agent", "PyPI.org.", method="GET",
                              dirs=self.dirs, runner=host)[-1],
             "              allowed")
-        for name, path, words in (("*.example", None, "not a host name"),
-                                  ("pypi.org", "v1", "begins with /")):
+        for name, path, over, words in (
+                ("*.example", None, (), "not a host name"),
+                ("pypi.org", "v1", (), "begins with /"),
+                ("pypi.org", None, ("PUT\r\nX-A: b",), "on one line"),
+                ("pypi.org", None, (" , ",), "names no method")):
             with self.subTest(host=name), self.assertRaisesRegex(
                     commands.HutError, words):
-                commands.explain("agent", name, path=path, dirs=self.dirs,
-                                 runner=host)
+                commands.explain("agent", name, path=path, overrides=over,
+                                 dirs=self.dirs, runner=host)
         from moathut import cli
         with mock.patch("sys.stdout") as out, \
                 mock.patch.object(commands, "_state",
                                   return_value="inactive"):
             cli.run_command(parse(["explain", "agent", "pypi.org",
-                                   "--path", "/simple/"]), tool=(),
+                                   "--path", "/simple/", "--override",
+                                   "PUT", "--override", "patch"]), tool=(),
                             environ=self.env, cwd=self.home, isatty=False)
         said = "".join(c.args[0] for c in out.write.call_args_list)
         self.assertIn("* pypi.org *  allow", said)
-        self.assertIn("request     GET /simple/\n", said)
+        self.assertIn("request     GET /simple/ overriding as PUT, PATCH\n",
+                      said)
         self.assertTrue(said.endswith("              allowed\n"))
 
     def test_the_command_line_takes_the_policy_loop(self):

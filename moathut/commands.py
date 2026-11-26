@@ -1029,9 +1029,11 @@ def refused(name, *, dirs):
             record.unlisted(hut.resolve_status, policy))
 
 
-def explain(name, host, *, method=None, path=None, dirs, runner=run):
+def explain(name, host, *, method=None, path=None, overrides=(), dirs,
+            runner=run):
     """What the hut's policy and request filters do with HOST, and with a
-    request to it if `method` or `path` is given, as lines."""
+    request to it if `method`, `path` or `overrides` is given, as
+    lines."""
     hut, _settings = _inspected(name, dirs)
     policy = _policy(hut.policy)
     if hut.request_filters.exists():
@@ -1047,13 +1049,19 @@ def explain(name, host, *, method=None, path=None, dirs, runner=run):
     if path is not None and not path.startswith("/"):
         raise HutError(f"explain: --path {path!r} is a request's path, "
                        "which begins with /")
+    for m in overrides:
+        if not m.strip(" ,"):
+            raise HutError(f"explain: --override {m!r} names no method")
+        if "\r" in m or "\n" in m:
+            raise HutError(f"explain: --override {m!r} is one header's "
+                           "value, on one line")
     credential, credential_error = policy.credential_for(host), None
     if credential:
         try:
             credentials.read(dirs, credential)
         except CredentialError as exc:
             credential_error = str(exc)
-    lines = report(policy, host, method, path,
+    lines = report(policy, host, method, path, overrides=tuple(overrides),
                    credential_error=credential_error)
     # What is on disk is what a running inspector holds once it reloads.
     if _state(hut.inspect_service, runner) == "active":

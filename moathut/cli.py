@@ -92,6 +92,10 @@ def build_parser():
                                     "GET if only --path is given")
     p.add_argument("--path", help="judge a request for this path; / if "
                                   "only --method is given")
+    p.add_argument("--override", action="append", default=[],
+                   metavar="METHOD",
+                   help="judge a request whose method override header "
+                        "names METHOD; repeatable")
     p = sub.add_parser("allow", help="write an allow rule for a host, or a "
                                      "method or path on it; its listeners "
                                      "reload")
@@ -309,7 +313,8 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
             pass
     elif args.command == "explain":
         for line in explain(args.name, args.host, method=args.method,
-                            path=args.path, dirs=dirs):
+                            path=args.path, overrides=args.override,
+                            dirs=dirs):
             print(line)
     elif args.command == "allow":
         _applied(args.name, f"{args.host} allowed"

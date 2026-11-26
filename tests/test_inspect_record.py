@@ -700,6 +700,26 @@ class TestARefusalIsRecorded(_Records):
         self.assertEqual(rec["rule_split"], "* ok.example /a/*")
         self.assertIn('rule_split="* ok.example /a/*"', log)
 
+    def test_a_method_override_is_recorded_with_the_split_it_made(self):
+        """The record keeps no headers, so the methods an override named
+        are a field of their own, which a replay decides on too."""
+        log, records = self._drive(
+            b"POST /repo/x?_method=put HTTP/1.1\r\nHost: ok.example\r\n"
+            b"X-HTTP-Method-Override: DELETE\r\nContent-Length: 0\r\n\r\n",
+            policy=rules_policy("* ok.example /repo/* allow",
+                                "DELETE ok.example /repo/* block"))
+        rec = records[0]
+        self.assertEqual((rec["decision"], rec["status"], rec["reason"]),
+                         ("blocked", 403, DROP_READINGS_SPLIT))
+        self.assertEqual(rec["method"], "POST")
+        self.assertEqual(rec["method_override"], ["DELETE", "PUT"])
+        self.assertEqual(rec["rule_split"], "DELETE ok.example /repo/*")
+
+    def test_no_override_is_null(self):
+        _log, records = self._drive(
+            b"GET / HTTP/1.1\r\nHost: nobody.example\r\n\r\n")
+        self.assertIsNone(records[0]["method_override"])
+
     def test_a_denied_path_is_recorded_too(self):
         """The split is by CONTENT, not by outcome. A denied path is evidence
         of what the agent was trying to do, which is exactly the question the
@@ -749,6 +769,25 @@ class TestTheReplayAgreesWithTheInspector(_Records):
             sorted(r["status"] for r in records if r["decision"] ==
                    "blocked"), [202, 403, 403, 451])
 
+    def test_a_line_with_an_override_replays_to_what_the_listener_did(self):
+        from moathut import rules as hut_rules
+        policy = rules_policy("* ok.example * allow",
+                              "DELETE ok.example /r/* block")
+        for over in (b"DELETE", b"PUT"):
+            self._drive(b"POST /r/x HTTP/1.1\r\nHost: ok.example\r\n"
+                        b"X-HTTP-Method-Override: " + over + b"\r\n"
+                        b"Content-Length: 0\r\n\r\n",
+                        policy=policy, origin=self._origin())
+        records = self._records()
+        self.assertEqual([r["decision"] for r in records],
+                         ["blocked", "allowed"])
+        for rec in records:
+            (group,) = hut_rules.groups([rec])
+            said = ("allowed" if rec["decision"] == "allowed"
+                    else f"blocked {rec['status']}")
+            with self.subTest(override=rec["method_override"]):
+                self.assertEqual(hut_rules.outcome(policy, group), said)
+
 
 class TestAHeadThatCouldNotBeRead(_Records):
 
@@ -766,6 +805,14 @@ class TestAHeadThatCouldNotBeRead(_Records):
         self.assertIsNone(rec["host"])
         self.assertIsNone(rec["path"])
         self.assertIsNone(rec["method"])
+
+    def test_an_override_that_is_not_a_method_is_unreadable(self):
+        _log, records = self._drive(
+            b"POST / HTTP/1.1\r\nHost: ok.example\r\n"
+            b"X-HTTP-Method: DE LETE\r\nContent-Length: 0\r\n\r\n")
+        rec = records[0]
+        self.assertEqual((rec["reason"], rec["status"]),
+                         (DROP_UNREADABLE_REQUEST, 400))
 
 
 class TestWhatIsNotARequest(_Records):

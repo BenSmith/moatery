@@ -5,7 +5,7 @@ from moatery.http_framing import RequestUnreadable
 from moatery.http_request import parse_request
 from moatery.http_target import SCHEME_HTTP, SCHEME_HTTPS
 from moatery.inspect_document import (host_matches, hostname_match,
-                                      loosen_path)
+                                      loosen_path, method_readings)
 from moatery.inspect_policy import readings
 from moatery.request_filter import FILTER_BODY_MAX
 
@@ -65,15 +65,24 @@ def _hello(policy, host, sole):
                else "")]
 
 
-def _judge(policy, host, method, path, scheme):
+# What explain says of the GET a HEAD reads as, when a HEAD rule decides
+# it alone, and when the HEAD rule is the less specific.
+GET_NOT_CONSULTED = "GET not consulted: decided by its own HEAD rule"
+HEAD_OUTRANKED = "HEAD rule outranked by GET rule"
+
+
+def _judge(policy, host, method, path, scheme, overrides=()):
     """(the parsed request or None, its decision or None, the verdict) for
-    one request on one plane, in the order the inspector asks."""
-    head = f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n\r\n".encode()
+    one request on one plane, in the order the inspector asks. Each
+    override is sent as an X-HTTP-Method-Override header."""
+    head = (f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n"
+            + "".join(f"X-HTTP-Method-Override: {m}\r\n" for m in overrides)
+            + "\r\n").encode()
     try:
         req = parse_request(head, scheme)
     except RequestUnreadable as exc:
         return None, None, f"refused, 400: {exc}"
-    decision = policy.decide(req.method, req.host, req.path)
+    decision = policy.decide(req.method, req.host, req.path, req.overrides)
     verdict = _verdict(decision)
     run = policy.request_filters.filter_for(req.host)
     if not decision.blocked and run is not None:
@@ -82,11 +91,13 @@ def _judge(policy, host, method, path, scheme):
     return req, decision, verdict
 
 
-def report(policy, host, method=None, path=None, *, credential_error=None):
+def report(policy, host, method=None, path=None, *, overrides=(),
+           credential_error=None):
     """The report's lines. `host` is a normalised name; a request is
-    judged when `method` or `path` is given, GET and / standing in for
-    the one not. `credential_error` says why the credential the host is
-    brokered with cannot be read, if it cannot."""
+    judged when `method`, `path` or `overrides` is given, GET and /
+    standing in for the one not. `overrides` are the methods its
+    override headers name. `credential_error` says why the credential
+    the host is brokered with cannot be read, if it cannot."""
     matching = sorted((r for r in policy.rules if host_matches(r.host, host)),
                       key=lambda r: r.rank, reverse=True)
     internal = [p for p in policy.internal_expected
@@ -130,28 +141,41 @@ def report(policy, host, method=None, path=None, *, credential_error=None):
     if internal:
         lines.append(f"  internal    expected in private space, by: "
                      f"{', '.join(internal)}")
-    if method is not None or path is not None:
+    if method is not None or path is not None or overrides:
         lines += _request(policy, host, method or "GET", path or "/",
-                          None if readable else sole)
+                          None if readable else sole, overrides)
     return lines
 
 
 def _readings(policy, req):
-    """(label, matching rules) for each reading decide asks about that
-    is worth a table: every encoded slash's, and a loose one where its
-    rules differ from those of the reading it loosens."""
+    """(method reading, path label, matching rules, note) for each pair
+    of readings decide asks about that is worth a table: every method
+    reading's, every encoded slash's, and a loose one where its rules
+    differ from those of the reading it loosens. The GET a HEAD reads as
+    carries a note where a HEAD rule decides the HEAD, and no rules
+    where that rule decides it alone."""
+    named = (req.method,) + req.overrides
     shown, exact = [], {}
     for reading, loose in readings(req.path):
-        matching = policy.matching(req.method, req.host, reading, loose)
-        if not loose:
-            exact[loosen_path(reading)] = matching
-            shown.append((reading, matching))
-        elif matching != exact[reading]:
-            shown.append((f"loosely {reading}", matching))
+        by = policy.deciding_methods(req.method, req.host, reading, loose,
+                                     req.overrides)
+        for method in method_readings(req.method, req.overrides):
+            matching = policy.matching(method, req.host, reading, loose)
+            note = None
+            if method == "GET" and method not in named:
+                if method not in by:
+                    matching, note = None, GET_NOT_CONSULTED
+                elif by["HEAD"].method == "HEAD" and not by["HEAD"].default:
+                    note = HEAD_OUTRANKED
+            if not loose:
+                exact[(method, loosen_path(reading))] = (matching, note)
+                shown.append((method, reading, matching, note))
+            elif (matching, note) != exact[(method, reading)]:
+                shown.append((method, f"loosely {reading}", matching, note))
     return shown
 
 
-def _request(policy, host, method, path, unread):
+def _request(policy, host, method, path, unread, overrides=()):
     """The lines for one request: each reading's matching rules, the one
     deciding marked, and what happens to it on each plane that reads
     it. `unread` is the rule that decides its https connections by name
@@ -159,21 +183,29 @@ def _request(policy, host, method, path, unread):
     readable = unread is None
     req, decision, verdict = _judge(policy, host, method, path,
                                     SCHEME_HTTPS if readable
-                                    else SCHEME_HTTP)
+                                    else SCHEME_HTTP, overrides)
     said = f"{method} {path}"
     if req is None:
         return [f"  request     {said}: {verdict}"]
+    if req.overrides:
+        said += " overriding as " + ", ".join(req.overrides)
     shown = _readings(policy, req)
-    if [label for label, _m in shown] != [path]:
+    labels = list(dict.fromkeys(label for _m, label, _r, _n in shown))
+    methods = {m for m, _l, _r, _n in shown}
+    if labels != [path]:
         said += " (matched " + " and ".join(
             label.replace("loosely ", "loosely as ") if label.startswith(
                 "loosely ") else f"as {label}"
-            for label, _m in shown) + ")"
+            for label in labels) + ")"
     lines = [f"  request     {said}"]
-    for label, matching in shown:
+    for m, label, matching, note in shown:
         if len(shown) > 1:
-            lines.append(f"              {label}:")
-        lines += _table(matching, matching[0])
+            lines.append(f"              {m} {label}:" if len(methods) > 1
+                         else f"              {label}:")
+        if note:
+            lines.append(f"                {note}")
+        if matching:
+            lines += _table(matching, matching[0])
     if readable:
         lines.append(f"              {verdict}")
         return lines

@@ -13,9 +13,14 @@ from moatery.inspect_document import (BLOCK_STATUS, host_matches,
                                       parse_rule, path_readings)
 from moatery.inspect_policy import readings
 
+from .record import overrides as line_overrides
+
 # How many of one host's groups under one rule a draft shows; the rest
 # fold into one `#` line, which writes nothing.
 FOLD = 20
+
+# What follows `n` on a line whose group has overrides.
+_OVERRIDE = "override="
 
 # What a draft's host line, whose requests no one rule decides, shows as
 # its action.
@@ -25,16 +30,17 @@ _HEADER = ("action", "method", "host", "path", "n", "decided by")
 
 
 class Group(NamedTuple):
-    """The record's lines for one method, host and path; a line with a
-    host alone (a splice, a close, a bump) has method and path None.
-    `forwarded` is how many of the `n` were read on port 80, where a
-    splice rule's requests are read and allowed."""
+    """The record's lines for one method, host, path and set of method
+    overrides; a line with a host alone (a splice, a close, a bump) has
+    method and path None. `forwarded` is how many of the `n` were read on
+    port 80, where a splice rule's requests are read and allowed."""
 
     method: str | None
     host: str
     path: str | None
     n: int
     forwarded: int = 0
+    overrides: tuple = ()
 
     @property
     def fields(self):
@@ -50,14 +56,15 @@ def groups(docs):
             continue
         method, path = doc.get("method"), doc.get("path")
         if isinstance(method, str) and method and isinstance(path, str):
-            key = (method, host, path)
+            key = (method, host, path, line_overrides(doc))
             forwarded[key] += doc.get("mode") == "forward"
         else:
-            key = (None, host, None)
+            key = (None, host, None, ())
         counts[key] += 1
-    return sorted((Group(*key, n, forwarded[key])
+    return sorted((Group(*key[:3], n, forwarded[key], key[3])
                    for key, n in counts.items()),
-                  key=lambda g: (g.host, g.path or "", g.method or ""))
+                  key=lambda g: (g.host, g.path or "", g.method or "",
+                                 g.overrides))
 
 
 def word(action, status):
@@ -76,7 +83,8 @@ def deciding(policy, group):
         if sole is None:
             return PER_REQUEST, ()
         return word(sole.action, sole.status), (sole,)
-    d = policy.decide(group.method, group.host, group.path)
+    d = policy.decide(group.method, group.host, group.path,
+                      group.overrides)
     return word(d.action, d.status), (d.rule,) + (
         (d.rule_split,) if d.rule_split else ())
 
@@ -105,12 +113,12 @@ def _own(group, name):
 
 
 def draft(policy, all_groups, narrow=None):
-    """The draft's text, and its lines as (action, method, host, path)
-    words, which a line left alone repeats. `narrow` is a host or
-    pattern the draft is limited to."""
+    """The draft's text, and its lines as ((action, method, host, path)
+    words, overrides), which a line left alone repeats. `narrow` is a
+    host or pattern the draft is limited to."""
     shown = [g for g in all_groups
              if narrow is None or host_matches(narrow, g.host)]
-    rows, folded = [], defaultdict(list)
+    rows, folded, original = [], defaultdict(list), set()
     by_rule = defaultdict(list)
     for g in shown:
         action, names = decided(policy, g)
@@ -128,7 +136,10 @@ def draft(policy, all_groups, narrow=None):
             continue
         action, rules = deciding(policy, g)
         by = _by(g, rules) if rules else "each request"
+        if g.overrides:
+            by = f"{_OVERRIDE}{','.join(g.overrides)}  {by}".rstrip()
         rows.append(((action, *g.fields), g.n, by))
+        original.add(((action, *g.fields), g.overrides))
     # The header's `# ` is the action column's, so a line's words sit
     # under their headings.
     heads = ("# " + _HEADER[0],) + _HEADER[1:4]
@@ -157,7 +168,10 @@ def draft(policy, all_groups, narrow=None):
     lines.append("# block's status (202), or splice; - is *.")
     lines.append("# A rule written here is keyless: a credential is given")
     lines.append("# with moathut allow --credential or network-policy.")
-    return "\n".join(lines) + "\n", {r[0] for r in rows}
+    if any(g.overrides for g in shown if g in keep):
+        lines.append("# A line with override= is decided with those methods")
+        lines.append("# too, but writes a rule for the method as sent alone.")
+    return "\n".join(lines) + "\n", original
 
 
 def _rule_of(words, all_groups):
@@ -187,7 +201,7 @@ def _covers(rule, group):
 def written(doc, text, original, all_groups):
     """The document with the rules the edited draft `text` spells, or
     None if it spells none; ValueError naming a line refused. `original`
-    is the draft's own lines' words."""
+    is the draft's own lines' words and overrides."""
     rules = {}
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
@@ -198,8 +212,12 @@ def written(doc, text, original, all_groups):
             raise ValueError(
                 f"line {number}: {stripped!r} is not ACTION METHOD HOST "
                 f"PATH")
+        # A group with overrides shares its words with the group without.
+        named = (tuple(words[5].removeprefix(_OVERRIDE).split(","))
+                 if len(words) > 5 and words[5].startswith(_OVERRIDE)
+                 else ())
         words = tuple(words[:4])
-        if words in original:
+        if (words, named) in original:
             continue
         try:
             rule = _rule_of(words, all_groups)
@@ -253,7 +271,8 @@ def outcome(policy, group, forwarded=False):
         if sole.action != "allow":
             return f"blocked {sole.status}"
         return _allowed(sole.credential)
-    d = policy.decide(group.method, group.host, group.path)
+    d = policy.decide(group.method, group.host, group.path,
+                      group.overrides)
     if d.blocked:
         return f"blocked {d.status}"
     if d.action == "splice" and not forwarded:
@@ -280,7 +299,10 @@ def replay(before, after, all_groups):
             if was != now:
                 where = ("http://" if forwarded else "") + g.host + (
                     g.path or "")
-                changed.append((n, g.method or "-", where, was, now))
+                method = (g.method or "-") + (
+                    f" override={','.join(g.overrides)}" if g.overrides
+                    else "")
+                changed.append((n, method, where, was, now))
     return sorted(changed, key=lambda c: (-c[0], c[2], c[1]))
 
 

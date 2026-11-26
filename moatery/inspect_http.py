@@ -156,7 +156,7 @@ def serve_request(insp, client, conn, where, upstreams, first, rec, *,
     # Read once: a reload between two of its questions would answer them
     # from two documents.
     policy = insp.policy
-    decision = policy.decide(req.method, req.host, req.path)
+    decision = policy.decide(req.method, req.host, req.path, req.overrides)
     rec.request(req)
     rec.set(rule=decision.rule.name,
             rule_split=decision.rule_split and decision.rule_split.name)

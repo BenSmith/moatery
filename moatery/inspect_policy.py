@@ -26,6 +26,7 @@ from .inspect_document import (
     inspect_policy_digest,
     loosen_path,
     matching_rules,
+    method_readings,
     normalize_hostname,
     parse_default,
     parse_rules,
@@ -45,9 +46,10 @@ def readings(path):
 class Decision(NamedTuple):
     """What happens to one request, and which rules said so.
 
-    `action` is the deciding rule's, or "block" where a path's readings
-    disagree. `rule` decided the path as written and `rule_split`, where
-    another rule did, another of its readings (`readings`). `reason` is a
+    `action` is the deciding rule's, or "block" where a request's
+    readings disagree. `rule` decided the method as sent and the path as
+    written, and `rule_split`, where another rule did, another pair of
+    their readings (`method_readings`, `readings`). `reason` is a
     block's drop reason. `credential` is the host's, for an allowed
     request to a brokered host, which goes to the broker; `keyed` is
     whether the broker attaches it, which only a rule naming it says.
@@ -110,21 +112,26 @@ class Policy(NamedTuple):
                 return credential
         return None
 
-    def decide(self, method: str, host: str, path: str) -> Decision:
+    def decide(self, method: str, host: str, path: str,
+               overrides=()) -> Decision:
         """What happens to one request: an uppercase method, a normalised
-        name, and a normalised path without its query.
+        name, a normalised path without its query, and the methods its
+        overrides name (method_overrides).
 
-        Each reading of the path is decided by its most specific rule, or
-        `default`. Readings decided differently, by action, status or
-        credential, are blocked, since the origin chooses between them. An
-        allowed request to a brokered name goes to the broker, keyed only
-        where the deciding rule names the credential.
+        Each reading of the method (method_readings) is crossed with each
+        reading of the path, and each pair is decided by its most specific
+        rule, or `default`. Pairs decided differently, by action, status
+        or credential, are blocked, since the origin chooses between them.
+        An allowed request to a brokered name goes to the broker, keyed
+        only where the deciding rule names the credential.
         """
-        decided = [self._deciding(method, host, reading, loose)
-                   for reading, loose in readings(path)]
+        decided = []
+        for reading, loose in readings(path):
+            decided += self.deciding_methods(
+                method, host, reading, loose, overrides).values()
         rule = decided[0]
-        # Every reading against the first: one that decides alike by
-        # another rule says nothing of the readings after it.
+        # Every pair against the first: one that decides alike by another
+        # rule says nothing of the pairs after it.
         split = next((r for r in decided[1:] if r.said != rule.said), None)
         if split is not None:
             return Decision("block", 403, rule, split, DROP_READINGS_SPLIT,
@@ -136,6 +143,22 @@ class Policy(NamedTuple):
         credential = self.credential_for(host)
         return Decision(rule.action, None, rule, split, None, credential,
                         rule.credential is not None)
+
+    def deciding_methods(self, method, host, path, loose=False,
+                         overrides=()) -> dict:
+        """The rule deciding each method reading of one path reading, as
+        sent first.
+
+        The GET a HEAD reads as is left out where a HEAD rule decides the
+        HEAD and ranks level with or above the rule deciding the GET by
+        host, then path (head_decides), the order every rule ranks in.
+        """
+        by = {m: self._deciding(m, host, path, loose)
+              for m in method_readings(method, overrides)}
+        if ("GET" in by and "GET" not in (method,) + tuple(overrides)
+                and head_decides(by["HEAD"], by["GET"], loose)):
+            del by["GET"]
+        return by
 
     def _deciding(self, method, host, path, loose=False):
         found = matching_rules(self.rules, method, host, path, loose)
@@ -197,6 +220,14 @@ class Policy(NamedTuple):
             if any(r.whole_host for r in rules):
                 return False
         return self.default.action != "block"
+
+
+def head_decides(head, get, loose=False) -> bool:
+    """Whether the rule deciding a HEAD decides it alone, outranking the
+    rule deciding the GET it reads as: it names HEAD, and ranks level
+    with or above it by host, then path (`Rule.ranked`)."""
+    return (not head.default and head.method == "HEAD"
+            and head.ranked(loose)[:2] >= get.ranked(loose)[:2])
 
 
 def _said(rule):

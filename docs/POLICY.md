@@ -325,12 +325,13 @@ A rule matches a path in its normalised form, but an origin may serve
 one resource under more than one path. So `decide` asks about each
 reading an origin might take, and where two are decided differently, by
 action, by status or by credential, the request is blocked, 403, with
-the reason
-`path readings decided differently`. The record names the rule that
-decided the path as written (`rule`) and one that decided another
-reading otherwise (`rule_split`). Where every reading falls to one rule,
-or to rules that decide alike, that decision stands. `moathut explain`
-shows each reading that matters, and the rules matching it.
+the reason `readings decided differently`. A method has readings too
+("A method's readings"), and each is asked with each of the path's.
+The record names the rule that decided the request as written (`rule`)
+and one that decided another reading otherwise (`rule_split`). Where
+every reading falls to one rule, or to rules that decide alike, that
+decision stands. `moathut explain` shows each reading that matters, and
+the rules matching it.
 
 ### Encoded slashes
 
@@ -381,6 +382,60 @@ writes from the record. Two rules for one host whose paths differ but
 loosen alike (`/x` and `/X`, `/x` and `/x/`) are refused when they
 decide differently and their methods overlap (one method, or `*` beside
 any), since neither would say what happens to a request to either.
+
+## A method's readings
+
+An origin may run another handler than the method names. Many route
+HEAD to the GET handler and run it, side effects included, and many
+take the method to run from the request itself. So a request's method
+readings are:
+
+1. the method as sent;
+2. each value, uppercased, of every `X-HTTP-Method-Override`,
+   `X-HTTP-Method` and `X-Method-Override` header (each comma-separated
+   element), and of every `_method` in the query, percent-decoded. A
+   header's name is read with `_` as `-`, as a CGI-style server does,
+   and the query is split on `;` as well as `&`, its keys read as PHP
+   reads them: leading spaces dropped, and a space, `.` or `[` read as
+   `_`, so `.method` and `[method` are `_method`;
+3. GET, for any reading that is HEAD, unless a HEAD rule decides it
+   (below).
+
+A value that is not an HTTP token, or more than four methods named, is
+refused, 400, with the reason `unreadable request`. Each method reading
+is asked with each of the path's readings, and two decided differently
+block the request, as for a path. Readings that agree change nothing:
+HEAD where GET is allowed is served, and so is an override naming a
+method allowed too. Beside `DELETE h /repo/* block` and
+`* h /repo/* allow`, a POST to `/repo/x` carrying `X-HTTP-Method-Override: DELETE`,
+or sent as `/repo/x?_method=delete`, is blocked as readings decided
+differently; one naming PUT is allowed. The record lists the override
+values (`method_override`).
+
+A HEAD rule decides HEAD alone where it ranks level with or above the
+rule deciding the GET reading by host, then path, in the order of
+"Which rule decides". An exception for HEAD on the GET rule's host is
+written as narrowly as its path; one for a name beneath a pattern
+outranks the pattern's rules, as any rule for the name does:
+
+```
+GET  h    /admin/*  block
+HEAD h    /admin/*  allow    HEAD h/admin/x: allowed by its own rule
+
+GET  h    /admin/*  block
+HEAD h    *         allow    HEAD h/admin/x: blocked, readings split
+
+GET  *.h  /admin/*  block
+HEAD a.h  *         allow    HEAD a.h/admin/x: allowed by its own rule
+```
+
+A rule of `*` methods, or `default`, is not a HEAD rule. An override has
+no such exception: no rule names a POST carrying a DELETE override.
+
+The list of headers is closed, and `_method` in a form body (Rails' and
+Laravel's HTML forms) is not read, since the inspector does not read
+bodies. A request filter ("Request filters") can refuse one for a host
+whose origin honours it.
 
 ## Upgrades
 

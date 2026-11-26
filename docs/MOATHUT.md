@@ -54,7 +54,7 @@ moathut create NAME (--network-policy FILE | --like HUT)
 moathut enter NAME [--root] [--preserve-fds N] [-- COMMAND...]
 moathut cp SRC... DEST
 moathut log NAME [--refused]
-moathut explain NAME HOST [--method M] [--path P]
+moathut explain NAME HOST [--method M] [--path P] [--override M]...
 moathut allow NAME HOST [--method M]... [--path P]... [--credential ID]
 moathut block NAME HOST [--method M]... [--path P]... [--status N]
 moathut rules NAME [HOST]
@@ -200,8 +200,10 @@ rules would have done to it before they apply.
 - **log** follows the hut's record, one line per request or refused
   connection, from its last twenty, and on into the next file when it is
   rotated. A line ends with `rule=`, the rule that decided it, and
-  `rule_split=` where another decided another reading of its path
-  ([POLICY.md](POLICY.md), "A path's readings"):
+  `rule_split=` where another decided another reading of its path or
+  its method ([POLICY.md](POLICY.md), "A path's readings" and "A
+  method's readings"), and `override=` with the methods its override
+  headers and `_method` named:
 
   ```
   2026-09-30T01:02:03.456Z  allowed 200  GET     forge.local/ben/customs.git/info/refs  rule=* forge.local /ben/customs.git/*
@@ -210,7 +212,8 @@ rules would have done to it before they apply.
 
   With `--refused` it prints instead the lines, in the record and the
   rotated ones it keeps, whose decision is `blocked`, counted by host
-  and reason, with the method and path of a request a rule blocked; and
+  and reason, with the method and path of a request a rule blocked
+  (and `override=` with what it named); and
   the responder's `unlisted_names`, the names the workload asked for
   that no rule names. Both leave out what the policy lets through now: a
   request a rule blocked is asked of the policy's `decide` again, and a
@@ -257,7 +260,14 @@ rules would have done to it before they apply.
 
   A path holding an encoded slash is shown read both ways, and a loose
   reading where its rules differ, each with its own rules
-  ([POLICY.md](POLICY.md), "A path's readings"). A spliced host's request is decided over http alone, since
+  ([POLICY.md](POLICY.md), "A path's readings"). `--override M`,
+  repeatable, sends the request with an `X-HTTP-Method-Override: M`
+  header each, and each method reading is shown with its own rules
+  (`request     POST /repo/x overriding as DELETE`); a HEAD is shown
+  with its GET reading, or with `GET not consulted: decided by its own
+  HEAD rule`, or `HEAD rule outranked by GET rule`
+  ([POLICY.md](POLICY.md), "A method's readings"). A spliced host's
+  request is decided over http alone, since
   its https is never read. A filtered host's request is allowed subject
   to its filter, whose answer depends on the body. It answers with the
   inspector's own loaders, parser and `Policy`, from the documents on
@@ -315,7 +325,8 @@ rules would have done to it before they apply.
 ### moathut rules
 
 `moathut rules NAME [HOST]` reads every record file the hut keeps,
-groups their lines by method, host and path, and opens the groups in
+groups their lines by method, host, path and the methods a line's
+override headers and `_method` named, and opens the groups in
 `$VISUAL`, `$EDITOR` or `vi`, one line each, as `network-policy` opens
 the document:
 
@@ -332,9 +343,13 @@ block     GET     resources.jetbrains.com             /storage/fus/config/v4/FUS
 - A line's action and its `decided by` are what the policy does now,
   asked of the inspector's own `decide`, not what the record says was
   done. `decided by` is blank where the rule that decides is the line's
-  own; where another decides another reading of its path, its name
-  follows. A keyed rule shows `credential=ID` after its name, or alone
-  on the rule's own line.
+  own; where another decides another reading of its path or its
+  method, its name follows. A keyed rule shows `credential=ID` after
+  its name, or alone on the rule's own line.
+- A group with overrides shows them after `n`, before `decided by`
+  (`override=DELETE`), and is decided with them, so `POST /repo/x`
+  shows twice where some of its requests named DELETE. Its line, edited,
+  writes a rule for the method as sent, as the draft's last lines say.
 - The action is `allow`, `block` (a 403), the status of a block with
   another (`202`), or `splice`. `-` is `*`.
 - A connection's line, with a host alone (a splice, a close, a bump),
