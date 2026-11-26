@@ -77,13 +77,14 @@ class Counters:
         with self._lock:
             self.lists = lists
 
-    def record_hello(self, hello, on_a_list: bool) -> None:
-        """What one readable ClientHello offered. `on_a_list` is the
-        decision already taken, not matched again."""
+    def record_hello(self, hello, allowable: bool) -> None:
+        """What one readable ClientHello offered. `allowable`, whether a
+        request to its name could be allowed, is asked by the caller, not
+        here again."""
         with self._lock:
             for name in dict.fromkeys(hello.alpn):
                 self.alpn_offered.add(name)
-            if TLS_EXT_ECH in hello.extensions and not on_a_list:
+            if TLS_EXT_ECH in hello.extensions and not allowable:
                 self.ech_alarm += 1
 
     def record_note(self, kind: str) -> None:

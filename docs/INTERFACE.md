@@ -76,7 +76,7 @@ lists.request_filters       the request filters as loaded, with spliced
 record_failures             records the request log could not take
 bumped                      refusals answered inside terminated TLS
 ech.seen                    hellos with the ECH extension
-ech.alarm                   of those, to a name no rule names
+ech.alarm                   of those, to a name nothing could allow
 mint.mints                  mint.* only under tls "inspect"
 mint.hits
 mint.denied_mints

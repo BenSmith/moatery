@@ -85,7 +85,7 @@ def serve_tls(insp, conn, where):
                   mode="terminate")
         return
     host = normalize_hostname(hello.server_name)
-    insp.counters.record_hello(hello, policy.listed(host))
+    insp.counters.record_hello(hello, policy.may_allow(host))
     # Under `tls = "splice"` every rule is of a whole name, so one always
     # decides; under inspect a splice rule is the one way to be spliced.
     sole = policy.sole(host)

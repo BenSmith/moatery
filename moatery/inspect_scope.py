@@ -24,16 +24,13 @@ class Inspection:
     def __init__(self, policy=None, *, out=None, minter=None,
                  record_path=None, broker_endpoint=None):
         self.out = out if out is not None else sys.stdout
-        # An empty policy is a legal configuration and NOT a default: the
-        # entrypoint will not construct a Listener without one. The fallback
-        # exists so the tests that only exercise the shape need not invent a
-        # policy: a `default` block and no rules. `splice`, NOT TLS_DEFAULT.
-        # This fallback is a test
-        # convenience, and the product default terminates -- which needs a CA,
-        # a minter and a state directory none of the shape tests have. Naming
-        # the weaker mode here is the honest version of that: a Listener built
-        # with no policy is explicitly not exercising the default, rather than
-        # exercising it with half its machinery missing.
+        # A test convenience, never a product default: the entrypoint will
+        # not construct a Listener without a loaded policy, and no document
+        # loads without stating its `default`. The tests that only exercise
+        # the shape get a `default` block and no rules, under `splice`, NOT
+        # TLS_DEFAULT: the product default terminates, which needs a CA, a
+        # minter and a state directory none of the shape tests have, so a
+        # Listener built with no policy is explicitly not exercising it.
         self.policy = policy if policy is not None else Policy(
             tls="splice", default=parse_default({"action": "block"},
                                                 "splice"))

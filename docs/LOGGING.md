@@ -209,7 +209,7 @@ program may rely on. Those most read by hand:
 - `per_host`: for the refusals an operator fixes by naming a host, which
   hosts. Bounded, with the totals exact in `per_host_totals`.
 - `notes`, `alpn_offered`, and `ech.seen` and `ech.alarm`: `ech.alarm`
-  counts ECH on a hello to a name no rule names.
+  counts ECH on a hello to a name no request could be allowed to.
 - `record_failures`: lines the record lost. Not zero means the record
   is incomplete.
 - `policy_digest` and `lists`: the policy this process enforces, which
@@ -234,10 +234,11 @@ what it was answered:
 Only A and AAAA are answered; every other type gets an empty answer.
 Its status file counts what it answered. `unlisted` counts the queries
 for names no rule names, a rule for `*` not counting, with the first
-twenty in `unlisted_names`. A
-rising `unlisted` is evidence that something is trying, never that
-anything left: nothing is asked onward. Some are only lookups a tool
-made and did not need.
+twenty in `unlisted_names`. Under a block `default`, a rising
+`unlisted` is evidence that something is trying, never that anything
+left: nothing is asked onward. Some are only lookups a tool made and
+did not need. Under an allow `default` it counts the names reached on
+`default` alone, the ones `moathut rules` would write rules for.
 
 `https` counts the HTTPS and SVCB queries. A client asks one to learn
 whether a host offers HTTP/3 or ECH, and the empty answer tells it

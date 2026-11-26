@@ -1344,6 +1344,20 @@ class TestRecordReading(unittest.TestCase):
             (1, "-", "not TLS", ""),
             (1, "api.y", DROP_BLOCKED, "POST /p")])
 
+    def test_a_connection_blocked_where_requests_are_decided_one_by_one(self):
+        """A name with no rule deciding all of it has no `sole`: its
+        ClientHello block still stands while no request to it could be
+        allowed, and goes once one could."""
+        policy = _policy(self, "GET shut.example /x block",
+                         "POST shut.example /y block",
+                         "GET open.example /x allow")
+        docs = [_line(host="shut.example", decision="blocked",
+                      reason=DROP_BLOCKED, rule="* shut.example *"),
+                _line(host="open.example", decision="blocked",
+                      reason=DROP_BLOCKED, rule="* open.example *")]
+        self.assertEqual(record.refusals(docs, policy), [
+            (1, "shut.example", DROP_BLOCKED, "")])
+
     def test_a_split_or_an_unnamed_key_still_made(self):
         policy = _policy(self, "* a.example /a/* allow",
                          "* *.b.example * allow",
@@ -1375,6 +1389,17 @@ class TestRecordReading(unittest.TestCase):
             "a.example": 2, "pypi.org": 1, "b.example": 5}}))
         self.assertEqual(record.unlisted(status, policy),
                          [(5, "b.example"), (2, "a.example")])
+
+    def test_a_name_asked_for_is_left_out_once_it_could_be_allowed(self):
+        """Refusals only: under an allow `default` a name no rule names is
+        let through, and a name only a rule blocks is still refused."""
+        policy = _policy(self, "* shut.example * block", default="allow")
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        status = tmp / "resolve-status.json"
+        status.write_text(json.dumps({"unlisted_names": {
+            "a.example": 2, "shut.example": 1}}))
+        self.assertEqual(record.unlisted(status, policy),
+                         [(1, "shut.example")])
 
     def test_follow_shows_the_last_lines_then_new_ones_and_rotations(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))

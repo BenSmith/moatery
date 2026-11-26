@@ -246,9 +246,10 @@ What remains:
   forwarder, and the drop chain accepts port 53 for the programs alone.
 - The responder counts, in its status file, the queries for names no
   rule in the inspector's policy names (`unlisted`, and the first
-  twenty such names). Every one is answered like any other, so the
-  count is evidence that something is encoding data into names, never
-  that anything left.
+  twenty such names). Every one is answered like any other, so under
+  a block `default` the count is evidence that something is encoding
+  data into names, never that anything left. Under an allow `default`
+  it is the names reached on `default` alone.
 - A name in the workload's hosts file is never asked. Every placement
   creates the container or pod with `--hosts-file image`; podman
   otherwise seeds the file from the host's, which answers a name with

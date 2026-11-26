@@ -211,9 +211,6 @@ def _said(rule):
 
 DOCUMENT_KEYS = ("tls", "default", "rules", "credentials",
                  "internal_expected")
-# The keys of the document rules replaced. Named, so a document still
-# written in them is told what it is now rather than that they are unknown.
-RETIRED_KEYS = ("hosts", "policy", "splice")
 
 
 def load_policy(path):
@@ -241,13 +238,6 @@ def load_policy(path):
 def policy_from_document(doc):
     """A Policy from a parsed document, or ValueError: load_policy's whole
     reading but the file and its digest."""
-    retired = [k for k in RETIRED_KEYS if k in doc]
-    if retired:
-        raise ValueError(
-            f"the document has {', '.join(map(repr, retired))}: a policy "
-            f"is now a 'default' and a list of 'rules', each saying what "
-            f"happens to one method, host and path. docs/POLICY.md says "
-            f"how to write them")
     # A misspelt key would otherwise read as absent.
     unknown = sorted(set(doc) - set(DOCUMENT_KEYS))
     if unknown:

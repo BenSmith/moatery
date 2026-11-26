@@ -273,9 +273,8 @@ class TestTheInspectorBehindTheLauncher(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.policy = os.path.join(self.dir, "policy.json")
         with open(self.policy, "w") as fh:
-            json.dump({"tls": "splice", "hosts": [],
-                       "internal_expected": [],
-                       "splice": [], "policy": []}, fh)
+            json.dump({"tls": "splice", "default": {"action": "block"},
+                       "internal_expected": []}, fh)
         self.status = os.path.join(self.dir, "status.json")
         self.record = os.path.join(self.dir, "record.jsonl")
 
@@ -322,7 +321,7 @@ print(s.recv(4096).split(b"\\r\\n")[0].decode())
                          "the lookup read a table the caller is not in")
         with open(self.record) as fh:
             lines = [json.loads(ln) for ln in fh]
-        self.assertEqual([r["decision"] for r in lines], ["drop"])
+        self.assertEqual([r["decision"] for r in lines], ["blocked"])
 
 
 
@@ -338,7 +337,9 @@ class TestTheResponderBehindTheLauncher(unittest.TestCase):
         policy = os.path.join(d, "policy.json")
         status = os.path.join(d, "status.json")
         with open(policy, "w") as fh:
-            json.dump({"hosts": ["listed.example"]}, fh)
+            json.dump({"default": {"action": "block"},
+                       "rules": [{"method": "*", "host": "listed.example",
+                                  "path": "*", "action": "allow"}]}, fh)
         responder = subprocess.Popen(
             [sys.executable, str(LAUNCHER), "--pid", str(pid), "--resolver",
              "--", sys.executable, str(RESOLVER), "--name", "t",

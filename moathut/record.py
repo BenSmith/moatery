@@ -172,7 +172,8 @@ def refusals(docs, policy):
     the method and path of a request a rule blocked, and empty for every
     other reason. A rule's block is asked of the policy on disk again:
     a request by `decide`, a connection blocked at its ClientHello by
-    `sole`."""
+    `sole`, or by `may_allow` where its requests are decided one by
+    one."""
     counts = Counter()
     for doc in docs:
         if doc.get("decision") != "blocked":
@@ -189,7 +190,10 @@ def refusals(docs, policy):
                 request = f"{method} {path}"
             else:
                 sole = policy.sole(host)
-                if sole is None or sole.action != "block":
+                if sole is None:
+                    if policy.may_allow(host):
+                        continue
+                elif sole.action != "block":
                     continue
         counts[(host or "-", reason, request)] += 1
     return sorted(((n, *key) for key, n in counts.items()),
@@ -198,8 +202,8 @@ def refusals(docs, policy):
 
 def unlisted(status_path, policy):
     """The names the responder was asked for that no rule named, with
-    their counts, less those a rule names now; empty if it has written
-    no status."""
+    their counts, less those a request could now be allowed to
+    (`may_allow`); empty if it has written no status."""
     try:
         doc = json.loads(status_path.read_text())
     except (OSError, ValueError):
@@ -208,5 +212,5 @@ def unlisted(status_path, policy):
     if not isinstance(names, dict):
         return []
     return sorted(((n, name) for name, n in names.items()
-                   if isinstance(n, int) and not policy.listed(name)),
+                   if isinstance(n, int) and not policy.may_allow(name)),
                   key=lambda row: (-row[0], row[1]))

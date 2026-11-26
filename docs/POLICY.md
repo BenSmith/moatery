@@ -144,8 +144,10 @@ name's own rules do not match falls to the pattern, so `* api.github.com
 it outranks.
 
 A request no rule matches takes `default`. A name is on a list, for
-the responder's `unlisted` and the ECH alarm, when a rule whose host is
-not `*` matches it: `*` names no one, and neither does `default`.
+the responder's `unlisted`, when a rule whose host is not `*` matches
+it: `*` names no one, and neither does `default`. Under an allow
+`default`, then, `unlisted` holds the names reached on `default` alone.
+The ECH alarm is for a name no request could be allowed to.
 
 ### At the ClientHello
 

@@ -451,6 +451,9 @@ def rule_host(value) -> str:
         raise ValueError(f"host {value!r} is not a host name or pattern")
     host = normalize_hostname(value)
     if host == "*":
+        # `*.` loses its dot as a root dot would, and is then every host.
+        if value.strip() != "*":
+            raise ValueError(f"host {value!r}: a *. is followed by a name")
         return host
     name = host[2:] if host.startswith("*.") else host
     if "*" in name:

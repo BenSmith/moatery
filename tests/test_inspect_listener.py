@@ -1101,19 +1101,18 @@ class TestPolicyRefusals(unittest.TestCase):
         guess."""
         self._refused({"tls": "inspect", "rules": []}, "'default'")
 
-    def test_the_retired_keys_are_refused_pointing_at_rules(self):
-        """A document still written in `hosts`, `policy` or `splice` is told
-        what the document is, before it is told any key is unknown: read as
-        absent, each would leave a policy that allows nothing it lists."""
+    def test_a_key_the_document_does_not_take_is_refused(self):
+        """Refused with the keys it does take, never read as absent: a
+        list under another key would leave a policy that allows nothing
+        it lists."""
         for key, value in (("hosts", ["a.example"]),
-                           ("policy", [{"host": "a.example",
-                                        "methods": ["*"], "paths": ["*"]}]),
-                           ("splice", ["a.example"])):
+                           ("splice", ["a.example"]),
+                           ("comment", "x")):
             with self.subTest(key=key):
-                message = self._refused(
-                    {"tls": "inspect", key: value, "comment": "x"},
-                    repr(key), "'rules'", "POLICY.md")
-                self.assertNotIn("'comment'", message)
+                self._refused(
+                    {"tls": "inspect", "default": {"action": "block"},
+                     key: value},
+                    repr(key), "default, rules")
 
     def test_internal_expected_holding_a_non_string_is_refused(self):
         for bad in (443, None, "", "  ", ["a.example"]):
@@ -4055,8 +4054,8 @@ class TestEchTripwire(unittest.TestCase):
 
     Capability is dominated by GREASE and moves the moment an ECH-capable
     client is installed in the guest. The alarm is the pair -- extension
-    present AND the name no rule names. Counting only the first is how a
-    tripwire ends up permanently lit and therefore ignored.
+    present AND a name nothing could allow. Counting only the first is how
+    a tripwire ends up permanently lit and therefore ignored.
     """
 
     def _listener(self, hosts, policy=None):
@@ -4094,13 +4093,16 @@ class TestEchTripwire(unittest.TestCase):
             _ech_extension(), server_name="denied.example"))
         self.assertEqual(listener.status()["ech"], {"seen": 1, "alarm": 1})
 
-    def test_a_name_only_default_or_a_star_rule_allows_is_on_no_list(self):
-        """`*` names no one, and neither does an open `default`: a hut open
-        to everything still has an alarm, lit by ECH to any name its rules
-        never wrote down. A pattern does name the names under it."""
-        for open_, alarm in ((make_policy(default="allow"), 2),
-                             (make_policy("* * * allow"), 2),
-                             (make_policy("* *.example * allow"), 1)):
+    def test_the_alarm_is_for_a_name_nothing_could_allow(self):
+        """An allowed name is never the alarm, however it is allowed: an
+        open `default`, a `*` rule or a pattern. Only a name no request
+        could be allowed to (may_allow) lights it."""
+        for open_, alarm in ((make_policy(default="allow"), 0),
+                             (make_policy("* * * allow"), 0),
+                             (make_policy("* *.example * allow"), 1),
+                             (make_policy("GET *.example /x allow",
+                                          "* denied.test * block",
+                                          default="allow"), 1)):
             with self.subTest(policy=open_.summary), \
                     unittest.mock.patch.object(inspect_tls,
                                                "_serve_tls_inspect"):

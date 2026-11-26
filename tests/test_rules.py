@@ -272,6 +272,17 @@ class TestReadingARule(unittest.TestCase):
                     rule_host(bad)
                 self.assertIn("empty label", str(caught.exception))
 
+    def test_a_leading_star_with_no_name_after_it(self):
+        """`*.` normalises as a name with a root dot, to `*`: taken, it
+        would be a rule for every host where one name's was meant."""
+        for bad in ("*.", " *. ", "*.\t"):
+            with self.subTest(host=bad):
+                with self.assertRaises(ValueError) as caught:
+                    rule_host(bad)
+                self.assertIn("followed by a name", str(caught.exception))
+        self.assertEqual(rule_host(" * "), "*")
+        self.assertEqual(rule_host("*.a.com."), "*.a.com")
+
     def test_no_host(self):
         for bad in ("", "  ", None, 3):
             with self.subTest(host=bad):

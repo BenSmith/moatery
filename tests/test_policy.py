@@ -29,22 +29,14 @@ def refused(doc):
 
 class TestLoading(unittest.TestCase):
 
-    def test_the_retired_keys_say_what_a_document_is(self):
-        for key in ("hosts", "policy", "splice"):
-            with self.subTest(key=key):
-                message = refused({key: [], "default": {"action": "block"}})
-                self.assertIn(repr(key), message)
-                self.assertIn("'rules'", message)
-                self.assertIn("POLICY.md", message)
-
-    def test_a_retired_key_is_named_before_an_unknown_one(self):
-        message = refused({"hosts": [], "hots": []})
-        self.assertIn("'hosts'", message)
-        self.assertNotIn("'hots'", message)
-
     def test_an_unknown_key(self):
-        message = refused({"default": {"action": "block"}, "rule": []})
-        self.assertIn("'rule'", message)
+        """Named, with the keys the document takes, so a misspelt one is
+        not read as absent."""
+        for key in ("rule", "hosts", "splice"):
+            with self.subTest(key=key):
+                message = refused({"default": {"action": "block"}, key: []})
+                self.assertIn(repr(key), message)
+                self.assertIn("default, rules", message)
 
     def test_a_missing_default(self):
         self.assertIn("'default' is missing", refused({"rules": []}))
