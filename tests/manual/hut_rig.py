@@ -119,8 +119,9 @@ THE ROWS
             `nft flush ruleset`, and the rules stay; the pasta serving
             the hut has the arguments podman gives a stock pod's.
   seccomp   a probe whose calls each take an argument the kernel
-            rejects: in a stock container every one reaches the kernel,
-            a vsock with an upper bit in its family among them; in the
+            rejects: in a stock container every one reaches the kernel
+            but a vsock, and one with an upper bit in its family too
+            where podman's default compares the whole register; in the
             hut, the profile refuses the user, and root in a privileged
             exec, a namespace, a mount, ptrace, the keyring, a vsock
             however written, an RDS, an SCTP and an xfrm socket,
@@ -766,8 +767,9 @@ SECCOMP_REFUSED = {
     "socket netlink sock_diag": "ENOSYS", "socket rds": "ENOSYS",
     "socket inet sctp": "ENOSYS", "socket netlink xfrm": "ENOSYS",
     "ioctl TIOCSETD": "ENOSYS", "ioctl TIOCSETD, upper bit": "ENOSYS"}
-# What the kernel answers them with, under podman's default profile; a
-# vsock is refused by it, but not one with an upper bit set.
+# What the kernel answers them with, under podman's default profile,
+# which refuses a vsock, and one with an upper bit set only where it
+# masks the family (vsock_masked).
 SECCOMP_KERNEL = {
     "clone NEWUSER": "EINVAL", "clone NEWNET": "EINVAL",
     "unshare NEWUSER": "EINVAL", "clone3": "EINVAL", "setns": "EBADF",
@@ -1644,6 +1646,16 @@ def allowed_outright(doc, held):
     return names
 
 
+def vsock_masked(doc):
+    """Whether doc refuses a vsock by the family's low 32 bits, as the
+    kernel reads it, and so whatever the upper half holds."""
+    return any(
+        entry["action"] == "SCMP_ACT_ERRNO" and "socket" in entry["names"]
+        and {"index": 0, "op": "SCMP_CMP_MASKED_EQ", "value": 0xFFFFFFFF,
+             "valueTwo": 40} in entry.get("args", ())
+        for entry in doc["syscalls"])
+
+
 def seccomp_drift():
     """Where the host's default and strict differ beyond what strict
     narrows and widens. A report, not a row: it compares two files, and
@@ -1678,14 +1690,24 @@ def seccomp_rows():
     reached = (ACCEPTED_AVC, VSOCK_AVC)
     stock = stock_probe()
     upper = stock.get("vsock, upper bit")
+    try:
+        masked = vsock_masked(json.loads(Path(PODMAN_SECCOMP).read_text()))
+    except (OSError, ValueError, KeyError, TypeError):
+        masked = None
     filter_row(
         "seccomp: under podman's default, every call the probe makes "
-        "reaches the kernel, a vsock with an upper bit set among them",
-        not differing(stock, {**SECCOMP_KERNEL, **SECCOMP_ALLOWED})
+        "reaches the kernel but a vsock, and a vsock with an upper bit "
+        + ("set is refused too, as the default masks the family"
+           if masked else "set reaches it, as the default does not mask "
+           "the family"),
+        masked is not None
+        and not differing(stock, {**SECCOMP_KERNEL, **SECCOMP_ALLOWED})
         and stock.get("vsock") == "EPERM"
-        and upper not in (None, "EPERM", "ENOSYS"),
+        and (upper == "EPERM" if masked
+             else upper not in (None, "EPERM", "ENOSYS")),
         f"differing: {differing(stock, SECCOMP_KERNEL)}; vsock "
-        f"{stock.get('vsock')}, with an upper bit {upper}", reached)
+        f"{stock.get('vsock')}, with an upper bit {upper}; the default "
+        f"masks the family: {masked}", reached)
     bare = stock_probe("--security-opt", "seccomp=unconfined")
     filter_row(
         "seccomp: with no filter, io_uring and a handle open, which "
