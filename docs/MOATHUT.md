@@ -626,9 +626,11 @@ Refusing ptrace narrows the kernel a hut reaches. It does not keep the
 hut's processes from one another: they share a user, and
 `/proc/PID/mem` is a file, not a call the filter sees.
 
-podman's default refuses a vsock by comparing the whole register, while
-the kernel reads the family as an int, so a family with an upper bit
-set gets a vsock under it. `strict` allows families by masked blocks
+The kernel reads a socket's family as an int. podman's default in
+containers-common 0.67.2 (Fedora 44) refuses a vsock by comparing the
+whole register, so a family with an upper bit set gets a vsock under
+it; 0.70.0 (Fedora 45) masks the family to its low half and refuses
+that one too. `strict` allows families by masked blocks
 that keep the upper half, and a vsock by none. moathut/seccomp.py says
 which of libseccomp's readings the rules are shaped around.
 
