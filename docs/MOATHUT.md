@@ -511,6 +511,7 @@ For hut NAME, credential ID:
 | podman's override for the pod | `~/.config/moatery/hut/NAME/containers.conf` |
 | seccomp profile | `~/.config/moatery/hut/NAME/seccomp.json` |
 | request filters | `~/.config/moatery/hut/NAME/request-filters.json` |
+| the responder's answer for the hut's own name | `~/.config/moatery/hut/NAME/resolve-static.json` |
 | CA, certificates, status files, the namespace's name | `~/.local/state/moatery/hut/NAME/` |
 | record | `~/.local/state/log/moatery/hut/NAME/requests.log`, and `.1` to `.4.gz` |
 | the hut's home | `~/.local/share/moatery/hut/NAME/home/` |

@@ -101,6 +101,10 @@ class Hut(NamedTuple):
         return self.config / "policy.json"
 
     @property
+    def resolve_static(self):
+        return self.config / "resolve-static.json"
+
+    @property
     def request_filters(self):
         return self.config / "request-filters.json"
 

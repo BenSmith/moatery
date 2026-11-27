@@ -215,7 +215,7 @@ Network=ns:%t/{NETNS_DIR}/{hut.name}
 DNS={DNS}
 UserNS=keep-id
 ExitPolicy=continue
-PodmanArgs=--hosts-file=image --share-parent=false{_pod_level(settings)}
+PodmanArgs={_hosts(settings)} --share-parent=false{_pod_level(settings)}
 
 [Service]
 Environment={_quoted(f"CONTAINERS_CONF_OVERRIDE={hut.containers_conf}")}
@@ -228,6 +228,20 @@ def _wants(hut, settings, *more):
         return ""
     units = (hut.inspect_service, hut.resolve_service, *more)
     return f"Wants={' '.join(units)}\n"
+
+
+def _hosts(settings):
+    """podman seeds a pod's hosts file from the host's, and even from the
+    image's it adds host.containers.internal and the pod's own name,
+    which an inspected hut would then look up without asking its
+    responder. The responder answers the pod's name instead."""
+    return "--no-hosts" if settings.inspected else "--hosts-file=image"
+
+
+def resolve_static(hut):
+    """The pod's hostname is the hut's name. Loopback, since a hut
+    publishes no port."""
+    return json.dumps({hut.name: ["127.0.0.1"]}) + "\n"
 
 
 def _pod_level(settings):
@@ -394,6 +408,7 @@ def resolve_argv(hut, settings):
             "--resolver", "--", *_program(settings, "moat-resolve"),
             "--name", hut.name, "--address", ANSWER,
             "--policy", str(hut.policy),
+            "--static", str(hut.resolve_static),
             "--status", str(hut.resolve_status)]
 
 

@@ -18,6 +18,7 @@ on the proving host as an ordinary user, from a checkout:
                                     [--without-autostart]
                                     [--uninspected-ruled] [--cp-unguarded]
                                     [--rm-unguarded] [--unhardened]
+                                    [--image-hosts]
                                     [--unfiltered] [--undrained]
                                     [--without-method-readings]
                                     [--restarts N]
@@ -70,6 +71,10 @@ go of a killed holder's namespace and its word of units left running.
 
 With --unhardened, moathut writes the listeners' and the broker's units
 with none of their hardening, by a sitecustomize that empties it.
+
+With --image-hosts, moathut gives the inspected pod the image's hosts
+file, as an uninspected one has, and its responder no static map, by a
+sitecustomize; podman then writes its own names into the file.
 
 The stub is on the host's 127.0.0.1, which the pod cannot reach, so
 anything the stub answers came by the inspector's dial. The provider is
@@ -503,7 +508,7 @@ UNIT_FILES = (UNITS / NETNS_SERVICE, QUADLET / f"{UNIT}.pod",
               UNITS / RESOLVE_SERVICE, UNITS / BROKER_SERVICE,
               UNITS / ROTATE_SERVICE, UNITS / ROTATE_TIMER)
 WRITTEN_WITH = (CONFIG / "prompt.sh", CONFIG / "containers.conf",
-                CONFIG / "seccomp.json")
+                CONFIG / "seccomp.json", CONFIG / "resolve-static.json")
 LAID_OUT = (CONFIG / "policy.json", CONFIG / "bundle.pem", *WRITTEN_WITH,
             ca_cert_path(STATE), LOGS, HUT_HOME, HUT_HOME / ".bashrc",
             HUT_HOME / ".bash_profile", *UNIT_FILES)
@@ -595,6 +600,7 @@ CP_OUT = RIG / "hut-cp-out"
 CP_UNGUARDED = RIG / "hut-cp-unguarded"
 RM_UNGUARDED = RIG / "hut-rm-unguarded"
 UNHARDENED = RIG / "hut-unhardened"
+IMAGE_HOSTS = RIG / "hut-image-hosts"
 CP_SENDING = RIG / "hut-cp-sending-tar"
 CP_STEERED = RIG / "hut-cp-steered"
 PLANTED = ".moatery-rig-planted"
@@ -868,6 +874,20 @@ UNHARDENED_SCRIPT = """\
 from moathut import units
 
 units.LISTENER_HARDENING = units.BROKER_HARDENING = ""
+"""
+
+IMAGE_HOSTS_SCRIPT = """\
+# written by tests/manual/hut_rig.py: --image-hosts. moathut gives the
+# inspected pod the image's hosts file, and its responder no static map.
+from moathut import units
+
+units._hosts = lambda settings: "--hosts-file=image"
+_argv = units.resolve_argv
+def _unmapped(hut, settings):
+    argv = _argv(hut, settings)
+    at = argv.index("--static")
+    return argv[:at] + argv[at + 2:]
+units.resolve_argv = _unmapped
 """
 
 SENDING_TAR = f"""\
@@ -1801,6 +1821,61 @@ def home_rows(tag):
         HOSTS_MARK in host and HOSTS_MARK not in inside,
         f"the line on the host: {HOSTS_MARK in host}; in the hut: "
         f"{HOSTS_MARK in inside}")
+    named = [ln.split()[1:] for ln in inside.splitlines()
+             if ln.split() and not ln.startswith("#")]
+    podmans = {"host.containers.internal", "host.docker.internal", HUT}
+    row("hosts: podman's own names are not in the hut's hosts file",
+        not podmans & {n for names in named for n in names},
+        f"names in the hut's hosts file: {named}")
+    # glibc's myhostname module may answer the hostname before DNS, with
+    # the interface's address; either answer must be one the hut has.
+    bound = exec_in(["python3", "-c", SELF_BIND]).stdout.strip()
+    row("hosts: the hut's own name resolves to an address it can bind",
+        bound.startswith("bound ") and riglib.ANSWER not in bound,
+        f"{HUT}: {bound!r}")
+    resolver = next((ln.split()[1] for ln in
+                     exec_in(["cat", "/etc/resolv.conf"]).stdout.splitlines()
+                     if ln.startswith("nameserver")), "169.254.1.1")
+    before = _static_count(_status_now())
+    asked = time.time()
+    mapped = exec_in(["python3", "-c", riglib.DNS_LOOKUP, resolver, HUT,
+                      "A", "udp"]).stdout.strip()
+    host_internal = exec_in(["getent", "ahostsv4",
+                             "host.containers.internal"]).stdout.split()[:1]
+    say("hosts: waiting for the responder's next status write")
+    after = riglib.await_status(RESOLVE_STATUS.read_text, asked) or {}
+    row("hosts: the responder answers the hut's name from its static map",
+        mapped == "127.0.0.1" and _static_count(after) > before,
+        f"A {HUT} to {resolver}: {mapped!r}; queries.static {before} -> "
+        f"{_static_count(after)}")
+    counted = after.get("unlisted_names", {})
+    row("hosts: host.containers.internal is the responder's, and unlisted",
+        host_internal == [riglib.ANSWER]
+        and "host.containers.internal" in counted,
+        f"-> {host_internal}; unlisted_names={counted}")
+
+
+SELF_BIND = r"""
+import socket
+a = socket.gethostbyname(socket.gethostname())
+s = socket.socket()
+try:
+    s.bind((a, 0))
+    print("bound", a)
+except OSError as exc:
+    print(type(exc).__name__, a)
+"""
+
+
+def _status_now():
+    try:
+        return json.loads(RESOLVE_STATUS.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _static_count(status):
+    return status.get("queries", {}).get("static", 0)
 
 
 def cp_rows(tag, unguarded):
@@ -3817,7 +3892,7 @@ def clear_leftovers():
     for path in (FILTERS, FILTERS_EDITOR):
         path.unlink(missing_ok=True)
     for path in (NFT_FAILS, NFT_LOADS_NOTHING, CP_OUT, CP_UNGUARDED,
-                 RM_UNGUARDED, UNHARDENED, CP_STEERED):
+                 RM_UNGUARDED, UNHARDENED, IMAGE_HOSTS, CP_STEERED):
         shutil.rmtree(path, ignore_errors=True)
     for path in (CP_SOURCE, CP_VICTIM, CP_SENDING):
         path.unlink(missing_ok=True)
@@ -3906,6 +3981,8 @@ def material():
     (RM_UNGUARDED / "sitecustomize.py").write_text(RM_UNGUARDED_SCRIPT)
     UNHARDENED.mkdir(parents=True, exist_ok=True)
     (UNHARDENED / "sitecustomize.py").write_text(UNHARDENED_SCRIPT)
+    IMAGE_HOSTS.mkdir(parents=True, exist_ok=True)
+    (IMAGE_HOSTS / "sitecustomize.py").write_text(IMAGE_HOSTS_SCRIPT)
     CP_SENDING.write_text(SENDING_TAR)
     for directory, body in ((NFT_FAILS, "echo 'hut_rig: nft fails, as "
                                         "asked' >&2\nexit 1\n"),
@@ -3939,7 +4016,7 @@ def teardown(keep):
                      FILTER_DIR, UNFILTERED,
                      UNDRAINED, LOGGED_DIR, TWIN_LOGS, OPEN_LOGS,
                      NFT_FAILS, NFT_LOADS_NOTHING, CP_OUT, CP_UNGUARDED,
-                     RM_UNGUARDED, UNHARDENED, CP_STEERED):
+                     RM_UNGUARDED, UNHARDENED, IMAGE_HOSTS, CP_STEERED):
             shutil.rmtree(path, ignore_errors=True)
         for path in (CP_SOURCE, CP_VICTIM, CP_SENDING):
             path.unlink(missing_ok=True)
@@ -4007,6 +4084,11 @@ def main():
                     help="write the listeners' and the broker's units with "
                          "none of their hardening; hardening's rows must go "
                          "red")
+    ap.add_argument("--image-hosts", action="store_true",
+                    help="give the inspected pod the image's hosts file "
+                         "and its responder no static map; hosts' rows that "
+                         "podman's names are not in it and that the "
+                         "responder answers them must go red")
     ap.add_argument("--unfiltered", action="store_true",
                     help="give the inspector a sitecustomize that finds "
                          "no request filter for any host; filter's rows "
@@ -4049,6 +4131,10 @@ def main():
             str(UNHARDENED), TOOL_ENV.get("PYTHONPATH"))))
         say("  the listeners' and the broker's units are written "
             "unhardened, as asked")
+    if args.image_hosts:
+        TOOL_ENV["PYTHONPATH"] = ":".join(filter(None, (
+            str(IMAGE_HOSTS), TOOL_ENV.get("PYTHONPATH"))))
+        say("  the pod is given the image's hosts file, as asked")
     # Only the broker holds it; the stub answers 200 to it alone.
     secret = "sk-real-" + os.urandom(12).hex()
     try:
@@ -4122,6 +4208,10 @@ def main():
     if args.unhardened:
         expected.append(
             "--unhardened: hardening's four rows are expected red")
+    if args.image_hosts:
+        expected.append(
+            "--image-hosts: hosts' three rows on podman's names and the "
+            "static map are expected red")
     if args.unfiltered:
         expected.append(
             "--unfiltered: filter's /rewrite, /refuse, /crash, /probe, "

@@ -254,10 +254,13 @@ What remains:
   a block `default` the count is evidence that something is encoding
   data into names, never that anything left. Under an allow `default`
   it is the names reached on `default` alone.
-- A name in the workload's hosts file is never asked. Every placement
-  creates the container or pod with `--hosts-file image`; podman
-  otherwise seeds the file from the host's, which answers a name with
-  the host's address for it.
+- A name in the workload's hosts file is never asked. podman seeds the
+  file from the host's unless told `--hosts-file image`, and even then
+  adds `host.containers.internal`, `host.docker.internal` and the
+  container's or pod's own name. The placements here pass
+  `--hosts-file image`; moathut's inspected pod passes `--no-hosts`
+  instead, and the responder answers the hut's name, its hostname,
+  with loopback from a `--static` map.
 
 ## Private addresses: the host's job, not moatery's
 

@@ -39,6 +39,7 @@ from moatery.egress_record import (
 from moatery.inspect_document import INSPECT_DIGEST_KEY, inspect_policy_digest
 from moatery.inspect_document import RequestFilter, RequestFilters
 from moatery.inspect_policy import load_policy, policy_from_document
+from moatery.resolve_policy import load_static
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY
 from moathut import commands, document, netns, record, seccomp
 from moathut import rules as hut_rules
@@ -239,6 +240,10 @@ class TestUnits(unittest.TestCase):
                 for unit in _keys(text, key):
                     with self.subTest(file=path.name, key=key, unit=unit):
                         self.assertIn(unit, own)
+        # No responder to ask, so the image's hosts file stays.
+        args = _keys(units[self.hut.pod_file], "PodmanArgs")
+        self.assertIn("--hosts-file=image", args)
+        self.assertNotIn("--no-hosts", args)
         work = units[self.hut.container_file]
         self.assertFalse([v for v in _keys(work, "Volume")
                           if v.startswith(str(self.hut.bundle))])
@@ -341,7 +346,8 @@ class TestUnits(unittest.TestCase):
     def test_the_pod_has_no_cgroup_or_host_names_and_pastas_resolver(self):
         args = _keys(self.pod, "PodmanArgs")
         self.assertIn("--share-parent=false", args)
-        self.assertIn("--hosts-file=image", args)
+        self.assertIn("--no-hosts", args)
+        self.assertNotIn("--hosts-file", args)
         forwarded = netns.PASTA[netns.PASTA.index("--dns-forward") + 1]
         self.assertEqual(_keys(self.pod, "DNS"), [forwarded])
 
@@ -595,6 +601,8 @@ class TestUnits(unittest.TestCase):
         args = load_script("libexec/moat-resolve").parse_args(
             launched.command[2:])
         self.assertEqual(args.policy, str(self.hut.policy))
+        self.assertEqual(args.static, str(self.hut.resolve_static))
+        self.assertEqual(self.hut.resolve_static.parent, self.hut.config)
         self.assertEqual(args.address, ANSWER)
         self.assertFalse(ipaddress.ip_address(args.address).is_loopback)
 
@@ -2167,6 +2175,9 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(hut.policy.read_text(), self.policy.read_text())
         self.assertEqual(hut.policy.stat().st_mode & 0o777, 0o600)
         self.assertEqual(hut.bundle.read_text(), "HUT CA\nSYSTEM CAS\n")
+        # The pod has no hosts file, so its own name is the responder's.
+        self.assertEqual(load_static(hut.resolve_static),
+                         {hut.name: ["127.0.0.1"]})
         self.assertTrue(hut.home.is_dir())
         self.assertTrue((hut.home / "projects" / "p").is_dir())
         settings = Settings.from_json(hut.settings.read_text())
@@ -3180,7 +3191,8 @@ with mock.patch.object(cli, "unit_netns", held):
             self.assertNotIn(hut.pod_service, argv)
         self.assertEqual(sorted(p.name for p in hut.config.iterdir()),
                          ["bundle.pem", "containers.conf", "hut.json",
-                          "policy.json", "prompt.sh", "seccomp.json"])
+                          "policy.json", "prompt.sh", "resolve-static.json",
+                          "seccomp.json"])
 
     def test_allow_on_a_stopped_hut_applies_from_its_next_start(self):
         hut, _ = self._create()
@@ -3345,7 +3357,8 @@ with mock.patch.object(cli, "unit_netns", held):
             self.assertNotIn(".policy.json.new", str(host.calls))
         self.assertEqual(sorted(p.name for p in hut.config.iterdir()),
                          ["bundle.pem", "containers.conf", "hut.json",
-                          "policy.json", "prompt.sh", "seccomp.json"])
+                          "policy.json", "prompt.sh", "resolve-static.json",
+                          "seccomp.json"])
         failing = lambda argv: subprocess.CompletedProcess(argv, 1)
         with self.assertRaisesRegex(commands.HutError, "exited 1"):
             self._edit(failing)
@@ -3525,7 +3538,8 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(host.calls, [])
         self.assertEqual(sorted(p.name for p in hut.config.iterdir()),
                          ["bundle.pem", "containers.conf", "hut.json",
-                          "policy.json", "prompt.sh", "seccomp.json"])
+                          "policy.json", "prompt.sh", "resolve-static.json",
+                          "seccomp.json"])
 
     def test_rules_reopens_a_draft_that_does_not_load(self):
         """A rule for requests never seen, a line too short to read, two
@@ -3661,7 +3675,8 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(hut.policy.read_text(), before)
         self.assertEqual(sorted(p.name for p in hut.config.iterdir()),
                          ["bundle.pem", "containers.conf", "hut.json",
-                          "policy.json", "prompt.sh", "seccomp.json"])
+                          "policy.json", "prompt.sh", "resolve-static.json",
+                          "seccomp.json"])
 
     def test_network_policy_writes_nothing_over_a_policy_changed_meanwhile(
             self):
@@ -3850,6 +3865,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertIsNone(settings.trust_path)
         self.assertFalse(hut.policy.exists())
         self.assertFalse(hut.bundle.exists())
+        self.assertFalse(hut.resolve_static.exists())
         self.assertEqual({p for p in hut.unit_files if p.exists()},
                          {hut.netns_file, hut.pod_file, hut.container_file})
         self.assertIn(["podman", "image", "exists", "img"], host.calls)

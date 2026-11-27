@@ -42,7 +42,8 @@ from .paths import Hut, huts_root, credentials_root, described, sealed, \
     shares_root, valid_name
 from .process import CommandFailed, run
 from .units import (CA_VARIABLES, MARK_PATH, PROMPT_PATH, Settings,
-                    containers_conf, interpreter, prompt, render)
+                    containers_conf, interpreter, prompt, render,
+                    resolve_static)
 
 DEFAULT_IMAGE = "registry.fedoraproject.org/fedora-toolbox:45"
 DEFAULT_LIBEXEC = "/usr/libexec/moatery"
@@ -204,6 +205,8 @@ def _written(hut, settings, broker):
     written = {**render(hut, settings, broker),
                hut.prompt: prompt(hut, settings.inspected),
                hut.containers_conf: containers_conf(hut)}
+    if settings.inspected:
+        written[hut.resolve_static] = resolve_static(hut)
     if settings.seccomp is not None:
         try:
             written[hut.seccomp] = seccomp.render(settings.seccomp)

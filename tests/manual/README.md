@@ -359,6 +359,7 @@ python3 tests/manual/hut_rig.py --unfiltered        # must go red
 python3 tests/manual/hut_rig.py --undrained         # must go red
 python3 tests/manual/hut_rig.py --keyed-everywhere  # must go red
 python3 tests/manual/hut_rig.py --unhardened        # must go red
+python3 tests/manual/hut_rig.py --image-hosts       # must go red
 python3 tests/manual/hut_rig.py --keep              # leave the hut
 python3 tests/manual/hut_rig.py --restarts 10       # more restarts of each
 ```
@@ -398,6 +399,9 @@ The break flags change the fixture so:
   `rm`'s lock, second stop and letting go;
 - `--unhardened`: the listeners' and the broker's units are written
   with none of their hardening;
+- `--image-hosts`: the inspected pod is given the image's hosts file,
+  into which podman writes its own names, and its responder no static
+  map;
 - `--unfiltered`: the inspector's interpreter finds no request filter
   for any host;
 - `--undrained`: the inspector's refusals read no body;
@@ -459,7 +463,13 @@ apart, long enough for an `allow` to land in it.
   user's own home is not in the hut, a file the hut writes is in its
   home on the host, and the directories between the home and a mount in
   it are the user's. A `:ro` mount is at its DST, read-only. The host's
-  hosts file is not the hut's.
+  hosts file is not the hut's, and neither are podman's own names:
+  `host.containers.internal`, `host.docker.internal` and the hut's
+  name are not in its hosts file. The hut's own name resolves to an
+  address it can bind (glibc's myhostname may answer before DNS); asked
+  of the responder, it is 127.0.0.1 from the static map
+  (`queries.static` grows). `host.containers.internal` gets the
+  inspector's address and is counted in `unlisted_names`.
 - **network.** riglib's DNS rows, the silent drop, quic, and TCP 22
   dropped. The brokered host and the unlisted one, as the user and as
   root by sudo, and a refused request with a body read before the 403.
