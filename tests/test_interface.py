@@ -89,6 +89,22 @@ class TestPublishedInterface(unittest.TestCase):
                                     f"{module}.{name} is published and "
                                     f"not defined")
 
+    def test_the_policy_members_named_are_defined(self):
+        """The prose names the Policy and Decision members a program may
+        use; each is in the prose and defined."""
+        from moatery.inspect_policy import Decision, Policy
+        prose = INTERFACE.read_text().split("## Imported names\n", 1)[1]
+        prose = prose.split("\n## ", 1)[0]
+        for cls, members in (
+                (Policy, ("tls", "rules", "default", "credentials",
+                          "decide", "may_allow", "sole")),
+                (Decision, ("action", "status", "rule", "rule_split",
+                            "reason", "credential", "keyed"))):
+            for member in members:
+                with self.subTest(cls=cls.__name__, member=member):
+                    self.assertIn(f"`{member}`", prose)
+                    self.assertTrue(hasattr(cls, member))
+
 
 class TestPublishedStatusPaths(unittest.TestCase):
     """The file a terminating inspector writes, read back as JSON, has

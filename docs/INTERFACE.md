@@ -25,21 +25,31 @@ moatery.egress_plane      CLEARTEXT PLANES TLS
 moatery.egress_record     DROP_BLOCKED DROP_BROKER_UNREACHABLE
                           DROP_MISDIRECTED DROP_MISDIRECTED_LISTED
                           DROP_NOT_HTTP
-                          DROP_NOT_HTTP_POLICY DROP_REASONS
+                          DROP_NOT_HTTP_POLICY DROP_READINGS_SPLIT
+                          DROP_REASONS
                           LOG_ID_FIELD LOG_REQ_FIELD
                           RECORD_DECISIONS RECORD_MODES
 moatery.egress_status     BoundedCounts OTHER_KEY STATUS_TOP_N
                           clear_status write_status
 moatery.inspect_document  INSPECT_DIGEST_KEY RULE_ACTIONS Rule
                           TLS_DEFAULT TLS_MODES
+                          host_matches
                           hostname_control_character hostname_match
                           inspect_policy_digest matching_rules
-                          normalize_hostname
+                          normalise_path normalize_hostname
+moatery.inspect_policy    Policy policy_from_document
 moatery.request_filter    REQUEST_FILTERS_DIGEST_KEY
                           load_request_filters
 moatery.sd_listen         NotSocketActivated
                           inherited_listening_sockets
 ```
+
+`policy_from_document` loads a policy document as the inspector does,
+and raises `ValueError` for one the inspector would refuse. Of the
+`Policy` it returns, a program may use `tls`, `rules`, `default`,
+`credentials`, `decide`, `may_allow` and `sole`. Of the `Decision` that
+`decide` returns, it may read `action`, `status`, `rule`, `rule_split`,
+`reason`, `credential` and `keyed`.
 
 Some of these are unused inside moatery (`clear_status`, `leaf_dir`,
 `denial_dir`); they are here for such a program and are not dead code.
