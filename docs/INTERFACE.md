@@ -81,6 +81,7 @@ caller_unresolved           connections whose caller was not named
 credentialed                requests the broker was told to key
 credential_unauthorized     of those, answered 401 or 403
 per_credential              {credential: count}, bounded
+lists.default               the default as loaded, its action and a block's status
 lists.rules                 the rules as loaded, a block's status, a credential
 lists.credentials           {host: credential}, from the keyed rules
 lists.request_filters       the request filters as loaded, with spliced
@@ -96,6 +97,8 @@ mint.throttled
 mint.failed
 mint.working_set
 mint.denials
+mint.ca.sha256              the CA's fingerprint, null if unreadable
+mint.ca.not_after           the CA's notAfter, epoch seconds, null if unreadable
 ```
 
 A key may be added; one of these is not renamed or removed without a
