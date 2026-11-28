@@ -35,7 +35,7 @@ from tests.test_quadlet_example import _ruleset
 
 from moatery.egress_record import (
     DROP_BLOCKED, DROP_FILTER_REFUSED, DROP_MISDIRECTED,
-    DROP_READINGS_SPLIT,
+    DROP_READINGS_SPLIT, DROP_SPLICED_SINCE,
 )
 from moatery.inspect_document import INSPECT_DIGEST_KEY, inspect_policy_digest
 from moatery.inspect_document import RequestFilter, RequestFilters
@@ -1548,6 +1548,14 @@ class TestRecordReading(unittest.TestCase):
                       rule="* a.example *", rule_split="* a.example /a/*")]
         self.assertEqual(record.refusals(docs, policy), [
             (1, "a.example", DROP_FILTER_REFUSED, ())])
+
+    def test_a_request_sent_to_dial_again_is_no_refusal(self):
+        """A 421 for a name a splice rule loaded since the session began
+        now decides: the guest dials again, and that dial is spliced."""
+        policy = _policy(self, "* a.example * splice")
+        docs = [_line(host="a.example", method="GET", path="/",
+                      decision="blocked", reason=DROP_SPLICED_SINCE)]
+        self.assertEqual(record.refusals(docs, policy), [])
 
     def test_lines_written_before_rules_are_skipped(self):
         """Their reasons name lists no policy has, so whether the policy

@@ -222,7 +222,9 @@ rules would have done to it before they apply.
   that no rule names. Both leave out what the policy lets through now: a
   request a rule blocked is asked of the policy's `decide` again, and a
   connection blocked at its ClientHello of its `sole`, the rule that
-  decides every request to the name.
+  decides every request to the name. A request answered 421 because a
+  splice rule loaded since its session began now decides its name is
+  left out too: the workload dials again, and that dial is spliced.
 - **explain** says what the hut's policy and request filters do with
   HOST: every rule whose host matches it, most specific first, then
   `default`; whether a rule whose host is not `*` names it, which is
