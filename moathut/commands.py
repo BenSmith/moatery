@@ -1141,7 +1141,10 @@ def allow(name, host, *, methods, paths, credential=None, dirs,
         if doc is None:
             return None
         applied = _put(hut, settings, doc, dirs, runner, pause)
-    if credential is None:
+    held = before.get("rules") or []
+    if credential is None and any("credential" not in table
+                                  for table in doc["rules"]
+                                  if table not in held):
         applied = applied._replace(
             keyless=policy_from_document(doc).credential_for(host))
     return applied

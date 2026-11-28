@@ -3126,6 +3126,23 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertIsNone(applied)
         self.assertEqual(hut.policy.read_text(), before)
 
+    def test_an_allow_whose_rules_all_keep_their_key_is_not_keyless(self):
+        """A path with an encoded slash is written both ways, its other
+        reading keyed as the rule it is written over is: nothing it
+        wrote goes without the key, so nothing says it does."""
+        self._add()
+        slashed = self.policy.with_name("slashed.json")
+        slashed.write_text(_document("GET api.x /a%2Fb allow credential=k"))
+        hut, _ = self._create(policy=slashed)
+        applied = commands.allow(
+            "agent", "api.x", methods=["GET"], paths=["/a%2Fb"],
+            dirs=self.dirs, runner=FakeHost(self.home, dirs=self.dirs,
+                                            listener_state="inactive"))
+        self.assertEqual(applied, commands.Applied(False))
+        self.assertIn({"method": "GET", "host": "api.x", "path": "/a/b",
+                       "action": "allow", "credential": "k"},
+                      json.loads(hut.policy.read_text())["rules"])
+
     def test_create_refuses_a_credential_sent_where_it_was_not_added_for(
             self):
         self._add()
