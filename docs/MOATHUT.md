@@ -94,7 +94,9 @@ the git, Python, ssh client and manual pages `fedora:45` leaves out.
   shares at DST, read-only with `:ro`. Without DST it is at SRC with
   its links resolved, and one under the home is at the same place
   under `$HOME`, so `~/src` is `~/src` in the hut where `/home` is a
-  link, as on an ostree host.
+  link, as on an ostree host. `create` warns of a mount another hut
+  shares under another network policy, or none, unless both are
+  read-only ("What is not closed", below).
 - `--network-policy none`: a hut with no network policy ("A hut with
   no network policy", above).
 - `--seccomp`: the workload's seccomp profile ("Seccomp", below):
@@ -856,7 +858,24 @@ What stays open, and is warned about:
   can share them, and so can any container the user runs. Podman draws
   an ordinary container's level from the same pairs of categories as a
   hut's, without knowing a stopped hut's: the chance of one drawn twice
-  is one in 523776.
+  is one in 523776. Two huts sharing a mount share what is in it, so
+  what one hut's workload leaves there the other's can send where its
+  own policy lets it; `create` warns of one shared under another
+  policy, or none, that either hut may write.
+- A socket in a mount is reached by its path, around the namespace,
+  and a read-only mount does not stop a connect. SELinux decides it,
+  when the hut connects, by the type of the process serving it: a hut
+  (`container_t`) is refused the user's own processes (`unconfined_t`:
+  a shell, a `systemd --user` service, an agent such as ssh-agent),
+  whenever the socket appeared, and podman's and the system bus's
+  sockets. MCS does not narrow it: the check on the server has no
+  category constraint, and a mount's files are `s0`. So a hut connects
+  to another hut's socket in a mount they share, to any container run
+  with `--security-opt label=disable` (`spc_t`, as toolbox runs one),
+  and to the few services every domain may: systemd-resolved, sssd,
+  gssproxy and syslog. Without SELinux enforcing it connects to every
+  socket in its mounts; `create` and every start of a hut with a mount
+  warn of a host not enforcing (`/sys/fs/selinux/enforce`).
 - A container run by hand from the hut's image is not the hut: podman
   gives it a network of its own, without the rules. An interactive shell
   in one that mounts the hut's prompt and mark warns; one that mounts

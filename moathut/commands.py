@@ -74,6 +74,10 @@ chmod 0440 /etc/sudoers.d/moathut
 
 PASSED_THROUGH = ("TERM", "COLORTERM", "LANG")
 
+# "1" while the host enforces SELinux, which alone keeps a hut from
+# connecting to the sockets the user's own processes serve in its mounts.
+SELINUX_ENFORCE = Path("/sys/fs/selinux/enforce")
+
 # What a credential's variable may not be: the hut sets these itself.
 RESERVED = CA_VARIABLES + PASSED_THROUGH
 
@@ -144,6 +148,46 @@ def _huts(dirs):
 
 def _warn(message):
     print(f"moathut: {message}", file=sys.stderr)
+
+
+def _selinux_enforcing():
+    try:
+        return SELINUX_ENFORCE.read_text().strip() == "1"
+    except OSError:
+        return False
+
+
+def _unenforced(name, settings, warn):
+    if settings.mounts and not _selinux_enforcing():
+        warn(f"SELinux is not enforcing on this host, so hut {name} can "
+             "connect to every socket in its mounts, your own processes' "
+             "included")
+
+
+def _shared(name, mounts, policy, dirs):
+    """(hut, source) for each other hut under another network policy,
+    or none, sharing one of `mounts` that either may write: what one
+    hut's workload leaves there, the other's can send where its own
+    policy lets it. `policy` is the document's bytes, None for none."""
+    for other, settings in _huts(dirs):
+        if other.name == name:
+            continue
+        try:
+            theirs = (other.policy.read_bytes() if settings.inspected
+                      else None)
+        except OSError:
+            theirs = b""
+        if theirs == policy:
+            continue
+        for mount in mounts:
+            source = Path(mount.source)
+            if any((source == Path(m.source)
+                    or source.is_relative_to(m.source)
+                    or Path(m.source).is_relative_to(source))
+                   and not (mount.readonly and m.readonly)
+                   for m in settings.mounts):
+                yield other.name, settings.inspected, source
+                break
 
 
 def _program_env(environ, pythonpath):
@@ -296,7 +340,7 @@ def _own_profile(given, cwd):
 def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
            libexec, pythonpath, uid, gid, cwd, environ, autostart=False,
            dry_run=False, like=None, profile=None, request_filters=None,
-           runner=run):
+           runner=run, warn=_warn):
     """The hut; with dry_run, what would be written, path to text, and
     nothing is. A hut `like` another starts from its policy, image,
     mounts, seccomp profile and request filters: a policy, image,
@@ -374,6 +418,14 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
         except MountRefused as exc:
             raise HutError(f"{origin} {exc}") from None
     mounts = tuple(mount for mount, _ in inherited + given)
+    for other, policed, source in _shared(
+            name, mounts, Path(policy_path).read_bytes() if inspected
+            else None, dirs):
+        warn(f"hut {other} shares {source}, under "
+             + ("another network policy" if policed
+                else f"--network-policy {NO_POLICY}")
+             + ": what either hut's workload leaves there, the other's "
+               "can send where its own policy lets it")
     if filters is not None:
         roots = _hut_writable(dirs) | {Path(os.path.realpath(m.source))
                                        for m in mounts if not m.readonly}
@@ -386,6 +438,7 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
                         autostart=autostart, seccomp=profile,
                         level=_free_level(dirs), inspected=inspected,
                         filtered=filters is not None)
+    _unenforced(name, settings, warn)
     if dry_run:
         return {**_written(hut, settings, broker),
                 **({hut.seccomp: own} if own is not None else {}),
@@ -615,6 +668,7 @@ def _start(hut, settings, dirs, runner, warn):
     """The hut started if it is stopped, with its rules, its listeners
     and its broker, as enter and cp find it."""
     name = hut.name
+    _unenforced(name, settings, warn)
     if not _running(hut, runner):
         _refresh(hut, settings, dirs, runner)
     if hut.broker_file.exists() and _broker_state(hut, runner) != "active":

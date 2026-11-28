@@ -57,6 +57,18 @@ from moathut.units import (ALL_CAPABILITIES, ANSWER, BROKER_HARDENING,
                            containers_conf, interpreter, prompt, render)
 
 DESIGN = Path(REPO_ROOT) / "docs" / "DESIGN.md"
+
+
+def setUpModule():
+    """The host enforces SELinux, whatever this one does."""
+    tmp = tempfile.TemporaryDirectory()
+    enforce = Path(tmp.name) / "enforce"
+    enforce.write_text("1")
+    patch = mock.patch.object(commands, "SELINUX_ENFORCE", enforce)
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+    unittest.addModuleCleanup(tmp.cleanup)
+
 DEPENDENCIES = ("Wants", "Requires", "After", "BindsTo", "PartOf")
 TRUST = "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"
 
@@ -2500,6 +2512,79 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(twin.mounts, settings.mounts)
         self.assertFalse(twin.autostart)
         self.assertFalse((like.home / "notes").exists())
+
+    def test_a_host_not_enforcing_selinux_is_warned_of_for_a_mount(self):
+        """Only SELinux keeps a hut from a socket the user's own process
+        serves in a mount, whenever it appears; a hut with no mount
+        has none of the user's sockets to reach."""
+        for enforce in ("0\n", None):
+            with self.subTest(enforce=enforce), \
+                    tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "enforce"
+                if enforce is not None:
+                    path.write_text(enforce)
+                said = []
+                with mock.patch.object(commands, "SELINUX_ENFORCE", path):
+                    name = f"m{len(enforce or '')}"
+                    self._create(name, mounts=["projects/p"],
+                                 warn=said.append)
+                    self._create(f"{name}x", warn=said.append)
+                    commands.enter(name, ["id"], root=False, dirs=self.dirs,
+                                   cwd=self.home, environ=self.env,
+                                   isatty=False, runner=self._host(),
+                                   execvp=lambda f, a: None,
+                                   warn=said.append)
+                self.assertEqual(len(said), 2)
+                for line in said:
+                    self.assertIn(f"SELinux is not enforcing on this host, "
+                                  f"so hut {name} can connect", line)
+        said = []
+        self._create("on", mounts=["projects/p"], warn=said.append)
+        self.assertEqual(said, [])
+
+    def test_a_mount_shared_under_another_policy_is_warned_of(self):
+        """What one workload leaves there, the other can send where its
+        own policy lets it; under one policy, or with neither hut able
+        to write, nothing passes that either could not send itself."""
+        (self.home / "projects" / "p" / "sub").mkdir()
+        (self.home / "projects" / "q").mkdir()
+        other = self.policy.with_name("other.json")
+        other.write_text(_document("* example.org * allow"))
+        source = self.home / "projects" / "p"
+
+        def made(name, policy=None, mounts=("projects/p",)):
+            said = []
+            self._create(name, policy=policy, mounts=mounts,
+                         warn=said.append)
+            return said
+        self.assertEqual(made("agent"), [])
+        self.assertEqual(made("same"), [])
+        self.assertEqual(made("other", policy=other), [
+            f"hut agent shares {source}, under another network policy: "
+            "what either hut's workload leaves there, the other's can "
+            "send where its own policy lets it",
+            f"hut same shares {source}, under another network policy: "
+            "what either hut's workload leaves there, the other's can "
+            "send where its own policy lets it"])
+        said = made("open", policy=commands.NO_POLICY,
+                    mounts=("projects/p/sub:/s",))
+        self.assertEqual([line.split()[1] for line in said],
+                         ["agent", "other", "same"])
+        self.assertIn(f"hut agent shares {source / 'sub'}, under another "
+                      "network policy", said[0])
+        self.assertFalse(Settings.from_json(
+            Hut("open", self.dirs).settings.read_text()).inspected)
+        said = made("inside", mounts=("projects/p/sub:/s:ro",))
+        self.assertEqual([line.split()[1] for line in said],
+                         ["open", "other"])
+        self.assertIn(f"under --network-policy {commands.NO_POLICY}:",
+                      said[0])
+        self.assertEqual(made("reads", mounts=("projects/q:/q:ro",)), [])
+        self.assertEqual(made("reader", policy=other,
+                              mounts=("projects/q:/q:ro",)), [])
+        self.assertEqual([line.split()[1] for line in made(
+            "writer", policy=other, mounts=("projects/q:/q",))],
+            ["reads"])
 
     def test_what_is_given_replaces_or_joins_what_a_like_hut_has(self):
         (self.home / "projects" / "q").mkdir()
