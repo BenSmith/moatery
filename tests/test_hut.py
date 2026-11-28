@@ -34,7 +34,7 @@ from tests.policy_document import policy_document
 from tests.test_quadlet_example import _ruleset
 
 from moatery.egress_record import (
-    DROP_BLOCKED, DROP_MISDIRECTED,
+    DROP_BLOCKED, DROP_FILTER_REFUSED, DROP_MISDIRECTED,
     DROP_READINGS_SPLIT,
 )
 from moatery.inspect_document import INSPECT_DIGEST_KEY, inspect_policy_digest
@@ -1496,18 +1496,16 @@ class TestRecordReading(unittest.TestCase):
             (1, "a.example", DROP_READINGS_SPLIT,
              ("POST", "/r/x", ("DELETE",)))])
 
-    def test_a_split_is_asked_again_whatever_its_reason(self):
-        """`rule_split` names a split, so the policy can be asked whether
-        it still makes it, though its reason is spelt otherwise."""
-        policy = _policy(self, "* a.example /a/* allow")
+    def test_a_split_noted_on_a_request_refused_otherwise_stands(self):
+        """`rule_split` is written on every request whose readings two
+        rules decided, allowed ones too. A filter's refusal of one is not
+        the rules' decision, so the policy allowing it hides nothing."""
+        policy = _policy(self, "* a.example * allow")
         docs = [_line(host="a.example", method="GET", path="/a%2Fb",
-                      decision="blocked", reason="readings split",
-                      rule="default", rule_split="* a.example /a/*")]
+                      decision="blocked", reason=DROP_FILTER_REFUSED,
+                      rule="* a.example *", rule_split="* a.example /a/*")]
         self.assertEqual(record.refusals(docs, policy), [
-            (1, "a.example", "readings split",
-             ("GET", "/a%2Fb", ()))])
-        after = _policy(self, "* a.example * allow")
-        self.assertEqual(record.refusals(docs, after), [])
+            (1, "a.example", DROP_FILTER_REFUSED, ())])
 
     def test_lines_written_before_rules_are_skipped(self):
         """Their reasons name lists no policy has, so whether the policy

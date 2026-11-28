@@ -183,11 +183,10 @@ def refusals(docs, policy):
     """(count, host, reason, request) for each refusal in the record that
     the policy would still make, the most frequent first. `request` is
     (method, path, overrides) of a request a rule blocked, and () for
-    every other reason. A line naming `rule_split` is a
-    split, whatever its reason says. A rule's block is asked of the
-    policy on disk again: a request by `decide`, a connection blocked at
-    its ClientHello by `sole`, or by `may_allow` where its requests are
-    decided one by one."""
+    every other reason. A rule's block is asked of the policy on disk
+    again: a request by `decide`, a connection blocked at its ClientHello
+    by `sole`, or by `may_allow` where its requests are decided one by
+    one."""
     counts = Counter()
     for doc in docs:
         if doc.get("decision") != "blocked":
@@ -195,7 +194,7 @@ def refusals(docs, policy):
         host, reason = doc.get("host"), doc.get("reason") or "-"
         method, path = doc.get("method"), doc.get("path")
         request = ()
-        if reason in _DECIDED or doc.get("rule_split"):
+        if reason in _DECIDED:
             if not host:
                 continue
             if method and path is not None:
