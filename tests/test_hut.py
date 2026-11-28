@@ -1034,6 +1034,34 @@ class TestAllowDocument(unittest.TestCase):
         self.assertTrue(after.decide("POST", "api.x", "/v1/m").keyed)
         self.assertFalse(after.decide("POST", "api.x", "/v3").keyed)
 
+    def test_a_path_with_an_encoded_slash_is_allowed_both_ways(self):
+        """A request whose readings are decided differently is blocked, so
+        the rule for the other reading is written too: npm asks for a
+        scoped package with its slash encoded."""
+        doc, after = self._allow("registry.example", ["GET"],
+                                 ["/@types%2Fnode"])
+        self.assertEqual(self._rules(doc)[-2:], [
+            ("GET", "registry.example", "/@types%2Fnode", "allow"),
+            ("GET", "registry.example", "/@types/node", "allow")])
+        self.assertFalse(after.decide("GET", "registry.example",
+                                      "/@types%2Fnode").blocked)
+
+    def test_a_keyed_rules_other_reading_is_keyed_too(self):
+        """A keyless allow over a keyed rule keeps its key, and so does
+        every rule written for a reading it shares, in any order:
+        readings keyed differently block the request."""
+        doc = policy_document("POST api.x /v1/a%2Fb/c allow credential=k")
+        for paths in (["/v1/a%2Fb/c"], ["/v1/a/b/c", "/v1/a%2Fb/c"],
+                      ["/v1/a/b%2Fc", "/v1/a%2Fb/c"]):
+            with self.subTest(paths=paths):
+                written = document.allow(doc, self._load(doc), "api.x",
+                                         ["POST"], paths)
+                after = self._load(written)
+                for path in paths + ["/v1/a/b/c"]:
+                    d = after.decide("POST", "api.x", path)
+                    self.assertEqual((d.blocked, d.keyed), (False, True),
+                                     path)
+
     def test_under_tls_splice_it_says_to_write_a_splice(self):
         doc = policy_document("* pypi.org * splice", tls="splice")
         with self.assertRaisesRegex(document.RuleRefused, "splice rule"):
@@ -1080,6 +1108,15 @@ class TestBlockDocument(unittest.TestCase):
         self.assertEqual((d.action, d.status), ("block", 202))
         self.assertFalse(after.decide("GET", "pypi.org",
                                       "/legacy/x").blocked)
+
+    def test_a_path_with_an_encoded_slash_is_blocked_with_its_status(self):
+        """Its other reading is blocked alike: decided differently, the
+        request would be blocked 403, whatever status was asked."""
+        doc, after = self._block("pypi.org", ["POST"], ["/a%2Fb"], 202)
+        self.assertIn({"method": "POST", "host": "pypi.org", "path": "/a/b",
+                       "action": "block", "status": 202}, doc["rules"])
+        d = after.decide("POST", "pypi.org", "/a%2Fb")
+        self.assertEqual((d.action, d.status), ("block", 202))
 
     def test_a_pattern_and_403_unwritten(self):
         doc, after = self._block("*.Datadoghq.com")
@@ -1740,6 +1777,23 @@ class TestRulesDraft(unittest.TestCase):
         written = hut_rules.written(doc, "allow GET api.x /repos/*\n",
                                     original, groups)
         self.assertIn(doc["rules"][0], written["rules"])
+
+    def test_a_line_spelling_a_keyed_allow_keys_its_other_reading(self):
+        """The rule a line writes for its path's other reading takes the
+        key of the keyed allow it spells: readings keyed differently
+        block the request."""
+        doc = policy_document("GET api.x /a%2Fb/* allow credential=k",
+                              "* api.x * allow")
+        policy = policy_from_document(doc)
+        groups = self._groups((1, "GET", "api.x", "/a%2Fb/c"))
+        _, original = hut_rules.draft(policy, groups)
+        written = hut_rules.written(doc, "allow GET api.x /a%2Fb/*\n",
+                                    original, groups)
+        self.assertIn({"method": "GET", "host": "api.x", "path": "/a/b/*",
+                       "action": "allow", "credential": "k"},
+                      written["rules"])
+        d = policy_from_document(written).decide("GET", "api.x", "/a%2Fb/c")
+        self.assertEqual((d.blocked, d.keyed), (False, True))
 
     def test_a_prefix_ending_in_an_encoded_slash_is_refused_as_written(self):
         """Its other reading is no rule's path, so the refusal names the

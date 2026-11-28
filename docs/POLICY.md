@@ -349,8 +349,8 @@ path holding one has two readings, as sent and with each `%2F` read as
 sent is not under `/@types/`, and falls to `default`. A rule of every
 path for the host decides both, so npm, which asks for every scoped
 package this way, is best given one on its registry's host. A rule may
-hold `%2F` itself, which `moathut rules` writes with its other reading
-beside it.
+hold `%2F` itself, which `moathut allow`, `block` and `rules` write
+with the rule for its other reading beside it, saying the same.
 
 A path whose `%2F`, read as `/`, makes a dot or empty segment
 (`/v2/..%2Fadmin`, `/a%2F%2Fb`) is refused on every terminated host

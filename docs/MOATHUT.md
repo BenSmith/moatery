@@ -279,7 +279,10 @@ rules would have done to it before they apply.
   apply once it reloads.
 - **allow** writes an `allow` rule for HOST for each `--method` and
   `--path` given, `*` for the one not given, replacing a rule with the
-  same method, host and path. A path is exact or a prefix ending `/*`.
+  same method, host and path. A path is exact or a prefix ending `/*`;
+  one holding `%2F` is written with the rule for its other reading
+  too, saying the same, its key included ([POLICY.md](POLICY.md),
+  "Encoded slashes").
   It edits no other rule, so one broader than it still decides what it
   does not match ([POLICY.md](POLICY.md)). When
   every rule it would write is an `allow` already, it says the policy
@@ -380,8 +383,9 @@ credential is given only by `allow --credential` or `network-policy`; a
 line left alone keeps its rule, credential and all, as does a keyed
 allow a line spells again, and a keyed rule's own line changed to a
 block takes the key off. A line whose path holds `%2F` also writes
-the rule for its other reading. A line's rule may be another spelling
-of its path (`/X` for `/x/`), which its loose reading matches.
+the rule for its other reading, saying the same, its key included. A
+line's rule may be another spelling of its path (`/X` for `/x/`),
+which its loose reading matches.
 
 The draft is refused, and opened again, when a line has fewer than four
 words, spells a rule the loader refuses, spells a rule that matches no

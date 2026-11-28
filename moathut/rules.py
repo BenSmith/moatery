@@ -13,6 +13,7 @@ from moatery.inspect_document import (BLOCK_STATUS, host_matches,
                                       parse_rule, path_readings)
 from moatery.inspect_policy import readings
 
+from .document import kept_keys
 from .record import overrides as line_overrides
 
 # How many of one host's groups under one rule a draft shows; the rest
@@ -202,7 +203,7 @@ def written(doc, text, original, all_groups):
     """The document with the rules the edited draft `text` spells, or
     None if it spells none; ValueError naming a line refused. `original`
     is the draft's own lines' words and overrides."""
-    rules = {}
+    rules, pairs = {}, []
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -227,6 +228,7 @@ def written(doc, text, original, all_groups):
         split = path_readings(rule.path)[-1]
         if split != rule.path:
             made.append(rule._replace(path=split))
+        pairs.append([r[:3] for r in made])
         for r in made:
             held = rules.get(r[:3])
             if held is not None and held[1:] != (r.action, r.status):
@@ -238,7 +240,7 @@ def written(doc, text, original, all_groups):
     if not rules:
         return None
     doc = dict(doc)
-    tables, keys = [], {}
+    tables, keys, keyed = [], {}, set()
     for table in doc.get("rules") or []:
         try:
             rule = parse_rule(table)
@@ -248,14 +250,16 @@ def written(doc, text, original, all_groups):
         if rule[:3] not in rules:
             tables.append(table)
         elif rule.action == "allow" and rule.credential:
-            keys[rule[:3]] = rule.credential
+            keys[rule.host] = rule.credential
+            keyed.add(rule[:3])
+    kept = kept_keys(pairs, keyed)
     for (method, host, path), (_w, action, status) in rules.items():
         table = {"method": method, "host": host, "path": path,
                  "action": action}
         if action == "block" and status != BLOCK_STATUS:
             table["status"] = status
-        if action == "allow" and (method, host, path) in keys:
-            table["credential"] = keys[method, host, path]
+        if action == "allow" and (method, host, path) in kept:
+            table["credential"] = keys[host]
         tables.append(table)
     doc["rules"] = tables
     return doc

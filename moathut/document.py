@@ -2,7 +2,9 @@
 write into it.
 
 Each writes a rule for each method and path it is given, `*` for the one
-not given, replacing a rule with the same method, host and path. Which
+not given, replacing a rule with the same method, host and path; a path
+holding `%2F` with the rule for its other reading too, saying the same,
+since a request whose readings are decided differently is blocked. Which
 rule then decides a request is the document's ranking (POLICY.md, "Which
 rule decides"), so a rule written here never edits a broader one.
 """
@@ -12,7 +14,8 @@ import json
 from moatery.inspect_document import (BLOCK_STATUS, hostname_bad_character,
                                       hostname_empty_label,
                                       normalize_hostname, parse_rule,
-                                      rule_host, rule_method, rule_path)
+                                      path_readings, rule_host,
+                                      rule_method, rule_path)
 
 
 class RuleRefused(ValueError):
@@ -72,32 +75,43 @@ def _written(doc, policy, host, methods, paths, action, status=None,
         paths = list(dict.fromkeys(rule_path(p) for p in paths))
     except ValueError as exc:
         raise RuleRefused(str(exc)) from None
-    wanted = [(m, host, p) for m in methods or ["*"]
-              for p in paths or ["*"]]
+    pairs = [[(m, host, reading) for reading in path_readings(p)]
+             for m in methods or ["*"] for p in paths or ["*"]]
+    wanted = dict.fromkeys((key for pair in pairs for key in pair),
+                           (action, status, credential))
     held = {rule[:3]: rule.said for rule in policy.rules}
-
-    def said(key):
-        if action == "allow" and credential is None:
-            was = held.get(key)
-            if was is not None and was[0] == "allow":
-                return was
-        return (action, status, credential)
-
-    if all(held.get(key) == said(key) for key in wanted):
+    if action == "allow" and credential is None:
+        keyed_allows = {key for key, said in held.items()
+                        if said[0] == "allow" and said[2] is not None}
+        for key in kept_keys(pairs, keyed_allows):
+            wanted[key] = ("allow", None, policy.credential_for(host))
+    if all(held.get(key) == said for key, said in wanted.items()):
         return None
     doc = json.loads(json.dumps(doc))
     tables = [table for table in doc.get("rules") or []
               if _key(table) not in wanted]
-    for m, h, p in wanted:
+    for (m, h, p), (_action, _status, keyed) in wanted.items():
         table = {"method": m, "host": h, "path": p, "action": action}
         if status not in (None, BLOCK_STATUS):
             table["status"] = status
-        keyed = said((m, h, p))[2]
         if keyed is not None:
             table["credential"] = keyed
         tables.append(table)
     doc["rules"] = tables
     return doc
+
+
+def kept_keys(pairs, keyed):
+    """The rules of `pairs`, the rules written for each path, one per
+    reading, that a keyless allow keeps a key on: each in `keyed`, the
+    keyed allows it is written over, and every other reading of a path
+    one of them reads, since readings that say differently block the
+    request."""
+    kept = {key for pair in pairs for key in pair if key in keyed}
+    while grown := {key for pair in pairs if kept.intersection(pair)
+                    for key in pair} - kept:
+        kept |= grown
+    return kept
 
 
 def _key(table):
