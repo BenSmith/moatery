@@ -201,7 +201,11 @@ request the workload makes is decided by one of the document's rules,
 or by its `default` ([POLICY.md](POLICY.md), "Which rule decides").
 A hut whose rules are not yet trusted runs with `default` `allow`; its
 record then holds everything it sent, and `rules` shows what tighter
-rules would have done to it before they apply.
+rules would have done to it before they apply. Even then a host on the
+local network, or the host's own loopback, is reached only by a name
+the policy's `internal_expected` lists ([POLICY.md](POLICY.md),
+"`internal_expected`"), which `allow --internal` writes; any other is
+refused as an `internal destination`.
 
 - **log** follows the hut's record, one line per request or refused
   connection, from its last twenty, and on into the next file when it is
@@ -241,8 +245,8 @@ rules would have done to it before they apply.
   allowed, or its requests decided one by one, and then whether its
   origin is dialled); the credential its keyed rules name (and why the
   broker cannot attach it, if it cannot); the filter its
-  request bodies go through; and an `internal_expected` pattern naming
-  it:
+  request bodies go through; and whether `internal_expected` names it,
+  which is what lets it be dialled in private space:
 
   ```
   api.github.com
@@ -256,6 +260,7 @@ rules would have done to it before they apply.
     credential  gh, which the broker attaches to a request a rule naming it decides;
                 every other request to api.github.com goes through the broker without it
     filter      none
+    internal    none: never dialled at an address in private space
   ```
 
   With `--method` or `--path` (GET and `/` standing in for the one not
@@ -305,7 +310,12 @@ rules would have done to it before they apply.
   credential, so another ID for a brokered host is refused. Under `tls`
   `"splice"` nothing is decrypted, so it is refused: a splice rule is
   written with `network-policy`. HOST is a name; a pattern is written
-  with `rules` or `network-policy`.
+  with `rules` or `network-policy`. With `--internal` HOST is listed in
+  `internal_expected` too, the rule written or there already, so it is
+  dialled in private space ([POLICY.md](POLICY.md),
+  "`internal_expected`"): on a running hut it says the addresses the
+  inspector pinned it to as it reloaded, or that it resolved to none;
+  on a stopped one, that it is pinned when the hut starts.
 - **block** writes a `block` rule as `allow` writes an allow, answered
   `--status`, 403 if not given: `--status 202` tells a client its data
   arrived, so it neither retries nor queues it. HOST is a name or a

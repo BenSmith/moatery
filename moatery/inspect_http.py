@@ -334,8 +334,7 @@ def _forward(insp, client, conn, where, upstreams, rec, req, policy,
                     f"the broker's unit is running, and that its --listen "
                     f"is the endpoint this inspector's --broker names.")
         else:
-            reason = dial_failure_reason(
-                req.host, policy.internal_expected)
+            reason = dial_failure_reason(exc)
             text = f"{req.host} could not be reached: {exc}"
         insp.drop(where, reason, text, host=req.host, rec=rec, answered=502)
         return _refuse(client, conn, req, 502, "Bad Gateway")

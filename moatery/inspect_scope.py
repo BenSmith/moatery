@@ -53,7 +53,8 @@ class Inspection:
         # that terminated with no minter would have no leaf to present and
         # would fail every guest handshake while reporting itself healthy.
         self.minter = minter
-        self.upstream = Upstream(broker_endpoint)
+        self.upstream = Upstream(
+            broker_endpoint, pinned=lambda host: self.policy.pinned(host))
         # Shared by every request this process holds a body for.
         self.filter_budget = Budget(FILTER_INFLIGHT_MAX)
         self.filter_slots = threading.BoundedSemaphore(FILTER_PROCESSES_MAX)

@@ -190,7 +190,7 @@ def _lists(policy):
     if policy is None:
         return {"tls": TLS_DEFAULT, "default": None, "rules": [],
                 "credentials": {}, "internal_expected": [],
-                "request_filters": []}
+                "internal_addresses": {}, "request_filters": []}
     return {
         "tls": policy.tls,
         "default": _rule(policy.default, ("action", "status")),
@@ -199,6 +199,8 @@ def _lists(policy):
                   for r in policy.rules],
         "credentials": dict(policy.credentials),
         "internal_expected": list(policy.internal_expected),
+        "internal_addresses": {host: list(addresses) for host, addresses
+                               in policy.internal_addresses},
         "request_filters": [
             {"host": f.host, "run": f.run, "spliced": list(f.spliced)}
             for f in policy.request_filters.filters

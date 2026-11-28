@@ -64,7 +64,7 @@ Every other request is refused, 403.
 | `tls` | `"inspect"` or `"splice"` | the mode for every TLS connection. Default `"inspect"`, which needs the workload to trust the inspector's CA before it first runs ([DESIGN.md](DESIGN.md), "The parts"). Anything else fails the start. |
 | `default` | a table | what happens to a request no rule matches: `{"action": "allow"}` or `{"action": "block"}`, with a block's `status`. Required, so the document says plainly whether the workload is open. |
 | `rules` | list of rules | what happens to each kind of request. Absent is none. |
-| `internal_expected` | list of names | hosts the operator has deliberately given a private address; changes how a failed dial is reported, and opens nothing |
+| `internal_expected` | list of names | hosts the operator has deliberately given a private address: the only names dialled in private space, each at the addresses it resolves to when the policy is loaded. A pattern fails the start. |
 
 ## Rules
 
@@ -488,18 +488,21 @@ TLS either way.
 
 ## `internal_expected`
 
-moatery does not block private, loopback or link-local destinations
-(see [DESIGN.md](DESIGN.md), "Private addresses"), and
-`internal_expected` does not open anything. It matters only on a host
-whose firewall blocks them, with an exception for each name deliberately
-given a private address. `internal_expected` lists those names — hosts
-*expected* to sit in private space. When a dial fails:
+The inspector dials no name at a loopback, private or link-local
+address, or another in `INTERNAL_NETWORKS`
+([DESIGN.md](DESIGN.md), "Private addresses"), unless
+`internal_expected` names it. Each entry is a name, never a pattern,
+and is pinned when the inspector loads the policy, at start and at
+every reload: it is dialled in private space only at the addresses it
+resolved to then, which the log and the status file's
+`lists.internal_addresses` show. A name that moves later is refused
+there until a reload; one that resolved to no internal address at load
+is pinned to none, with a `WARNING:` line. Its public addresses, like
+any name's, are dialled as they resolve.
 
-- to a name that resolves to a private address and is **not** listed,
-  it is reported as `internal destination`: the firewall refused it,
-  and the name needs an exception;
-- to anything else, including a listed name, it is reported as
-  `upstream unreachable`.
+A dial refused for its address is reported as `internal destination`,
+and nothing is sent. A dial that fails otherwise, listed name or not,
+is `upstream unreachable`.
 
 ## Every host
 
@@ -558,14 +561,14 @@ it is not an open network:
   a name `default` decides, and the inspector dials it. One spelt other
   than as four decimal numbers is refused, as is an IPv6 address
   ("Patterns").
-- **Private destinations are reached.** The inspector dials whatever an
-  allowed name resolves to, local network included
-  ([DESIGN.md](DESIGN.md), "Private addresses"). A firewall rule on
-  the host blocking private space is what keeps the workload off the
-  local network. A block rule's host is a name: one for an address
-  blocks the address written, never a name that resolves to it.
+- **Private destinations are refused.** The inspector dials an allowed
+  name in private space only where `internal_expected` pinned it, so an
+  open `default` does not reach the host's loopback or the local
+  network, by name or by address ([DESIGN.md](DESIGN.md), "Private
+  addresses"). A block rule's host is a name: one for an address blocks
+  the address written, never a name that resolves to it.
 
-Allowing every host, the inspector refuses no destination: whatever the
+Allowing every host, the inspector refuses no public destination: whatever the
 workload holds can leave over HTTPS. What an open `default` keeps is the
 record of where it went and the broker: the real key is attached
 outside the workload, and the workload never holds it.

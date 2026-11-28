@@ -120,6 +120,10 @@ def build_parser():
                    help="key the rules with this credential, which the "
                         "broker attaches to the requests they allow; "
                         "without it they are keyless")
+    p.add_argument("--internal", action="store_true",
+                   help="list the host in internal_expected too, so it is "
+                        "dialled in private space, at the addresses it "
+                        "resolves to when the inspector loads the policy")
     p = sub.add_parser("block", help="write a block rule for a host or a "
                                      "pattern, or a method or path on it; "
                                      "its listeners reload")
@@ -243,7 +247,8 @@ def run_credential(args, *, dirs, stdin):
         credential_rm(args.id, dirs=dirs)
 
 
-def _applied(name, what, unchanged, applied, responder=True):
+def _applied(name, what, unchanged, applied, responder=True,
+             internal=None):
     if applied is None:
         print(f"hut {name}: {unchanged}")
         return
@@ -263,6 +268,20 @@ def _applied(name, what, unchanged, applied, responder=True):
         print(f"hut {name}: the rule is keyless: its requests go through "
               f"the broker without {applied.keyless}; key one with "
               f"--credential {applied.keyless}")
+    if internal is None:
+        return
+    if not applied.running:
+        print(f"hut {name}: {internal} is pinned to the addresses it "
+              "resolves to when the hut starts")
+    elif applied.pinned:
+        print(f"hut {name}: {internal} is dialled in private space at "
+              f"{', '.join(applied.pinned)}, until the policy is next "
+              "loaded")
+    elif applied.pinned == ():
+        print(f"hut {name}: {internal} resolved to no address in private "
+              "space when the inspector loaded the policy, so it is "
+              "dialled at none there until the hut is next started, "
+              f"moathut stop {name} and enter it again")
 
 
 def print_refused(name, rows, names, drops):
@@ -350,11 +369,13 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
     elif args.command == "allow":
         _applied(args.name, f"{args.host} allowed"
                  + (f", keyed with {args.credential}" if args.credential
-                    else ""),
+                    else "")
+                 + (", in private space too" if args.internal else ""),
                  "its policy allows that already",
                  allow(args.name, args.host, methods=args.method,
                        paths=args.path, credential=args.credential,
-                       dirs=dirs))
+                       internal=args.internal, dirs=dirs),
+                 internal=args.host if args.internal else None)
     elif args.command == "block":
         _applied(args.name, f"{args.host} blocked",
                  "its policy blocks that already",

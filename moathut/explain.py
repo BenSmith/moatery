@@ -4,8 +4,8 @@ request to it, decided by the inspector's own parser and Policy methods."""
 from moatery.http_framing import RequestUnreadable
 from moatery.http_request import parse_request
 from moatery.http_target import SCHEME_HTTP, SCHEME_HTTPS
-from moatery.inspect_document import (host_matches, hostname_match,
-                                      loosen_path, method_readings)
+from moatery.inspect_document import (host_matches, loosen_path,
+                                      method_readings)
 from moatery.inspect_policy import readings
 from moatery.request_filter import FILTER_BODY_MAX
 
@@ -100,8 +100,7 @@ def report(policy, host, method=None, path=None, *, overrides=(),
     the host is brokered with cannot be read, if it cannot."""
     matching = sorted((r for r in policy.rules if host_matches(r.host, host)),
                       key=lambda r: r.rank, reverse=True)
-    internal = [p for p in policy.internal_expected
-                if hostname_match(host, (p,))]
+    internal = host in policy.internal_expected
     sole = policy.sole(host)
     lines = [host]
     if matching:
@@ -138,9 +137,10 @@ def report(policy, host, method=None, path=None, *, overrides=(),
         lines.append(f"              a body over {FILTER_BODY_MAX >> 20} "
                      "MiB, a Content-Encoding or an Upgrade is "
                      "refused unread")
-    if internal:
-        lines.append(f"  internal    expected in private space, by: "
-                     f"{', '.join(internal)}")
+    lines.append("  internal    " + (
+        "in internal_expected: in private space, only at the addresses "
+        "pinned at load" if internal
+        else "none: never dialled at an address in private space"))
     if method is not None or path is not None or overrides:
         lines += _request(policy, host, method or "GET", path or "/",
                           None if readable else sole, overrides)
@@ -297,7 +297,7 @@ def document(policy, host, method=None, path=None, *, overrides=(),
         if credential else None,
         "filter": None if run is None else {"run": run},
         "internal_expected": [p for p in policy.internal_expected
-                     if hostname_match(host, (p,))],
+                              if p == host],
         "request": None}
     if method is not None or path is not None or overrides:
         doc["request"] = _request_document(

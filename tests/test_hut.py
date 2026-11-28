@@ -1377,8 +1377,8 @@ class TestExplain(unittest.TestCase):
         said = self._report("git.internal", "GET", "/")
         self.assertIn("tls         spliced, by rule * git.internal *", said)
         self.assertIn("ClientHello carrying ECH", said)
-        self.assertIn("internal    expected in private space, by: "
-                      "git.internal", said)
+        self.assertIn("internal    in internal_expected: in private "
+                      "space, only at the addresses pinned at load", said)
         self.assertIn("\n              over https: not read, the connection "
                       "is spliced\n"
                       "              over http: allowed", said)
@@ -1941,7 +1941,7 @@ class FakeHost:
                  unshare=True, broker=True, broker_state="active",
                  listeners=True, listener_state="active", dirs=None,
                  reloads=True, pod=False, pod_state="inactive", up=(),
-                 raced=False, stops=True, counted=(0, 0)):
+                 raced=False, stops=True, counted=(0, 0), resolved=None):
         self.calls = []
         self.inputs = []
         self.state_root = state_root
@@ -1956,6 +1956,9 @@ class FakeHost:
         # hut's policy to its status file, as the inspector does.
         self.dirs = dirs
         self.reloads = reloads
+        # What each internal_expected name resolves to when the inspector
+        # reloads, which it writes as the addresses pinned.
+        self.resolved = resolved or {}
         # Whether `podman pod exists` finds the hut's pod, and what its
         # unit's state is.
         self.pod = pod
@@ -2019,6 +2022,10 @@ class FakeHost:
                     status[REQUEST_FILTERS_DIGEST_KEY] = (
                         inspect_policy_digest(
                             hut.request_filters.read_text()))
+                listed = json.loads(hut.policy.read_text()).get(
+                    "internal_expected") or []
+                status["lists"] = {"internal_addresses": {
+                    n: self.resolved.get(n, []) for n in listed}}
                 hut.status.write_text(json.dumps(status))
         elif "moat-mint-ca" in line:
             ca = Path(argv[argv.index("--state-dir") + 1]) / "ca.pem"
@@ -3550,6 +3557,72 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(self._restarts(host), [])
         self.assertEqual(self._reloads(host), [])
 
+    def test_allow_internal_lists_the_host_and_says_where_it_is_pinned(self):
+        """The addresses said are the running inspector's, from its status
+        file after the reload, not a lookup of moathut's own."""
+        hut, _ = self._create()
+        host = self._host(resolved={"nas.lan": ["192.168.0.5"]})
+        self.assertEqual(
+            commands.allow("agent", "nas.lan", methods=[], paths=[],
+                           internal=True, dirs=self.dirs, runner=host,
+                           pause=self.fail),
+            commands.Applied(True, pinned=("192.168.0.5",)))
+        doc = json.loads(hut.policy.read_text())
+        self.assertEqual(doc["internal_expected"], ["nas.lan"])
+        self.assertIn({"method": "*", "host": "nas.lan", "path": "*",
+                       "action": "allow"}, doc["rules"])
+        self.assertIsNone(commands.allow(
+            "agent", "nas.lan", methods=[], paths=[], internal=True,
+            dirs=self.dirs, runner=host))
+
+    def test_allow_internal_of_a_host_allowed_already_lists_it(self):
+        """The rule is there; the listing is the change asked for."""
+        hut, _ = self._create()
+        host = self._host()
+        commands.allow("agent", "nas.lan", methods=[], paths=[],
+                       dirs=self.dirs, runner=host, pause=self.fail)
+        rules = json.loads(hut.policy.read_text())["rules"]
+        applied = commands.allow("agent", "nas.lan", methods=[], paths=[],
+                                 internal=True, dirs=self.dirs,
+                                 runner=host, pause=self.fail)
+        self.assertEqual(applied, commands.Applied(True, pinned=()))
+        doc = json.loads(hut.policy.read_text())
+        self.assertEqual(doc["rules"], rules)
+        self.assertEqual(doc["internal_expected"], ["nas.lan"])
+
+    def test_allow_internal_on_a_stopped_hut_pins_at_its_next_start(self):
+        hut, _ = self._create()
+        host = self._host(listener_state="inactive")
+        self.assertEqual(
+            commands.allow("agent", "nas.lan", methods=[], paths=[],
+                           internal=True, dirs=self.dirs, runner=host),
+            commands.Applied(False))
+        self.assertEqual(
+            json.loads(hut.policy.read_text())["internal_expected"],
+            ["nas.lan"])
+
+    def test_the_command_line_says_where_an_internal_allow_is_pinned(self):
+        from moathut import cli
+        for applied, said in (
+                (commands.Applied(True, pinned=("10.0.0.5",)),
+                 "nas.lan is dialled in private space at 10.0.0.5"),
+                (commands.Applied(True, pinned=()),
+                 "nas.lan resolved to no address in private space"),
+                (commands.Applied(False),
+                 "nas.lan is pinned to the addresses it resolves to when "
+                 "the hut starts")):
+            with self.subTest(said=said):
+                out = io.StringIO()
+                with mock.patch("sys.stdout", out):
+                    cli._applied("agent", "nas.lan allowed", "", applied,
+                                 internal="nas.lan")
+                self.assertIn(said, out.getvalue())
+        with mock.patch.object(cli, "allow", return_value=None) as asked, \
+                mock.patch("sys.stdout", io.StringIO()):
+            main(["moathut", "allow", "agent", "nas.lan", "--internal"],
+                 environ=self.env)
+        self.assertIs(asked.call_args.kwargs["internal"], True)
+
     def test_an_inspector_that_does_not_take_the_reload_is_restarted(self):
         """Its status file names the document it enforces; one that still
         names the old after the wait is restarted, and read at start."""
@@ -4819,7 +4892,7 @@ class TestRequestFilters(unittest.TestCase):
         hut.policy.write_text(_document(
             "* *.example.com * allow",
             "POST api.example.com /v1/* allow credential=k",
-            internal_expected=["*.example.com"]))
+            internal_expected=["api.example.com"]))
         hut.status.write_text(json.dumps({INSPECT_DIGEST_KEY: "older"}))
         words = ["explain", "agent", "api.example.com", "--method", "POST",
                  "--path", "/v1/x", "--override", "PUT"]

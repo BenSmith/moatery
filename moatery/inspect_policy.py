@@ -78,9 +78,10 @@ class Policy(NamedTuple):
 
     `credentials` pairs a name with the credential a rule for it names,
     derived from the rules: its every allowed request goes to the broker.
-    `internal_expected` admits nothing. It names the hosts the host's own
-    private-address rule excepts, so a failed dial into private space can
-    be reported as a missing exception rather than a host that is down.
+    `internal_expected` names the hosts that may be dialled in private
+    space, and `internal_addresses` pairs each with the addresses it was
+    pinned to at load (egress_upstream.pin_internal), the only ones there
+    it is dialled at.
     """
 
     tls: str
@@ -88,6 +89,7 @@ class Policy(NamedTuple):
     rules: tuple = ()
     credentials: tuple = ()
     internal_expected: tuple = ()
+    internal_addresses: tuple = ()
     # The digest of the text parsed, echoed into the status file so a reader
     # can tell a listener enforcing the file on disk from one holding an older
     # one.
@@ -103,6 +105,9 @@ class Policy(NamedTuple):
                 f"rules={len(self.rules)} splice={splices} "
                 f"credentials={len(self.credentials)} "
                 f"internal_expected={len(self.internal_expected)}")
+
+    def pinned(self, host) -> tuple:
+        return dict(self.internal_addresses).get(host, ())
 
     @property
     def splice_hosts(self) -> tuple:
@@ -294,6 +299,12 @@ def policy_from_document(doc):
     credentials = tuple(sorted({(r.host, r.credential) for r in rules
                                 if r.credential is not None}))
     internal_expected = _names(doc, "internal_expected")
+    for name in internal_expected:
+        # Pinned by resolving it at load, which a pattern cannot be.
+        if "*" in name:
+            raise ValueError(
+                f"'internal_expected' holds {name!r}, a pattern; it holds "
+                f"names, each pinned to the addresses it resolves to")
     return Policy(tls=tls, default=default, rules=rules,
                   credentials=credentials,
                   internal_expected=tuple(

@@ -268,39 +268,47 @@ What remains:
   have the responder answer the pod's name with loopback from a
   `--static` map, rather than with the inspector's address.
 
-## Private addresses: the host's job, not moatery's
+## Private addresses: dialled only where the policy pins a name
 
-moatery decides by name. It does not look at the address an allowed
-name resolves to, and neither the inspector nor the broker refuses a
-loopback, private or link-local destination. If an allowed name
-resolves to one — a wildcard over a domain where anyone can register a
-subdomain, a DNS answer that changes between the check and the dial, or
-plain misconfiguration — the inspector dials it on 443 or 80, and so
-does the broker for a brokered host. Where the programs run on the host
-as the user, a name that resolves to `127.0.0.1` reaches whatever the
-user has listening on the host's loopback.
+moatery decides by name, and the inspector checks the address it then
+dials (`moatery/egress_upstream.py`, `Upstream.connect`). The name is
+resolved once per dial, and an address in `INTERNAL_NETWORKS` —
+loopback, private, shared, link-local and documentation space, the
+broadcast address, and the IPv6 prefixes that carry an IPv4 address
+into them — is skipped unless the name is in the policy's
+`internal_expected` and was pinned to that address. The socket is
+connected to an address that passed, so an answer that changes between
+the check and the dial gets nothing past it. A name left with no
+address is dropped as `internal destination` before a byte is sent, on
+port 80 and 443, spliced or terminated: a wildcard over a domain where
+anyone can add a name, a record pointed at `127.0.0.1`, or a `Host` of
+`192.168.0.1` on port 80 under an open `default`. Where the programs
+run on the host as the user, that is what keeps a workload off the
+host's loopback and the local network.
 
-What reaches it depends on the connection. A terminated connection
-verifies the origin's certificate against the name, and so does the
-broker: a service that cannot present one for that name gets the dial
-and a ClientHello, never the request, and the inspector's drop is
-`upstream certificate unverified`, since `internal destination` counts
-only a dial that failed. A spliced connection is relayed as it is, with
-no certificate checked, so a spliced name reaches whatever it resolves
-to on 443. On port 80 there is no certificate: a name allowed there
-that is not brokered is sent its request in cleartext
-([POLICY.md](POLICY.md), "Port 80").
+Each `internal_expected` name is pinned when the inspector loads its
+policy, at start and at every reload (`pin_internal`): the internal
+addresses it resolves to then are the only internal ones it is dialled
+at until the next load, and the log names them. An answer that later
+moves the name, to the host's loopback or another machine on the
+network, reaches nothing it was not pinned to; a host whose address
+really changes is reached again after a reload. A name that resolves to
+no internal address at load is pinned to nothing, and the log says so.
+Its public addresses, like every name's, are dialled as they resolve.
 
-Stopping that is a firewall rule on the programs' own outbound sockets,
-and moatery loads no firewall rules: a policy's block rule names a
-host, not an address range. Whoever places it writes one, where the
-placement gives them somewhere to put it:
+The broker is not checked. It dials only the provider its profile
+names, which the operator wrote and the workload cannot change, and
+verifies the provider's certificate against that name.
+
+A firewall rule on the programs' own outbound sockets is a second
+layer, held by the kernel rather than by this code, where the placement
+gives somewhere to put one:
 
 - **Host and netns**, and a VM in either, with the programs on the
   host: there is no rule to write without root. The programs' sockets
   are the user's, like everything else the user runs, and the host has
-  no namespace of theirs to hold a rule. Here the policy is the whole
-  control: keep wildcards off domains other people can add names under.
+  no namespace of theirs to hold a rule; the inspector's check is the
+  whole control.
 - **Sidecar**: the pod's namespace holds the programs' sockets, and the
   recipe already marks their connections (`ct mark 0x1`, copied onto
   every packet as `meta mark 0x1`) so the drop chain can exempt them.
@@ -330,12 +338,42 @@ placement gives them somewhere to put it:
   `tests/manual/sidecar_rig.py` runs these lines, with an accept line
   for its stand-in provider on the host's mapped loopback.
 
-The policy's `internal_expected` list opens nothing. It names the hosts
-the operator has deliberately given a private address (and an accept
-line above), so that when a dial into private space fails the inspector
-can report `internal destination` — a name with no accept line, one
-edit from working — rather than `upstream unreachable`. With no rule
-loaded that dial succeeds, and the list only changes the report.
+With a rule loaded, a name in `internal_expected` needs its accept line
+too. A dial the rule refuses fails rather than being skipped, and is
+reported `upstream unreachable`, since the inspector cannot tell a
+firewall's refusal from a host that is down.
+
+## Reserved addresses and ports
+
+The fixed addresses and ports the programs, the sidecar and moathut
+use. None is configured per workload, and each is chosen so it cannot
+be mistaken for a destination the workload means. A hut under
+`--network-policy none` has the pasta addresses and nothing else of
+these: nothing is redirected or dropped there.
+
+| Value | What it is | Set in |
+|---|---|---|
+| TCP 443 and 80 | redirected to the inspector, whatever the address | each placement's rules; a hut's `moathut/netns.py` `RULES` |
+| UDP and TCP 53 | redirected to the responder, whatever the address | the same |
+| `:8443`, `:8080` | the inspector's TLS and cleartext listeners, the only ports it takes for its own | `moatery/egress_plane.py` `TLS`, `CLEARTEXT` |
+| `:8053` | the responder's listener, UDP and TCP | `moatery/egress_plane.py` `RESOLVE_PORT` |
+| `127.0.0.1` | where the listeners are bound: the host's in the host placement, the workload namespace's in the others | `libexec/moat-netns-listen`; the placements' socket units |
+| `198.18.0.1` | the responder's answer for every name in the netns and sidecar placements and a hut. It is in 198.18.0.0/15, set aside for benchmarking and never routed, and is not loopback, which a VM's guest takes for its own | `moathut/units.py` `ANSWER`, `container/moat-sidecar` `ANSWER`, as `moat-resolve --address` |
+| `169.254.1.3` | the host placement's map of the host's loopback, and the responder's answer there | that placement's `--map-host-loopback` |
+| `169.254.1.1` | pasta's DNS forward, as podman runs pasta: the nameserver in a hut's `resolv.conf`. Its port 53 reaches the responder like any other | `moathut/netns.py` `DNS` |
+| `169.254.1.2` | pasta's `--map-guest-addr`, as podman runs pasta: the host's own address, as the namespace reaches it. Its 443 and 80 are redirected and everything else is dropped, like any other address | `moathut/netns.py` `PASTA` |
+| `INTERNAL_NETWORKS` | the ranges the inspector dials only at a name's pinned address | `moatery/egress_upstream.py`; "Private addresses" above |
+
+The inspector dials none of these. It dials the name a connection
+carried, resolved on its own side, and the broker. So 198.18.0.0/15 is
+not among `INTERNAL_NETWORKS`, and 169.254.1.1 to 169.254.1.3 are only
+because they are link-local: a `Host` of one on port 80 is refused as
+an `internal destination` like any other. In an inspected hut,
+`host.containers.internal` and `host.docker.internal` are names like
+any other: its pod is created with `--no-hosts`, so podman adds
+neither to the hosts file, the responder answers them with
+`198.18.0.1`, and the inspector dials them only as names it resolves
+itself.
 
 ## Request filters: where they run
 

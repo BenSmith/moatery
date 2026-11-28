@@ -38,12 +38,14 @@ def host_name(text):
     return host
 
 
-def allow(doc, policy, host, methods=(), paths=(), credential=None):
+def allow(doc, policy, host, methods=(), paths=(), credential=None,
+          internal=False):
     """The document with HOST allowed, or None if every rule asked for is
     an allow already. `doc` is the parsed document and `policy` the same
     document loaded; `host` is a host_name. With `credential`, the rules
     are keyed with it; without, they are keyless, on a brokered host too,
-    but for a keyed allow asked for again, which keeps its key.
+    but for a keyed allow asked for again, which keeps its key. With
+    `internal`, HOST is in `internal_expected` too.
     """
     if policy.tls == "splice":
         raise RuleRefused(
@@ -55,8 +57,14 @@ def allow(doc, policy, host, methods=(), paths=(), credential=None):
         raise RuleRefused(
             f"{host} is brokered with {held}, and its broker sends one "
             f"credential: --credential {held}, or none for a keyless rule")
-    return _written(doc, policy, host, methods, paths, "allow",
-                    credential=credential)
+    written = _written(doc, policy, host, methods, paths, "allow",
+                       credential=credential)
+    if not internal or host in policy.internal_expected:
+        return written
+    written = written or json.loads(json.dumps(doc))
+    written["internal_expected"] = [*(doc.get("internal_expected") or []),
+                                    host]
+    return written
 
 
 def block(doc, policy, host, methods=(), paths=(), status=None):

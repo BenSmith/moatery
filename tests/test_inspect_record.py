@@ -27,6 +27,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+from tests import resolve_publicly
 from moatery import egress_record
 from moatery.egress_plane import CLEARTEXT, TLS, plane_for_port
 from moatery.egress_record import (
@@ -43,6 +44,10 @@ from moatery.egress_record import (
 )
 from moatery.inspect_listener import Listener
 from tests.policy_document import policy as rules_policy
+
+
+def setUpModule():
+    resolve_publicly()
 
 ID = re.compile(r"\bid=([0-9a-f]{12})\b")
 REQ = re.compile(r"\breq=(\d+)\b")

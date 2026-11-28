@@ -25,7 +25,9 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from tests import assert_bare_refusal, load_script
+from tests import (
+    assert_bare_refusal, load_script, name_at, resolve_publicly,
+)
 from moatery.inspect_document import (
     INSPECT_DIGEST_KEY,
     TLS_DEFAULT,
@@ -69,7 +71,6 @@ from moatery.inspect_scope import Inspection
 from moatery import sd_listen
 from moatery.egress_upstream import (
     BROKER_UPSTREAM_KEY, UPSTREAM_ALPN, UPSTREAMS_MAX,
-    dial_failure_reason,
 )
 from moatery.egress_record import (
     DROP_CEILING,
@@ -92,6 +93,10 @@ from moatery.egress_record import (
     Where,
     format_endpoint,
 )
+
+
+def setUpModule():
+    resolve_publicly()
 
 ROOT = Path(__file__).resolve().parent.parent
 LISTENER_FILE = ROOT / "libexec" / "moat-inspect"
@@ -212,7 +217,8 @@ def _serve_line(test, local, peer=("192.0.2.1", 1024)):
 # Policy fields that are deliberately NOT keys of the policy document. See
 # test_every_key_the_helper_writes_is_a_key_the_listener_reads. The request
 # filters are a document of their own.
-NON_DOCUMENT_FIELDS = {"digest", "request_filters", "credentials"}
+NON_DOCUMENT_FIELDS = {"digest", "request_filters", "credentials",
+                       "internal_addresses"}
 
 
 def _spliced(hosts):
@@ -1837,7 +1843,8 @@ class TestTlsPlane(unittest.TestCase):
             serve_tls(listener.inspection, conn, _where("tls"))
         far.settimeout(2.0)
         self.assertEqual(far.recv(len(raw)), raw)
-        self.assertEqual(dial.call_args.args[0], ("example.com", 443))
+        host, port = dial.call_args.args[0]
+        self.assertEqual((name_at(host), port), ("example.com", 443))
 
     def test_the_upstream_is_dialled_by_name_not_by_address(self):
         """The address the guest aimed at is this inspector's own
@@ -1854,7 +1861,7 @@ class TestTlsPlane(unittest.TestCase):
                 socket, "create_connection", return_value=upstream) as dial:
             serve_tls(listener.inspection, conn, _where("tls"))
         host, port = dial.call_args.args[0]
-        self.assertEqual(host, "a.example.com")
+        self.assertEqual(name_at(host), "a.example.com")
         self.assertEqual(port, 443)
 
     def test_an_unreachable_upstream_is_its_own_reason(self):
@@ -2033,7 +2040,8 @@ class TestPerHostSplice(unittest.TestCase):
         with unittest.mock.patch.object(
                 socket, "create_connection", return_value=upstream) as dial:
             serve_tls(listener.inspection, conn, _where("tls"))
-        self.assertEqual(dial.call_args.args[0],
+        host, port = dial.call_args.args[0]
+        self.assertEqual((name_at(host), port),
                          ("allowed.example", TLS.guest_port))
         self.assertIn("host=allowed.example", out.getvalue())
         far.settimeout(2.0)
@@ -2310,7 +2318,7 @@ class _CleartextRig(unittest.TestCase):
             pump = threading.Thread(target=_pump, args=(far, buf, answers),
                                     daemon=True)
             pump.start()
-            dialled.append((addr, buf, pump))
+            dialled.append(((name_at(addr[0]), addr[1]), buf, pump))
             return near
 
         # The relay moves an upstream onto RELAY_IDLE_TIMEOUT, which is a
@@ -4691,67 +4699,6 @@ class TestCounters(unittest.TestCase):
         self.assertEqual(snap["drop_reasons"][DROP_NOT_HTTP], 1)
 
 
-class TestInternalAttribution(unittest.TestCase):
-    """Two failures arrive as one OSError, and telling them apart is the whole
-    value of the internal-refusal figure.
-
-    Nothing here decides anything: the kernel's wl_internal_ok4/6 elements are
-    the one enforcement point. This only names what already happened.
-    """
-
-    def _internal(self, internal=()):
-        return _spliced(["host.example"])._replace(
-            internal_expected=tuple(internal)).internal_expected
-
-    def test_a_name_resolving_into_private_space_is_an_internal_refusal(self):
-        internal = self._internal()
-        with unittest.mock.patch.object(
-                socket, "getaddrinfo",
-                return_value=[(2, 1, 6, "", ("192.168.5.5", 443))]):
-            self.assertEqual(dial_failure_reason("host.example", internal),
-                             "internal destination")
-
-    def test_a_name_with_an_internal_entry_is_a_host_that_is_down(self):
-        """It has the exemption the drop would otherwise have caught, so the
-        failure is not the wildcard trap -- and reporting it as one sends an
-        operator to edit a config line that is already correct."""
-        internal = self._internal(["host.example"])
-        with unittest.mock.patch.object(
-                socket, "getaddrinfo",
-                return_value=[(2, 1, 6, "", ("192.168.5.5", 443))]):
-            self.assertEqual(dial_failure_reason("host.example", internal),
-                             "upstream unreachable")
-
-    def test_a_public_address_is_a_host_that_is_down(self):
-        internal = self._internal()
-        with unittest.mock.patch.object(
-                socket, "getaddrinfo",
-                return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
-            self.assertEqual(dial_failure_reason("host.example", internal),
-                             "upstream unreachable")
-
-    def test_a_name_that_no_longer_resolves_degrades_to_the_generic_reason(self):
-        """This runs on a path that has already failed. A counter is not worth
-        raising a second exception over."""
-        internal = self._internal()
-        with unittest.mock.patch.object(
-                socket, "getaddrinfo", side_effect=OSError("no such host")):
-            self.assertEqual(dial_failure_reason("host.example", internal),
-                             "upstream unreachable")
-
-    def test_the_internal_list_is_matched_on_the_normalised_name(self):
-        """`Host.Example.` and `host.example` are the same name; a spelling
-        that missed here would misattribute the counter."""
-        internal = self._internal(["host.example"])
-        with unittest.mock.patch.object(
-                socket, "getaddrinfo",
-                return_value=[(2, 1, 6, "", ("10.0.0.9", 443))]):
-            self.assertEqual(
-                dial_failure_reason(
-                    normalize_hostname("Host.Example."), internal),
-                "upstream unreachable")
-
-
 _SPLICE_A = policy_document("* a.example * splice", tls="splice")
 _SPLICE_B = policy_document("* b.example * splice", tls="splice")
 
@@ -4844,7 +4791,7 @@ class TestPolicyReload(unittest.TestCase):
 
         def dial(addr, timeout=None):
             if not reloaded:
-                reloaded.append(addr[0])
+                reloaded.append(name_at(addr[0]))
                 self._write(after)
                 listener.reload_policy()
             near, far = socket.socketpair()
@@ -4922,7 +4869,7 @@ def _serve_with(test, insp, request_bytes):
         test.addCleanup(near.close)
         test.addCleanup(far.close)
         far.sendall(_OK)
-        dialled.append(addr)
+        dialled.append((name_at(addr[0]), addr[1]))
         return near
 
     with unittest.mock.patch.object(

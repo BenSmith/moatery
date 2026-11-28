@@ -57,7 +57,9 @@ drop id=9a1f03c7be20 plane=tls local=169.254.1.3:8443 peer=10.0.2.100:40118 req=
 
 The line that names the policy loaded, at start and at a reload, sums
 it: `tls=inspect default=block:403 rules=12 splice=1 credentials=1
-internal_expected=0`, a block's status after its colon.
+internal_expected=0`, a block's status after its colon. Each
+`internal_expected` name gets a line of its own, `internal_expected NAME
+pinned to ADDRESS, …`, or a `WARNING:` that it is pinned to none.
 
 `WARNING:` lines are the inspector's own trouble, such as a status or
 record file it could not write, or a request filter it could not run
@@ -100,7 +102,7 @@ Every reason, as the journal, the record and `drop_reasons` spell it:
 | `closed at a reload` | a request still relaying that the policy a reload loaded refuses, or a spliced connection, or one past a `101`, that it would relay otherwise; both ends closed, and the record line, `spliced` or `allowed` until then, keeps its status ([POLICY.md](POLICY.md), "Loading and reloading") |
 | `not HTTP`, `not HTTP (named by a rule)` | a terminated session did not carry HTTP; the host needs a `splice` rule |
 | `unreadable request` | a request head this relay does not read, such as a path whose encoded slash makes a dot segment ([POLICY.md](POLICY.md), "Encoded slashes") |
-| `internal destination` | the dial failed and the name resolves to a private address the policy does not expect: most likely the host's rule refused it ([DESIGN.md](DESIGN.md), "Private addresses") |
+| `internal destination` | every address the name resolved to is in private space and none is one `internal_expected` pinned it to, so nothing was dialled ([DESIGN.md](DESIGN.md), "Private addresses") |
 | `upstream unreachable`, `timed out` | the network, either end |
 | `relay failed` | the network, either end, or an origin's answer this relay does not pass on, such as a header that frames the body only for a parser that trims it, answered 502; the line's text says which |
 | `upstream certificate unverified` | the origin's certificate did not verify |

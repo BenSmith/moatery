@@ -95,9 +95,9 @@ every placement.
 - [docs/POLICY.md](docs/POLICY.md): the policy document the inspector
   reads.
 - [docs/DESIGN.md](docs/DESIGN.md): placing moatery, the rules it
-  needs, how the workload's DNS is answered, and what the host has to
-  do that moatery does not, such as keeping the programs off private
-  addresses.
+  needs, how the workload's DNS is answered, how the inspector keeps
+  off private addresses, and what the host has to do that moatery
+  does not.
 - [docs/LOGGING.md](docs/LOGGING.md): what the journal, the record and
   the status files report, and what to look for in them.
 - [docs/INTERFACE.md](docs/INTERFACE.md): what stays stable for a

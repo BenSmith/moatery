@@ -16,7 +16,6 @@ would look to the guest like the host being down; the reason goes to the
 journal.
 """
 
-import socket
 import ssl
 
 from .inspect_document import normalize_hostname
@@ -115,11 +114,9 @@ def serve_tls(insp, conn, where):
     # The name the policy authorised is dialled, never the address the
     # guest aimed at, which is this listener.
     try:
-        upstream = socket.create_connection(
-            (host, TLS.guest_port), timeout=egress_relay.CONNECTION_TIMEOUT)
+        upstream = insp.upstream.connect(host, TLS.guest_port)
     except OSError as exc:
-        insp.drop(where, dial_failure_reason(
-            host, policy.internal_expected), exc,
+        insp.drop(where, dial_failure_reason(exc), exc,
                   host=host, mode="splice", rule=sole.name)
         return
     try:
@@ -209,8 +206,7 @@ def _serve_tls_inspect(insp, conn, where, host, sole, hello, policy):
             reason, text = tls_failure(host, exc)
             refusal = (reason, 502, "Bad Gateway", text, decided)
         except OSError as exc:
-            reason = dial_failure_reason(
-                host, policy.internal_expected)
+            reason = dial_failure_reason(exc)
             refusal = (reason, 502, "Bad Gateway",
                        f"{host} could not be reached: {exc}", decided)
     leaf = None

@@ -20,7 +20,7 @@ import unittest.mock
 import uuid
 from pathlib import Path
 
-from tests import load_script
+from tests import load_script, resolve_publicly
 from moatery import egress_relay, inspect_http
 from moatery.egress_record import (
     DROP_BLOCKED, DROP_FILTER_FAILED, DROP_FILTER_REFUSED,
@@ -38,6 +38,10 @@ from moatery.request_filter import (
     REQUEST_FILTERS_DIGEST_KEY, Budget, load_request_filters,
 )
 from tests.policy_document import policy as rules_policy, policy_document
+
+
+def setUpModule():
+    resolve_publicly()
 
 
 FILTERED = "api.example"

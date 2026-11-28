@@ -379,6 +379,7 @@ python3 tests/manual/hut_rig.py --keyed-everywhere  # must go red
 python3 tests/manual/hut_rig.py --without-decoded-reading  # must go red
 python3 tests/manual/hut_rig.py --odd-addresses-read  # must go red
 python3 tests/manual/hut_rig.py --ipv6-hosts-read   # must go red
+python3 tests/manual/hut_rig.py --internal-dialled  # must go red
 python3 tests/manual/hut_rig.py --reload-keeps-relays  # must go red
 python3 tests/manual/hut_rig.py --literals-drafted  # must go red
 python3 tests/manual/hut_rig.py --unhardened        # must go red
@@ -438,6 +439,8 @@ The break flags change the fixture so:
   otherwise, in a Host or an SNI, as a name;
 - `--ipv6-hosts-read`: the inspector reads an IPv6 literal in a Host
   as a name, and dials it;
+- `--internal-dialled`: the inspector counts no address internal, and
+  dials an unpinned one;
 - `--reload-keeps-relays`: the inspector's reload asks nothing of a
   splice, a tunnel or a request already relaying;
 - `--literals-drafted`: the `rules` of a PUT holding a `*` drafts it as
@@ -565,11 +568,13 @@ sent after it.
   a rule path holding the escape and gives it decoded.
 - **address.** Under a policy allowing every host but a prefix of
   127.0.0.2, with the rig listening on 127.0.0.2:80: a request naming it
-  outside the block is dialled there, the control; one under the block
-  is refused by its rule; the address spelt `127.2`, `2130706434`,
-  `0x7f.0.0.2` or `0177.0.0.2` is refused 400 as a Host and at the
-  ClientHello as an SNI, recorded with no upstream, and the listener
-  reads none of them. As the IPv6 literal `[::ffff:127.0.0.2]` in a
+  outside the block is refused 502 as an internal destination, with no
+  upstream, and the listener never reads it; `allow --internal` lists
+  127.0.0.2 in `internal_expected` and says the inspector pinned it
+  there, and the same request is dialled there, the control; one under the block is refused by its rule; the address
+  spelt `127.2`, `2130706434`, `0x7f.0.0.2` or `0177.0.0.2` is refused
+  400 as a Host and at the ClientHello as an SNI, recorded with no
+  upstream, and the listener reads none of them. As the IPv6 literal `[::ffff:127.0.0.2]` in a
   Host, which no rule can name, it is refused 400 the same.
   `block` refuses the host `127.2`.
 - **reload.** Under a policy splicing `localhost` and allowing the

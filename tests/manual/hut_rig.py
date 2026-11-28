@@ -25,6 +25,7 @@ on the proving host as an ordinary user, from a checkout:
                                     [--without-decoded-reading]
                                     [--odd-addresses-read]
                                     [--ipv6-hosts-read]
+                                    [--internal-dialled]
                                     [--reload-keeps-relays]
                                     [--literals-drafted]
                                     [--restarts N]
@@ -45,6 +46,7 @@ removes them before `rm`:
             path; with --odd-addresses-read, one that reads an address
             spelt otherwise as a name; with --ipv6-hosts-read, one that
             reads an IPv6 literal in a Host as a name; with
+            --internal-dialled, one that dials any address; with
             --reload-keeps-relays, one whose reload asks nothing of a
             relay already held.
   broker    the same, and a PYTHONPATH whose sitecustomize sleeps 3 s, so
@@ -290,8 +292,11 @@ THE ROWS
             holding the escape and says it is written decoded.
   address   under a policy allowing every host but 127.0.0.2's
             /blocked/*, with the rig listening on 127.0.0.2:80: a request
-            naming it outside the block is dialled there, and one under
-            it is refused 403 by its rule; 127.0.0.2 spelt 127.2,
+            naming it outside the block is refused 502 as an internal
+            destination, and the listener reads none; allow --internal
+            says it pinned 127.0.0.2, and the request is dialled there,
+            and one under the block is refused 403 by its rule;
+            127.0.0.2 spelt 127.2,
             2130706434, 0x7f.0.0.2 or 0177.0.0.2 as a Host is refused
             400, as an SNI at the ClientHello, each recorded with no
             upstream, and the listener reads none; block refuses the host
@@ -552,7 +557,8 @@ from moatery.inspect_document import (  # noqa
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY  # noqa
 from moatery.egress_record import (  # noqa
     DROP_BLOCKED, DROP_BROKER_UNREACHABLE, DROP_CLOSED_AT_RELOAD,
-    DROP_FOREIGN_CALLER, DROP_HELLO_MALFORMED, DROP_READINGS_SPLIT,
+    DROP_FOREIGN_CALLER, DROP_HELLO_MALFORMED, DROP_INTERNAL,
+    DROP_READINGS_SPLIT,
     DROP_UNREACHABLE, DROP_UNREADABLE_REQUEST,
 )
 from moathut.record import ROTATE_BYTES, rotated  # noqa
@@ -732,6 +738,9 @@ EXAMPLE_LOGGED = CHECKOUT / "examples" / "request-filter" / "logged"
 # The star rows': the logged wrapper under `*`, then a policy splicing a
 # name the host resolves to the stub without a hosts line of the rig's.
 SPLICED = "localhost"
+# The names the inspector dials on the host's loopback, the stub's: the
+# policies pin them there, as an operator would a host on the network.
+STAND_INS = [PROVIDER, SPLICED]
 STAR_FILTERS = LOGGED_DIR / "star-filters.json"
 STAR_FILTERS_EDITOR = LOGGED_DIR / "star-filters-editor"
 STAR_POLICY = LOGGED_DIR / "star-policy.json"
@@ -756,10 +765,12 @@ HELD_EDITOR = RIG / "hut-held-editor"
 UNSPLICED_POLICY = RIG / "hut-unspliced-policy.json"
 UNSPLICED_EDITOR = RIG / "hut-unspliced-editor"
 # The sitecustomizes of --without-decoded-reading, --odd-addresses-read,
-# --ipv6-hosts-read, --reload-keeps-relays and --literals-drafted.
+# --ipv6-hosts-read, --internal-dialled, --reload-keeps-relays and
+# --literals-drafted.
 UNDECODED = RIG / "hut-undecoded"
 ODD_ADDRESSES = RIG / "hut-odd-addresses"
 IPV6_HOSTS = RIG / "hut-ipv6-hosts"
+INTERNAL_DIALLED = RIG / "hut-internal-dialled"
 KEPT_RELAYS = RIG / "hut-kept-relays"
 LITERALS_DRAFTED = RIG / "hut-literals-drafted"
 AUDIT_LOG = "/var/log/audit/audit.log"
@@ -1139,6 +1150,14 @@ from moatery import http_target, tls_hello
 
 http_target.hostname_odd_address = lambda host: None
 tls_hello.hostname_odd_address = lambda host: None
+"""
+
+INTERNAL_DIALLED_SCRIPT = """\
+# written by tests/manual/hut_rig.py: --internal-dialled. The inspector
+# counts no address internal, and dials whatever a name resolves to.
+from moatery import egress_upstream
+
+egress_upstream.internal = lambda address: False
 """
 
 IPV6_HOSTS_SCRIPT = """\
@@ -3475,14 +3494,37 @@ def address_rows():
 
 def _address_rows(arrived):
     nonce = os.urandom(8).hex()
+    path = f"/unpinned/{nonce}"
+    code = addressed(False, ADDRESS, path)
+    rec = await_(lambda: record_for(path), 5) or {}
+    row(f"address: a request naming {ADDRESS} outside the block, allowed "
+        "but not in internal_expected, is refused 502 as an internal "
+        "destination with no upstream, and the listener never reads it",
+        code == "502" and rec.get("reason") == DROP_INTERNAL
+        and rec.get("upstream") is None
+        and not [x for x in arrived if path in x],
+        f"http={code!r}; read {arrived}; record: {rec.get('reason')} "
+        f"upstream={rec.get('upstream')!r}")
+    # The control: the same request, the address pinned by a reload,
+    # reaches the listener, which was there all along.
+    pinned = hut("allow", HUT, ADDRESS, "--internal")
+    said = (pinned.stdout + pinned.stderr).strip()
+    doc = json.loads((CONFIG / "policy.json").read_text())
+    row(f"address: allow --internal lists {ADDRESS} in internal_expected, "
+        "and says the inspector pinned it there as it reloaded",
+        pinned.returncode == 0
+        and ADDRESS in doc.get("internal_expected", [])
+        and f"{ADDRESS} is dialled in private space at {ADDRESS}" in said
+        and status_digest() == policy_digest(),
+        f"rc={pinned.returncode} {said[-240:]!r}")
     path = f"/open/{nonce}"
     code = addressed(False, ADDRESS, path)
     got = await_(lambda: [x for x in arrived if path in x], 5)
-    row(f"address: a request naming {ADDRESS} outside the block is dialled "
-        "there: the rig's listener reads it, and its 204 comes back",
+    row(f"address: pinned, a request naming {ADDRESS} outside the block is "
+        "dialled there: the rig's listener reads it, and its 204 comes back",
         code == "204" and bool(got), f"http={code!r}; read {arrived}")
-    # The control: what reaches the listener is the inspector's dial of
-    # the name it decided.
+    # What reaches the listener is the inspector's dial of the name it
+    # decided.
     path = f"/blocked/{nonce}"
     code = addressed(False, ADDRESS, path)
     rec = await_(lambda: record_for(path), 5) or {}
@@ -4693,6 +4735,7 @@ def probe(args, tag, secret):
         (UNDECODED, args.without_decoded_reading),
         (ODD_ADDRESSES, args.odd_addresses_read),
         (IPV6_HOSTS, args.ipv6_hosts_read),
+        (INTERNAL_DIALLED, args.internal_dialled),
         (KEPT_RELAYS, args.reload_keeps_relays)) if asked]
     pythonpath = ":".join([*patches, *PROGRAM_ENV.values()])
     write_drop_in("inspect",
@@ -4716,6 +4759,8 @@ def probe(args, tag, secret):
     if args.ipv6_hosts_read:
         say("  the inspector reads an IPv6 literal in a Host as a name, "
             "as asked")
+    if args.internal_dialled:
+        say("  the inspector dials any address, as asked")
     if args.reload_keeps_relays:
         say("  a reload asks nothing of a relay already held, as asked")
     pythonpath = ":".join([
@@ -4815,8 +4860,8 @@ def clear_leftovers():
         path.unlink(missing_ok=True)
     shutil.rmtree(SLOW, ignore_errors=True)
     for path in (FILTER_DIR, UNFILTERED, UNDRAINED, UNREAD, LOGGED_DIR,
-                 UNDECODED, ODD_ADDRESSES, IPV6_HOSTS, KEPT_RELAYS,
-                 LITERALS_DRAFTED):
+                 UNDECODED, ODD_ADDRESSES, IPV6_HOSTS, INTERNAL_DIALLED,
+                 KEPT_RELAYS, LITERALS_DRAFTED):
         shutil.rmtree(path, ignore_errors=True)
     for path in (FILTERS, FILTERS_EDITOR):
         path.unlink(missing_ok=True)
@@ -4839,10 +4884,11 @@ def material():
         "tls": "inspect", "default": {"action": "block"},
         "rules": [_allow_rule(PROVIDER, m, CREDENTIAL)
                   for m in ("GET", "HEAD", "POST")],
-        "internal_expected": []}, indent=2) + "\n")
+        "internal_expected": STAND_INS}, indent=2) + "\n")
     PLAIN_POLICY.write_text(json.dumps({
         "default": {"action": "block"},
-        "rules": [_allow_rule(PROVIDER)]}) + "\n")
+        "rules": [_allow_rule(PROVIDER)],
+        "internal_expected": STAND_INS}) + "\n")
     BAD_EDITOR.write_text("#!/bin/sh\nprintf '{\"hosts\": \"x\"}' > \"$1\"\n")
     BAD_EDITOR.chmod(0o755)
     TTY_EDITOR.write_text(
@@ -4910,7 +4956,8 @@ def material():
         "default": {"action": "block"},
         "rules": [{"method": "*", "host": SPLICED, "path": "*",
                    "action": "splice"},
-                  _allow_rule(PROVIDER, credential=CREDENTIAL)]}) + "\n")
+                  _allow_rule(PROVIDER, credential=CREDENTIAL)],
+        "internal_expected": STAND_INS}) + "\n")
     for editor, document in ((STAR_FILTERS_EDITOR, STAR_FILTERS),
                              (STAR_POLICY_EDITOR, STAR_POLICY)):
         editor.write_text(f"#!/bin/sh\ncp '{document}' \"$1\"\n")
@@ -4924,6 +4971,7 @@ def material():
     for directory, script in ((UNDECODED, UNDECODED_SCRIPT),
                               (ODD_ADDRESSES, ODD_ADDRESSES_SCRIPT),
                               (IPV6_HOSTS, IPV6_HOSTS_SCRIPT),
+                              (INTERNAL_DIALLED, INTERNAL_DIALLED_SCRIPT),
                               (KEPT_RELAYS, KEPT_RELAYS_SCRIPT),
                               (LITERALS_DRAFTED, LITERALS_DRAFTED_SCRIPT)):
         directory.mkdir(parents=True, exist_ok=True)
@@ -5083,6 +5131,11 @@ def main():
                          "IPv6 literal in a Host as a name; address's row "
                          "that the address mapped to IPv6 is refused must "
                          "go red")
+    ap.add_argument("--internal-dialled", action="store_true",
+                    help="give the inspector a sitecustomize that counts "
+                         "no address internal; address's row that a "
+                         "request naming the address is refused must go "
+                         "red")
     ap.add_argument("--reload-keeps-relays", action="store_true",
                     help="give the inspector a sitecustomize whose reload "
                          "asks nothing of a relay already held; reload's "

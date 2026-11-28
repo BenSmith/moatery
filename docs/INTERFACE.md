@@ -85,6 +85,7 @@ per_credential              {credential: count}, bounded
 lists.default               the default as loaded, its action and a block's status
 lists.rules                 the rules as loaded, a block's status, a credential
 lists.credentials           {host: credential}, from the keyed rules
+lists.internal_addresses    {name: [address]}, what each internal_expected name was pinned to at load
 lists.request_filters       the request filters as loaded, with spliced
 record_failures             records the request log could not take
 bumped                      refusals answered inside terminated TLS
@@ -186,7 +187,7 @@ credential.id
 credential.error            why the broker cannot attach it, else null
 filter                      null, or the request filter its bodies go through
 filter.run
-internal_expected           the policy's internal_expected patterns naming it
+internal_expected           [the host] if the policy's internal_expected names it, else []
 inspector_differs           of policy and request_filters, those whose digest the running inspector differs in
 request
 request.method

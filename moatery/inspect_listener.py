@@ -39,6 +39,7 @@ from . import egress_relay
 from .egress_status import write_status
 from . import inspect_http
 from . import inspect_tls
+from .egress_upstream import pin_internal
 from .inspect_policy import load_policy
 from .inspect_scope import Inspection, quoted
 from .request_filter import REQUEST_FILTERS_DIGEST_KEY, load_request_filters
@@ -164,7 +165,8 @@ class Listener:
         try:
             if self._policy_path is None:
                 raise ValueError("this listener was given no policy path")
-            policy = load_policy(self._policy_path)
+            policy = pin_internal(load_policy(self._policy_path),
+                                  self.inspection.log)
             if policy.tls != current.tls:
                 raise ValueError(
                     f"its tls is {policy.tls!r} and the one enforced "

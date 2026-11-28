@@ -130,3 +130,46 @@ def suppress_fork_warning():
         warnings.filterwarnings("ignore", category=DeprecationWarning,
                                 message=r".*multi-threaded.*fork.*")
         yield
+
+
+# Where resolve_publicly() puts each name but localhost, one address
+# each: outside the ranges the inspector dials only when pinned (TEST-NET-3
+# is not among them).
+_PUBLIC = {}
+
+
+def name_at(address):
+    """The name resolve_publicly() gave `address`, or `address` itself."""
+    return next((n for n, a in _PUBLIC.items() if a == address), address)
+
+
+def resolve_publicly():
+    """For a module's setUpModule: every name the inspector dials resolves
+    to an address in TEST-NET-3 of its own (name_at), localhost to
+    127.0.0.1 and an address to itself, with no lookup made, and loopback
+    is dialled unpinned, since the stand-in origins listen there.
+    tests/test_upstream_internal.py tests the check itself."""
+    import ipaddress
+    import unittest
+    import unittest.mock
+    from moatery import egress_upstream
+
+    def addresses(host, port=None):
+        if host == "localhost":
+            host = "127.0.0.1"
+        try:
+            return [ipaddress.ip_address(host)]
+        except ValueError:
+            return [ipaddress.ip_address(_PUBLIC.setdefault(
+                host, f"203.0.113.{len(_PUBLIC) % 254 + 1}"))]
+
+    loopback = ipaddress.ip_network("127.0.0.0/8")
+    for patcher in (
+            unittest.mock.patch.object(
+                egress_upstream, "_addresses", side_effect=addresses),
+            unittest.mock.patch.object(
+                egress_upstream, "INTERNAL_NETWORKS",
+                tuple(n for n in egress_upstream.INTERNAL_NETWORKS
+                      if n != loopback))):
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)

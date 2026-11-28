@@ -37,7 +37,9 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from tests import assert_bare_refusal, load_script
+from tests import (
+    assert_bare_refusal, load_script, name_at, resolve_publicly,
+)
 from tests.test_inspect_listener import _hello_bytes
 from moatery.egress_plane import TLS
 from moatery.egress_ca import (
@@ -54,7 +56,7 @@ from moatery.http_framing import (
 )
 from moatery import broker_profiles, broker_server
 from moatery import egress_mint, egress_upstream
-from moatery.egress_upstream import tls_failure
+from moatery.egress_upstream import InternalDestination, tls_failure
 from moatery import inspect_listener
 from moatery.inspect_listener import MAX_CONNECTIONS, Listener, build_minter
 from moatery.inspect_http import serve_one_request
@@ -79,6 +81,10 @@ from moatery.egress_record import (
 )
 from moatery.inspect_policy import Policy
 from tests.policy_document import policy as rules_policy, policy_document
+
+
+def setUpModule():
+    resolve_publicly()
 
 _MOD = None
 
@@ -1307,7 +1313,7 @@ class TestARuleDecidesBeforeAnythingIsSent(TerminationCase):
             near, far = socket.socketpair()
             self.addCleanup(near.close)
             self.addCleanup(far.close)
-            dialled.append(addr[0])
+            dialled.append(name_at(addr[0]))
             far_ends.append(far)
             return near
 
@@ -2222,23 +2228,24 @@ class TestARedialThatCannotBeVerifiedSaysSo(TerminationCase):
 
     def test_an_ordinary_dial_failure_still_goes_the_other_way(self):
         """The other arm still works -- this is a split, not a replacement.
-
-        The reason is `internal destination` rather than `upstream
-        unreachable`, and that is _dial_failure_reason being right: the host
-        here is `localhost`, which resolves into loopback, and a name resolving
-        into private space with no `internal` entry is a config an
-        operator is one line from fixing. Asserted as the specific string rather
-        than "not the TLS one", or the test would still pass if the split
-        collapsed back into a single arm.
+        A refused connect is a host that is down, and an address the
+        internal check skipped is its own reason. Asserted as the specific
+        strings rather than "not the TLS one", or the test would still pass
+        if the split collapsed back into a single arm.
         """
         mod = _mod()
-        listener, response, log = self._drive(
-            mod, ConnectionRefusedError("connection refused"))
-        self.assertTrue(response.endswith(b"\r\n\r\nBad Gateway\n"),
-                        response)
-        self.assertIn("could not be reached", log)
-        self.assertIn(DROP_INTERNAL, log)
-        self.assertNotIn(DROP_UNVERIFIED, log)
+        for exc, reason in (
+                (ConnectionRefusedError("connection refused"),
+                 DROP_UNREACHABLE),
+                (InternalDestination("localhost resolves to 127.0.0.1"),
+                 DROP_INTERNAL)):
+            with self.subTest(reason=reason):
+                listener, response, log = self._drive(mod, exc)
+                self.assertTrue(
+                    response.endswith(b"\r\n\r\nBad Gateway\n"), response)
+                self.assertIn("could not be reached", log)
+                self.assertIn(reason, log)
+                self.assertNotIn(DROP_UNVERIFIED, log)
 
     def test_a_dead_broker_is_named_in_the_journal_not_to_the_guest(self):
         """The broker sentence names the broker and its --listen -- facts

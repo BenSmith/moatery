@@ -122,7 +122,7 @@ _moathut() {
             options="--method --path --override --json"
             ((n == 0)) && names=$(_moathut_huts) ;;
         allow)
-            options="--method --path --credential"
+            options="--method --path --credential --internal"
             ((n == 0)) && names=$(_moathut_huts) ;;
         block)
             options="--method --path --status"

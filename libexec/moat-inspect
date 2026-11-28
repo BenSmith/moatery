@@ -42,6 +42,7 @@ import sys
 # write.
 sys.dont_write_bytecode = True
 
+from moatery.egress_upstream import pin_internal
 from moatery.inspect_policy import load_policy
 from moatery.inspect_listener import Listener, build_minter
 from moatery.request_filter import load_request_filters
@@ -208,6 +209,7 @@ def main(argv=None):
         # No empty-policy fallback: see load_policy.
         print(f"error: could not read {policy_path}: {exc}", file=sys.stderr)
         return 1
+    policy = pin_internal(policy, lambda line: print(line, flush=True))
     filters_path = args.request_filters
     if filters_path is not None:
         try:

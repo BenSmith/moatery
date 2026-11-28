@@ -1197,10 +1197,11 @@ def explain(name, host, *, method=None, path=None, overrides=(), dirs,
     return lines
 
 
-def allow(name, host, *, methods, paths, credential=None, dirs,
-          runner=run, pause=time.sleep):
+def allow(name, host, *, methods, paths, credential=None, internal=False,
+          dirs, runner=run, pause=time.sleep):
     """Widen the hut's policy for HOST and apply it, keyed with
-    `credential` if given. None if the policy allows it already."""
+    `credential` if given, and with HOST in `internal_expected` if
+    `internal`. None if the policy allows it already."""
     with _held(_hut(name, dirs)):
         hut, settings = _inspected(name, dirs)
         policy = _policy(hut.policy)
@@ -1208,7 +1209,7 @@ def allow(name, host, *, methods, paths, credential=None, dirs,
         try:
             host = document.host_name(host)
             doc = document.allow(before, policy, host, methods, paths,
-                                 credential)
+                                 credential, internal)
         except RuleRefused as exc:
             raise HutError(f"allow: {exc}") from None
         if doc is None:
@@ -1220,7 +1221,19 @@ def allow(name, host, *, methods, paths, credential=None, dirs,
                                   if table not in held):
         applied = applied._replace(
             keyless=policy_from_document(doc).credential_for(host))
+    if internal and applied.running:
+        applied = applied._replace(pinned=_pinned(hut, host))
     return applied
+
+
+def _pinned(hut, host):
+    """The addresses the running inspector pinned HOST to, from its
+    status file, or None if that does not say."""
+    try:
+        lists = json.loads(hut.status.read_text())["lists"]
+        return tuple(lists["internal_addresses"][host])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def block(name, host, *, methods, paths, status=None, dirs, runner=run,
@@ -1505,11 +1518,14 @@ class Applied(NamedTuple):
     was restarted rather than reloaded, or None; `moved`, whether the
     workload's unit changed while it ran, which it has from its next
     start. `keyless` is the credential of a brokered host an `allow`
-    wrote rules without, which the broker sends without its key."""
+    wrote rules without, which the broker sends without its key;
+    `pinned`, the addresses in private space the inspector pinned the
+    host an `allow --internal` named to."""
     running: bool
     restarted: str | None = None
     moved: bool = False
     keyless: str | None = None
+    pinned: tuple | None = None
 
 
 def _apply_policy(hut, settings, staged, broker, runner, pause):

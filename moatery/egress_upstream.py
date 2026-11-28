@@ -39,11 +39,66 @@ BROKER_UPSTREAM_KEY = "broker\x00"
 # refusal in inspect_tls._is_http and the request parser, not this tuple.
 UPSTREAM_ALPN = ("http/1.1",)
 
+# Where a name is dialled only at an address the policy's
+# `internal_expected` pinned it to: loopback, private, shared, link-local
+# and documentation space, the broadcast address, and the IPv6 prefixes
+# that carry an IPv4 address into them.
+INTERNAL_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+    "169.254.0.0/16", "172.16.0.0/12", "192.0.2.0/24", "192.168.0.0/16",
+    "255.255.255.255/32",
+    "::/128", "::1/128", "fc00::/7", "fe80::/10", "::ffff:0:0/96",
+    "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16"))
+
+
+class InternalDestination(OSError):
+    """Every address the name resolved to is internal, and none is one the
+    policy pinned it to: nothing was dialled."""
+
+
+def internal(address) -> bool:
+    ip = ipaddress.ip_address(address)
+    return any(ip in net for net in INTERNAL_NETWORKS
+               if net.version == ip.version)
+
+
+def _addresses(host, port=None):
+    return [ipaddress.ip_address(sockaddr[0].split("%")[0])
+            for *_, sockaddr in socket.getaddrinfo(
+                host, port, type=socket.SOCK_STREAM)]
+
+
+def pin_internal(policy, log):
+    """`policy` with each `internal_expected` name pinned to the internal
+    addresses it resolves to now, which are then the only internal ones it
+    is dialled at until the next load. A name that resolves to none is
+    pinned to nothing, and `log` says so."""
+    pins = []
+    for host in policy.internal_expected:
+        try:
+            found = _addresses(host)
+        except OSError as exc:
+            found, why = [], f"it did not resolve ({exc})"
+        else:
+            why = "it resolved to no internal address"
+        held = tuple(sorted({str(a) for a in found if internal(a)}))
+        if held:
+            log(f"internal_expected {host} pinned to {', '.join(held)}")
+        else:
+            log(f"WARNING: internal_expected {host} is pinned to no "
+                f"address, so it is dialled at none in private space: "
+                f"{why}; reload once it resolves")
+        pins.append((host, held))
+    return policy._replace(internal_addresses=tuple(pins))
+
 
 class Upstream:
     """How this inspector reaches an authorised name, on either plane."""
 
-    def __init__(self, broker_endpoint=None):
+    def __init__(self, broker_endpoint=None, pinned=lambda host: ()):
+        # The addresses in private space `host` may be dialled at, from
+        # the policy enforced at the time of the dial.
+        self._pinned = pinned
         # Full verification against the host's trust store, and no key to
         # turn it off.
         self._ctx = ssl.create_default_context()
@@ -54,19 +109,42 @@ class Upstream:
             else broker_endpoint if isinstance(broker_endpoint, str)
             else tuple(broker_endpoint))
 
+    def connect(self, host, port):
+        """A socket connected to `host`, at the first of its addresses that
+        answers and is outside INTERNAL_NETWORKS or pinned there. The
+        address checked is the address connected, so no answer changed
+        between the two can pass the check."""
+        pinned = self._pinned(host)
+        failure = None
+        refused = []
+        for address in _addresses(host, port):
+            if internal(address) and str(address) not in pinned:
+                refused.append(str(address))
+                continue
+            try:
+                return socket.create_connection(
+                    (str(address), port),
+                    timeout=egress_relay.CONNECTION_TIMEOUT)
+            except OSError as exc:
+                failure = exc
+        if failure is not None:
+            raise failure
+        if not refused:
+            raise OSError(f"{host} resolved to no address")
+        raise InternalDestination(
+            f"{host} resolves to {', '.join(refused)}, in private space, "
+            f"and internal_expected does not pin it there")
+
     def dial_cleartext(self, host):
         """A plain connection to an authorised name, as a _Stream."""
-        sock = socket.create_connection(
-            (host, CLEARTEXT.guest_port),
-            timeout=egress_relay.CONNECTION_TIMEOUT)
+        sock = self.connect(host, CLEARTEXT.guest_port)
         sock.settimeout(egress_relay.RELAY_IDLE_TIMEOUT)
         return _Stream(sock)
 
 
     def dial_tls(self, host):
         """A verified TLS session to an allowlisted name, as a _Stream."""
-        sock = socket.create_connection(
-            (host, TLS.guest_port), timeout=egress_relay.CONNECTION_TIMEOUT)
+        sock = self.connect(host, TLS.guest_port)
         try:
             ssock = self._ctx.wrap_socket(sock, server_hostname=host)
         except BaseException:
@@ -236,27 +314,9 @@ def tls_failure(host, exc):
     return (DROP_UNVERIFIED, f"the TLS session to {host} failed: {exc}")
 
 
-def dial_failure_reason(host: str, internal_expected) -> str:
-    """Why a dial to an allowlisted name failed, as far as can be told.
-
-    A name that resolves into private space and has no `internal_expected`
-    entry was probably refused by the host's private-address rule; anything
-    else is a host that is down. The name is resolved again, since
-    create_connection does not say which address it tried, and a rotating
-    record can make that disagree: the cost is a misattributed counter, not
-    a wrong decision. The lookup is not bounded by CONNECTION_TIMEOUT.
-    """
-    if host in internal_expected:
-        return DROP_UNREACHABLE
-    try:
-        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
-    except OSError:
-        return DROP_UNREACHABLE
-    for info in infos:
-        try:
-            addr = ipaddress.ip_address(info[4][0])
-        except ValueError:
-            continue
-        if addr.is_private or addr.is_loopback or addr.is_link_local:
-            return DROP_INTERNAL
+def dial_failure_reason(exc) -> str:
+    """Why a dial to an allowed name failed: refused for its address, or a
+    host that is down."""
+    if isinstance(exc, InternalDestination):
+        return DROP_INTERNAL
     return DROP_UNREACHABLE
