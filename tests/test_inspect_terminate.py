@@ -24,6 +24,7 @@ CA signed, which is exactly the check that must not accidentally hold.
 """
 
 import io
+import json
 import os
 import re
 import socket
@@ -63,6 +64,7 @@ from moatery.egress_record import (
     DROP_BLOCKED,
     DROP_BROKER_UNREACHABLE,
     DROP_CLIENT_CERT,
+    DROP_CLOSED_AT_RELOAD,
     DROP_INTERNAL,
     DROP_NOT_HTTP,
     DROP_NOT_HTTP_POLICY,
@@ -76,7 +78,7 @@ from moatery.egress_record import (
     Where,
 )
 from moatery.inspect_policy import Policy
-from tests.policy_document import policy as rules_policy
+from tests.policy_document import policy as rules_policy, policy_document
 
 _MOD = None
 
@@ -1365,6 +1367,98 @@ class TestASpliceLoadedMidSessionIsNeverRead(TerminationCase):
         status = listener.status()
         self.assertEqual(status["drop_reasons"][DROP_SPLICED_SINCE], 1)
         self.assertEqual(status["dispositions"]["allowed"], 1)
+
+
+class TestAReloadClosesAnUpgradedSession(TerminationCase):
+    """Past a 101 nothing on the session is read, so no request after it
+    can be refused: a reload whose document blocks the upgrade request is
+    the one thing that ends it. Both legs here are TLS, whose sockets the
+    reload's thread shuts under the relay's."""
+
+    def _upgraded(self, origin, listener, reloaded):
+        """Upgrade, prove the tunnel carries bytes, reload to the document
+        `reloaded`, and return (what the guest read after, whether the
+        listener's thread ended)."""
+        path = self.tmp / "policy.json"
+        path.write_text(json.dumps(reloaded))
+        listener._policy_path = str(path)
+        ours, guest = _tcp_pair()
+        self.addCleanup(ours.close)
+        self.addCleanup(guest.close)
+        ours.settimeout(3.0)
+        guest.settimeout(3.0)
+        served = threading.Thread(
+            target=serve_tls, args=(listener.inspection, ours, _where("tls")),
+            daemon=True)
+        with unittest.mock.patch.object(
+                inspect_tls, "TLS", TLS._replace(guest_port=origin.port)), \
+                unittest.mock.patch.object(
+                    egress_upstream, "TLS",
+                    TLS._replace(guest_port=origin.port)):
+            served.start()
+            tls = self._guest_context().wrap_socket(
+                guest, server_hostname=self.HOST)
+            self.addCleanup(tls.close)
+            tls.sendall(b"GET /ws HTTP/1.1\r\nHost: localhost\r\n"
+                        b"Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += tls.recv(65536)
+            self.assertTrue(head.startswith(b"HTTP/1.1 101 "), head)
+            tls.sendall(b"ping")
+            deadline = time.monotonic() + 3.0
+            while (b"ping" not in b"".join(origin.requests)
+                   and time.monotonic() < deadline):
+                time.sleep(0.01)
+            self.assertIn(b"ping", b"".join(origin.requests),
+                          "the tunnel never carried a byte")
+            listener.reload_policy()
+            after = b""
+            try:
+                tls.sendall(b"pong")
+                tls.settimeout(1.0)
+                while chunk := tls.recv(65536):
+                    after += chunk
+            except (ssl.SSLError, OSError):
+                pass
+            served.join(timeout=3.0)
+        return after, not served.is_alive()
+
+    def test_one_its_request_is_blocked_by_now_is_closed(self):
+        mod = _mod()
+        origin = _Origin(self.origin_pem, follow=True,
+                         response=b"HTTP/1.1 101 Switching Protocols\r\n"
+                                  b"Upgrade: websocket\r\n"
+                                  b"Connection: Upgrade\r\n\r\n")
+        self.addCleanup(origin.close)
+        listener, out = self._listener(mod, origin)
+        after, ended = self._upgraded(origin, listener, policy_document(
+            "* localhost * allow", "GET localhost /ws block"))
+        self.assertTrue(ended, "the session outlived the reload")
+        self.assertEqual(after, b"")
+        self.assertIn('reason="closed at a reload: its request is refused '
+                      'now, blocked by rule: rule GET localhost /ws"',
+                      out.getvalue())
+        self.assertEqual(
+            listener.status()["drop_reasons"][DROP_CLOSED_AT_RELOAD], 1)
+
+    def test_one_the_new_document_still_allows_carries_on(self):
+        mod = _mod()
+        origin = _Origin(self.origin_pem, follow=True,
+                         response=b"HTTP/1.1 101 Switching Protocols\r\n"
+                                  b"Upgrade: websocket\r\n"
+                                  b"Connection: Upgrade\r\n\r\n")
+        self.addCleanup(origin.close)
+        listener, out = self._listener(mod, origin)
+        after, ended = self._upgraded(origin, listener, policy_document(
+            "* localhost * allow", "GET localhost /other block"))
+        self.assertFalse(ended, "a reload that allows it closed it")
+        deadline = time.monotonic() + 3.0
+        while (b"pong" not in b"".join(origin.requests)
+               and time.monotonic() < deadline):
+            time.sleep(0.01)
+        self.assertIn(b"pong", b"".join(origin.requests))
+        self.assertNotIn("closed at a reload", out.getvalue())
 
 
 class TestARefusedBodyIsReadBeforeTheClose(TerminationCase):

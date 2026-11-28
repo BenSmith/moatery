@@ -6,7 +6,9 @@ the planes are functions with one dependency. The accept loop, the ceiling
 and the status file belong to the process (moatery/inspect_listener.py).
 """
 
+import contextlib
 import json
+import socket
 import sys
 import threading
 
@@ -58,6 +60,43 @@ class Inspection:
         # (document digest, run) pairs already warned about.
         self._unrunnable = set()
         self._unrunnable_lock = threading.Lock()
+        # What relays past its one decision, which nothing after reads: a
+        # splice, a request from its head to the end of its answer, and a
+        # connection past a 101. A reload asks each again.
+        self._unread = set()
+        self._unread_lock = threading.Lock()
+
+    @contextlib.contextmanager
+    def unread(self, otherwise, decided, *socks):
+        """Hold a relay of `socks` that no later decision reads, while it
+        runs, for a reload to close (close_unread). `otherwise(policy)` is
+        why that policy would not relay it as `decided` did, or None.
+
+        Asked of the policy enforced as it starts too, where a reload
+        since its decision replaced `decided`: that reload did not see it.
+        What the relay meets once it is closed so is not raised; `why`
+        says it was closed.
+        """
+        held = Unread(otherwise, socks)
+        with self._unread_lock:
+            self._unread.add(held)
+            if self.policy is not decided:
+                held.close_unless(self.policy)
+        try:
+            yield held
+        except Exception:
+            if held.why is None:
+                raise
+        finally:
+            with self._unread_lock:
+                self._unread.discard(held)
+
+    def close_unread(self, policy):
+        """Close each held relay `policy` would not relay as it was
+        decided."""
+        with self._unread_lock:
+            for held in self._unread:
+                held.close_unless(policy)
 
     def log(self, line):
         # One write of the line WITH its newline. print() writes the two
@@ -122,6 +161,33 @@ class Inspection:
         self.counters.record_note(kind)
         named = "" if host is None else f" host={host}"
         self.log(f"note {where}{named} reason={quoted(f'{kind}: {detail}')}")
+
+
+class Unread:
+    """A relay held by Inspection.unread: `why` it was closed, None while
+    a policy relays it as it was decided."""
+
+    def __init__(self, otherwise, socks):
+        self._otherwise, self._socks = otherwise, socks
+        self.why = None
+
+    def close_unless(self, policy):
+        """Close the relay's sockets if `policy` would not relay it as it
+        was decided. Under the lock the relay is held by, so a socket is
+        never shut after the relay's own thread let go of it."""
+        if self.why is not None:
+            return
+        self.why = self._otherwise(policy)
+        if self.why is None:
+            return
+        for sock in self._socks:
+            try:
+                # The socket's own, not an SSLSocket's, which would drop
+                # its TLS state from under the relay's thread. Each end
+                # then reads as closed, and the relay returns.
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
+            except OSError:
+                pass
 
 
 def rule_fields(rule, rule_split=None):

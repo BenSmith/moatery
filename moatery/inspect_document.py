@@ -11,6 +11,9 @@ tests/test_closure.py holds that line.
 import fnmatch
 import functools
 import hashlib
+import ipaddress
+import re
+import socket
 import urllib.parse
 from typing import NamedTuple
 
@@ -66,6 +69,27 @@ def hostname_empty_label(host: str) -> bool:
     and logged as `a.example.`.
     """
     return "" in host.split(".")
+
+
+def hostname_odd_address(host: str) -> str | None:
+    """The IPv4 address a normalised name is, where it is spelt other
+    than as four decimal numbers, or None.
+
+    The resolver reads `127.1`, `2130706433`, `0x7f.1` and `0177.0.0.1`
+    as 127.0.0.1, so a rule naming an address would match one spelling
+    of it while the dial reached it by any.
+    """
+    try:
+        packed = socket.inet_aton(host)
+    except OSError:
+        return None
+    address = socket.inet_ntoa(packed)
+    try:
+        if str(ipaddress.IPv4Address(host)) == host:
+            return None
+    except ValueError:
+        pass
+    return address
 
 
 def hostname_match(host: str, patterns) -> bool:
@@ -215,6 +239,30 @@ _UNRESERVED = frozenset(
 
 _HEX = frozenset("0123456789abcdefABCDEF")
 
+# What origins decode from an escape before they route, and a rule's path
+# is written with: printable ASCII but the unreserved, decoded already;
+# `/`, whose reading is its own; `%`, which would decode twice; `?` and
+# `#`, which would end the path; and the backslash, refused.
+_DECODED = frozenset(map(chr, range(0x21, 0x7f))) - _UNRESERVED - set(
+    "/%?#\\")
+
+_ESCAPE = re.compile(r"%([0-9A-F]{2})")
+
+
+def decode_path(path):
+    """A normalised path's decoded reading: each escape of a character in
+    _DECODED decoded, and the rest kept.
+
+    `/a%3Ab` is `/a:b` to an origin that decodes before it routes and
+    `/a%3Ab` to one that does not, so both are asked about.
+    """
+    return _ESCAPE.sub(_decoded, path)
+
+
+def _decoded(match):
+    ch = chr(int(match[1], 16))
+    return ch if ch in _DECODED else match[0]
+
 
 def _decode_unreserved(path):
     """A path with unreserved percent-encodings decoded and the rest kept.
@@ -354,8 +402,8 @@ KEYLESS = "none"
 # here; egress_record lists them with every other.
 DROP_BLOCKED = "blocked by rule"
 # Two readings of a request decided differently: its method's, or its
-# path's, an encoded slash's or a loose one. The origin chooses between
-# them, so neither decides.
+# path's, decoded, an encoded slash's or a loose one. The origin chooses
+# between them, so neither decides.
 DROP_READINGS_SPLIT = "readings decided differently"
 DEFAULT_KEYS = ("action", "status")
 
@@ -530,6 +578,12 @@ def rule_host(value) -> str:
             f"with")
     if hostname_empty_label(name):
         raise ValueError(f"host {value!r} has an empty label")
+    address = None if name != host else hostname_odd_address(host)
+    if address is not None:
+        raise ValueError(
+            f"host {value!r} is the address {address} spelt otherwise, "
+            f"which a request naming it is refused for; it is written "
+            f"{address!r}")
     return host
 
 
@@ -576,9 +630,13 @@ def rule_path(value) -> str:
             f"path {value!r}: a prefix does not end in /; it is written "
             f"{_prefix(stem)!r}")
     try:
-        normal = normalise_path(stem)
+        normal = decode_path(normalise_path(stem))
     except ValueError as exc:
         raise ValueError(f"path {value!r}: {exc}") from None
+    if "*" in normal:
+        raise ValueError(
+            f"path {value!r}: %2A is a * to an origin that decodes it, and "
+            f"a * is the whole path or a final /* and nowhere else")
     if normal != stem:
         raise ValueError(
             f"path {value!r} is not in the form a request is matched in; "

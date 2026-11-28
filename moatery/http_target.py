@@ -17,7 +17,8 @@ import ipaddress
 from typing import NamedTuple
 
 from .inspect_document import (
-    hostname_bad_character, hostname_empty_label, normalize_hostname,
+    hostname_bad_character, hostname_empty_label, hostname_odd_address,
+    normalize_hostname,
 )
 from .inspect_document import normalise_path as _normalise_path
 from .egress_plane import CLEARTEXT, TLS
@@ -139,6 +140,11 @@ def host_from_authority(authority, scheme=SCHEME_HTTP):
         if hostname_empty_label(host):
             raise RequestUnreadable(
                 f"authority {authority!r} has an empty label")
+        address = hostname_odd_address(host)
+        if address is not None:
+            raise RequestUnreadable(
+                f"authority {authority!r} is the address {address} spelt "
+                "otherwise, which a rule naming the address would not match")
     # A plane only ever dials its own port, so an authority naming another
     # describes a destination neither end is on.
     if port not in ("", str(scheme.port)):

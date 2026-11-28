@@ -18,6 +18,7 @@ from .commands import (DEFAULT_IMAGE, DEFAULT_LIBEXEC, HutError, allow,
 from .netns import NetnsError
 from .paths import user_dirs
 from .process import CommandFailed
+from .rules import LITERAL
 
 PUBLIC = ("{create,enter,cp,log,explain,allow,block,rules,"
           "network-policy,request-filters,stop,rm,ls,credential,ptyxis}")
@@ -269,22 +270,30 @@ def print_refused(name, rows, names):
         print(f"hut {name}: its policy refuses nothing its record or its "
               "responder holds")
         return
+    marked = False
     if rows:
         width = max(len(host) for _n, host, _reason, _req in rows)
         print("refused, and refused by the policy now:")
         for n, host, reason, request in rows:
-            said = ""
+            said, method, path = "", None, None
             if request:
                 method, path, named = request
                 said = f"{method} {path}" + (
                     f" override={','.join(named)}" if named else "") + "  "
-            print(f"  {n:>6}  {host:<{width}}  {said}({reason})")
+            mark = ""
+            # `allow` reads a * in either as any, as a rule does.
+            if method == "*" or (path is not None and "*" in path):
+                mark, marked = f"  {LITERAL}", True
+            print(f"  {n:>6}  {host:<{width}}  {said}({reason}){mark}")
     if names:
         print("names asked for that no rule names:")
         for n, host in names:
             print(f"  {n:>6}  {host}")
     print(f"to allow one: moathut allow {name} HOST "
           "[--method M]... [--path P]...")
+    if marked:
+        print(f"a line ending {LITERAL} holds a * the workload sent, which "
+              "--method and --path read as any")
 
 
 def _stopped(signum, frame):

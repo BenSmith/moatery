@@ -34,10 +34,13 @@ from moatery.inspect_document import (
     normalize_hostname,
     DROP_BLOCKED,
     DROP_READINGS_SPLIT,
+    RequestFilter,
+    RequestFilters,
     Rule,
     path_readings,
 )
 from moatery.egress_plane import CLEARTEXT, TLS, plane_for_port
+from moatery.http_request import parse_request
 from tests.policy_document import policy as make_policy, policy_document
 from moatery.inspect_policy import Policy, load_policy
 from moatery.request_filter import load_request_filters
@@ -62,6 +65,7 @@ from moatery import peer_identity
 from moatery.inspect_tls import serve_tls, serve_terminated
 from moatery.inspect_http import INTERIM_MAX, serve_cleartext
 from moatery.inspect_listener import Ceiling, Listener, build_minter
+from moatery.inspect_scope import Inspection
 from moatery import sd_listen
 from moatery.egress_upstream import (
     BROKER_UPSTREAM_KEY, UPSTREAM_ALPN, UPSTREAMS_MAX,
@@ -70,6 +74,7 @@ from moatery.egress_upstream import (
 from moatery.egress_record import (
     DROP_CEILING,
     DROP_CLIENT_CERT,
+    DROP_CLOSED_AT_RELOAD,
     DROP_CALLER_CLOSED,
     DROP_ECH_SPLICED,
     DROP_NO_SOCKET_TABLE,
@@ -2227,6 +2232,19 @@ class TestLogInjection(unittest.TestCase):
                     read_client_hello(
                         _FakeSocket([_hello_bytes(server_name=name)]))
 
+    def test_an_address_spelt_otherwise_is_refused(self):
+        """A spliced name is dialled as the resolver reads it, so a rule
+        naming the address must be the one spelling that reaches it."""
+        for name in ("2130706433", "127.1", "0x7f.0.0.1."):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(HelloUnreadable,
+                                            "spelt otherwise"):
+                    read_client_hello(
+                        _FakeSocket([_hello_bytes(server_name=name)]))
+        hello = read_client_hello(
+            _FakeSocket([_hello_bytes(server_name="127.0.0.1")]))
+        self.assertEqual(hello.server_name, "127.0.0.1")
+
     def test_an_ordinary_name_still_reads(self):
         """The guard must not cost the names that are not attacks."""
         hello = read_client_hello(
@@ -2594,6 +2612,20 @@ class TestPolicyEnforcement(_CleartextRig):
                 self.assertIn(b"403", sent)
                 self.assertEqual(dialled, [])
 
+    def test_an_escape_of_a_blocked_path_s_character_never_reaches_it(self):
+        """An origin that decodes `%3A` before it routes serves this as
+        the blocked path, which the allow above it decides as sent."""
+        policy = self._policy("* a.example /v1/* allow",
+                              "POST a.example /v1/models/m:generate block")
+        log, sent, dialled = self._run(
+            [], self._get("/v1/models/m%3agenerate", method="POST"),
+            policy=policy)
+        self.assertIn(DROP_READINGS_SPLIT, log)
+        self.assertIn('rule_split="POST a.example /v1/models/m:generate"',
+                      log)
+        self.assertIn(b"403", sent)
+        self.assertEqual(dialled, [])
+
     def test_a_head_where_a_get_rule_blocks_never_reaches_the_origin(self):
         """Many origins run HEAD as GET, side effects included, so a GET
         block holds for HEAD; HEAD where GET is allowed is served."""
@@ -2795,6 +2827,33 @@ class TestCleartextAuthorisation(unittest.TestCase):
             with self.subTest(authority=authority):
                 with self.assertRaisesRegex(RequestUnreadable, "empty label"):
                     host_from_authority(authority)
+
+    def test_an_address_spelt_otherwise_is_refused(self):
+        for authority in ("127.1", "2130706433:80", "0x7f.0.0.1",
+                          "0177.0.0.1", "0"):
+            with self.subTest(authority=authority):
+                with self.assertRaisesRegex(RequestUnreadable,
+                                            "spelt otherwise"):
+                    host_from_authority(authority)
+        self.assertEqual(host_from_authority("127.0.0.1:80").host,
+                         "127.0.0.1")
+
+    def test_a_block_of_an_address_holds_for_its_every_spelling(self):
+        """The resolver dials 2852039166 as 169.254.169.254, which the
+        rule names, so the name the rule cannot match is refused, 400,
+        and never dialled."""
+        policy = make_policy("* 169.254.169.254 * block", default="allow",
+                             tls="inspect")
+        for host, status in (("169.254.169.254", b"403"),
+                             ("2852039166", b"400"),
+                             ("169.254.43518", b"400"),
+                             ("0xa9fea9fe", b"400")):
+            with self.subTest(host=host):
+                _, got, ups = self._run(
+                    [], b"GET /latest/meta-data/ HTTP/1.1\r\nHost: "
+                    + host.encode() + b"\r\n\r\n", [_OK], policy=policy)
+                self.assertEqual(ups, [])
+                self.assertTrue(got.startswith(b"HTTP/1.1 " + status), got)
 
     def test_an_ipv6_literal_authority_is_still_read(self):
         self.assertEqual(host_from_authority("[2001:DB8::1]:80").host,
@@ -4744,11 +4803,11 @@ class TestPolicyReload(unittest.TestCase):
             "WARNING: policy not reloaded, still enforcing "
             f"{before.digest[:12]}"), 3)
 
-    def test_the_next_request_on_a_connection_has_the_new_policy(self):
-        """A request relaying when the reload lands is let finish; the
-        next one on the same connection is refused by the new document,
-        and one it admits is let through."""
-        listener = self._listener(_SPLICE_A)
+    def _across_a_reload(self, before, after, requests):
+        """`requests` on one cleartext connection, the policy reloaded
+        from `before` to `after` while the first is dialled; the record's
+        (path, decision, reason) for each."""
+        listener = self._listener(before)
         record = os.path.join(self.dir, "requests.log")
         listener.inspection.record = egress_record.RequestLog(record)
         self.addCleanup(listener.inspection.record.close)
@@ -4757,17 +4816,19 @@ class TestPolicyReload(unittest.TestCase):
         self.addCleanup(guest.close)
         ours.settimeout(2.0)
         guest.settimeout(2.0)
-        guest.sendall(b"GET /1 HTTP/1.1\r\nHost: a.example\r\n\r\n"
-                      b"GET /2 HTTP/1.1\r\nHost: a.example\r\n\r\n"
-                      b"GET /3 HTTP/1.1\r\nHost: b.example\r\n\r\n")
+        guest.sendall(b"".join(
+            f"GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n".encode()
+            for path, host in requests))
         guest.shutdown(socket.SHUT_WR)
         answer = threading.Thread(target=_read_all, args=(guest,),
                                   daemon=True)
         answer.start()
+        reloaded = []
 
         def dial(addr, timeout=None):
-            if addr[0] == "a.example":
-                self._write(_SPLICE_B)
+            if not reloaded:
+                reloaded.append(addr[0])
+                self._write(after)
                 listener.reload_policy()
             near, far = socket.socketpair()
             self.addCleanup(near.close)
@@ -4781,10 +4842,30 @@ class TestPolicyReload(unittest.TestCase):
                     egress_relay, "RELAY_IDLE_TIMEOUT", 2.0):
             serve_cleartext(listener.inspection, ours, _where("cleartext"))
         with open(record) as fh:
-            lines = [json.loads(ln) for ln in fh]
-        self.assertEqual([(ln["path"], ln["decision"]) for ln in lines],
+            return [(ln["path"], ln["decision"], ln["reason"])
+                    for ln in map(json.loads, fh)]
+
+    def test_the_next_request_on_a_connection_has_the_new_policy(self):
+        """A request relaying when the reload lands, which the new document
+        allows too, is let finish; the next one on the same connection is
+        refused by the new document, and one it admits is let through."""
+        lines = self._across_a_reload(
+            policy_document("* a.example * splice", "* c.example * splice",
+                            tls="splice"),
+            policy_document("* a.example * splice", "* b.example * splice",
+                            tls="splice"),
+            [("/1", "a.example"), ("/2", "c.example"), ("/3", "b.example")])
+        self.assertEqual([(path, decision) for path, decision, _ in lines],
                          [("/1", "allowed"), ("/2", "blocked"),
                           ("/3", "allowed")])
+
+    def test_a_request_relaying_when_a_reload_refuses_it_is_cut(self):
+        """Decided before the reload, it is asked again as it is held, and
+        the connection ends with it, so nothing after is read."""
+        lines = self._across_a_reload(
+            _SPLICE_A, _SPLICE_B,
+            [("/1", "a.example"), ("/2", "a.example"), ("/3", "b.example")])
+        self.assertEqual(lines, [("/1", "blocked", DROP_CLOSED_AT_RELOAD)])
 
     def test_a_request_is_decided_by_one_document(self):
         """A reload landing between a request's questions does not answer
@@ -4834,6 +4915,376 @@ def _serve_with(test, insp, request_bytes):
         serve_cleartext(insp, ours, _where("cleartext"))
     ours.close()
     return insp.out.getvalue(), _read_all(guest), dialled
+
+
+def _read_head(sock):
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = sock.recv(65536)
+        if not chunk:
+            break
+        head += chunk
+    return head
+
+
+def _read_for(sock, want):
+    """What `sock` gives until `want` is in it, it ends, or it times out."""
+    got = b""
+    while want not in got:
+        try:
+            chunk = sock.recv(65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        got += chunk
+    return got
+
+
+class TestAReloadClosesWhatNoDecisionReads(unittest.TestCase):
+    """A splice, a request between its head and the end of its answer, and
+    a connection past a 101 are decided once, and nothing after is read: a
+    reload asks each again, and closes one its document would not relay as
+    it was decided. Driven through reload_policy, with the relay live on
+    its own thread, as it is in the listener."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.path = os.path.join(self.dir, "policy.json")
+        self.out = io.StringIO()
+
+    def _listener(self, doc):
+        Path(self.path).write_text(json.dumps(doc))
+        listener = Listener([], self.out, policy=load_policy(self.path),
+                            policy_path=self.path)
+        record = os.path.join(self.dir, "requests.log")
+        listener.inspection.record = egress_record.RequestLog(record)
+        self.addCleanup(listener.inspection.record.close)
+        self.record = record
+        return listener
+
+    def _pair(self):
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        a.settimeout(2.0)
+        b.settimeout(2.0)
+        return a, b
+
+    def _live(self, listener, served, guest, far, reloaded):
+        """Reload to `reloaded` while the thread `served` relays, and
+        return whether it ended, and the record's lines."""
+        guest.sendall(b"ping")
+        self.assertEqual(far.recv(4), b"ping", "the relay is not live")
+        Path(self.path).write_text(json.dumps(reloaded))
+        listener.reload_policy()
+        served.join(timeout=2.0)
+        ended = not served.is_alive()
+        if not ended:
+            guest.sendall(b"pong")
+            self.assertEqual(far.recv(4), b"pong")
+            guest.close()
+            served.join(timeout=3.0)
+        listener.inspection.record.close()
+        lines = [json.loads(line) for line in
+                 Path(self.record).read_text().splitlines()]
+        return ended, lines
+
+    def _splice(self, reloaded):
+        doc = policy_document("* *.apple.com * splice", tls="splice")
+        listener = self._listener(doc)
+        ours, guest = self._pair()
+        near, far = self._pair()
+        hello = _hello_bytes(server_name="tracking.apple.com")
+        guest.sendall(hello)
+        with unittest.mock.patch.object(
+                socket, "create_connection", return_value=near), \
+                unittest.mock.patch.object(
+                    egress_relay, "RELAY_IDLE_TIMEOUT", 5.0):
+            served = threading.Thread(target=serve_tls, args=(
+                listener.inspection, ours, _where("tls")), daemon=True)
+            served.start()
+            got = b""
+            while len(got) < len(hello):
+                got += far.recv(65536)
+            self.assertEqual(got, hello, "the splice never relayed")
+            ended, lines = self._live(listener, served, guest, far, reloaded)
+        return listener, ended, lines, guest, far
+
+    def test_a_splice_its_name_is_blocked_by_now_is_closed(self):
+        listener, ended, lines, guest, far = self._splice(policy_document(
+            "* *.apple.com * splice", "* tracking.apple.com * block",
+            tls="splice"))
+        self.assertTrue(ended, "the splice outlived the reload")
+        self.assertEqual(guest.recv(1), b"")
+        self.assertEqual(far.recv(1), b"")
+        self.assertIn('reason="closed at a reload: tracking.apple.com is no '
+                      'longer spliced: rule * tracking.apple.com * blocks '
+                      'it now"', self.out.getvalue())
+        self.assertEqual(
+            [(line["decision"], line["reason"], line["rule"])
+             for line in lines],
+            [("blocked", DROP_CLOSED_AT_RELOAD, "* *.apple.com *")])
+        self.assertEqual(
+            listener.status()["drop_reasons"][DROP_CLOSED_AT_RELOAD], 1)
+
+    def test_a_splice_its_name_is_still_spliced_by_carries_on(self):
+        _, ended, lines, _, _ = self._splice(policy_document(
+            "* *.apple.com * splice", "* ads.apple.com * block",
+            tls="splice"))
+        self.assertFalse(ended, "a reload that splices it closed it")
+        self.assertEqual([line["decision"] for line in lines], ["spliced"])
+        self.assertNotIn("closed at a reload", self.out.getvalue())
+
+    def _upgrade(self, reloaded):
+        listener = self._listener(policy_document("* a.example * allow"))
+        ours, guest = self._pair()
+        near, far = self._pair()
+        with unittest.mock.patch.object(
+                socket, "create_connection", return_value=near), \
+                unittest.mock.patch.object(
+                    egress_relay, "RELAY_IDLE_TIMEOUT", 5.0):
+            served = threading.Thread(target=serve_cleartext, args=(
+                listener.inspection, ours, _where("cleartext")), daemon=True)
+            served.start()
+            guest.sendall(b"GET /ws HTTP/1.1\r\nHost: a.example\r\n"
+                          b"Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+            self.assertIn(b"Upgrade: websocket", _read_head(far))
+            far.sendall(b"HTTP/1.1 101 Switching Protocols\r\n"
+                        b"Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+            self.assertTrue(_read_head(guest).startswith(
+                b"HTTP/1.1 101 "))
+            ended, lines = self._live(listener, served, guest, far, reloaded)
+        return listener, ended, lines, guest
+
+    def test_an_upgrade_its_request_is_blocked_by_now_is_closed(self):
+        listener, ended, lines, guest = self._upgrade(policy_document(
+            "* a.example * allow", "GET a.example /ws block"))
+        self.assertTrue(ended, "the upgraded connection outlived the reload")
+        self.assertEqual(guest.recv(1), b"")
+        self.assertIn('reason="closed at a reload: its request is refused '
+                      'now, blocked by rule: rule GET a.example /ws"',
+                      self.out.getvalue())
+        # The line keeps the 101 it was answered.
+        self.assertEqual(
+            [(line["decision"], line["reason"], line["status"],
+              line["rule"]) for line in lines],
+            [("blocked", DROP_CLOSED_AT_RELOAD, 101, "* a.example *")])
+
+    def test_an_upgrade_decided_otherwise_but_allowed_is_closed_too(self):
+        """Sent to the broker now, its tunnel to the origin is not where
+        the document sends it."""
+        _, ended, _, _ = self._upgrade(policy_document(
+            "* a.example * allow",
+            "GET a.example /other allow credential=k"))
+        self.assertTrue(ended)
+        self.assertIn("a.example is brokered otherwise now",
+                      self.out.getvalue())
+
+    def test_an_upgrade_the_new_document_allows_alike_carries_on(self):
+        _, ended, lines, _ = self._upgrade(policy_document(
+            "* a.example * allow", "GET a.example /other block"))
+        self.assertFalse(ended, "a reload that allows it closed it")
+        self.assertEqual([(line["decision"], line["status"])
+                          for line in lines], [("allowed", 101)])
+
+    def _stream(self, request, seen, reloaded, answer=b"", rest=b""):
+        """`request` served on its own thread until the origin has read
+        `seen` of it and the guest the `answer` begun, to its `four`; then
+        a reload to
+        `reloaded`, and `rest` sent on, by the origin if it answered, else
+        by the guest. Whether the relay ended, what the far side read of
+        `rest`, what the guest read after, and the record's lines."""
+        listener = self._listener(policy_document("* a.example * allow"))
+        ours, guest = self._pair()
+        near, far = self._pair()
+        with unittest.mock.patch.object(
+                socket, "create_connection", return_value=near), \
+                unittest.mock.patch.object(
+                    egress_relay, "RELAY_IDLE_TIMEOUT", 5.0):
+            served = threading.Thread(target=serve_cleartext, args=(
+                listener.inspection, ours, _where("cleartext")), daemon=True)
+            served.start()
+            guest.sendall(request)
+            self.assertIn(seen, _read_for(far, seen),
+                          "the request never reached the origin")
+            if answer:
+                far.sendall(answer)
+                self.assertIn(b"four\r\n", _read_for(guest, b"four\r\n"),
+                              "the answer begun never reached the guest")
+            Path(self.path).write_text(json.dumps(reloaded))
+            listener.reload_policy()
+            sender, reader = (far, guest) if answer else (guest, far)
+            try:
+                sender.sendall(rest)
+            except OSError:
+                pass
+            got = _read_for(reader, rest)
+            after = b"" if answer else _read_for(guest, b"\r\n\r\n")
+            served.join(timeout=2.0)
+            ended = not served.is_alive()
+            guest.close()
+            served.join(timeout=3.0)
+        listener.inspection.record.close()
+        lines = [json.loads(line) for line in
+                 Path(self.record).read_text().splitlines()]
+        return ended, got, after, lines
+
+    def test_an_answer_still_coming_when_its_path_is_blocked_is_cut(self):
+        """A download decided before the block would otherwise run to its
+        end; the guest reads none of what the origin sends after."""
+        ended, got, _, lines = self._stream(
+            b"GET /dl HTTP/1.1\r\nHost: a.example\r\n\r\n", b"GET /dl ",
+            policy_document("* a.example * allow", "GET a.example /dl block"),
+            answer=b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                   b"4\r\nfour\r\n",
+            rest=b"4\r\nmore\r\n0\r\n\r\n")
+        self.assertTrue(ended, "the download outlived the block")
+        self.assertEqual(got, b"")
+        self.assertIn('reason="closed at a reload: its request is refused '
+                      'now, blocked by rule: rule GET a.example /dl"',
+                      self.out.getvalue())
+        # The line keeps the 200 it was answered.
+        self.assertEqual(
+            [(line["decision"], line["reason"], line["status"])
+             for line in lines],
+            [("blocked", DROP_CLOSED_AT_RELOAD, 200)])
+
+    def test_a_body_still_going_up_when_its_path_is_blocked_is_cut(self):
+        """An upload decided before the block would otherwise send all it
+        has; the origin reads none of what the guest sends after."""
+        ended, got, after, lines = self._stream(
+            b"POST /up HTTP/1.1\r\nHost: a.example\r\n"
+            b"Transfer-Encoding: chunked\r\n\r\n4\r\nfour\r\n", b"four",
+            policy_document("* a.example * allow", "POST a.example /up block"),
+            rest=b"4\r\nmore\r\n0\r\n\r\n")
+        self.assertTrue(ended, "the upload outlived the block")
+        self.assertNotIn(b"more", got)
+        self.assertEqual(after, b"", "the guest was answered on a closed "
+                         "connection")
+        self.assertEqual(
+            [(line["decision"], line["reason"], line["status"])
+             for line in lines],
+            [("blocked", DROP_CLOSED_AT_RELOAD, None)])
+
+    def test_an_answer_the_new_document_allows_alike_comes_whole(self):
+        ended, got, _, lines = self._stream(
+            b"GET /dl HTTP/1.1\r\nHost: a.example\r\n\r\n", b"GET /dl ",
+            policy_document("* a.example * allow",
+                            "GET a.example /other block"),
+            answer=b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                   b"4\r\nfour\r\n",
+            rest=b"4\r\nmore\r\n0\r\n\r\n")
+        self.assertFalse(ended, "a reload that allows it closed it")
+        self.assertIn(b"more", got)
+        self.assertEqual([(line["decision"], line["status"])
+                          for line in lines], [("allowed", 200)])
+        self.assertNotIn("closed at a reload", self.out.getvalue())
+
+    def test_a_relay_held_after_a_reload_is_asked_of_the_new_policy(self):
+        """A reload between a relay's decision and its hold does not see
+        it, so the hold asks the policy enforced then, and closes it
+        before a byte moves."""
+        insp = Inspection(make_policy("* a.example * allow"))
+        asked = []
+
+        def otherwise(policy):
+            asked.append(policy)
+            return "decided otherwise"
+
+        ours, theirs = self._pair()
+        gone = socket.socket()
+        gone.close()
+        with insp.unread(otherwise, make_policy(), ours, gone) as held:
+            self.assertEqual(theirs.recv(1), b"")
+            insp.close_unread(insp.policy)
+            raise OSError("what the relay meets on a socket closed so")
+        self.assertEqual((held.why, asked), ("decided otherwise",
+                                             [insp.policy]))
+        insp.close_unread(insp.policy)
+        self.assertEqual(len(asked), 1, "a closed relay was asked again")
+
+    def test_a_relay_its_own_policy_decided_is_not_asked_at_its_hold(self):
+        """With no reload since its decision there is nothing to ask, and a
+        request is not decided twice."""
+        insp = Inspection(make_policy("* a.example * allow"))
+        asked = []
+        ours, _ = self._pair()
+        with insp.unread(asked.append, insp.policy, ours) as held:
+            pass
+        self.assertEqual((held.why, asked), (None, []))
+
+    def test_what_a_reload_asks_of_a_request(self):
+        """Each way _forward would not relay its request as it did: refused,
+        its readings split too, or filtered where it was not; and an
+        upgrade's, to a name a splice decides or brokered now. On port 80 a
+        splice rule allows."""
+        def asked(target, rules, pinned=None, brokered=None, filtered=(),
+                  was_filtered=False, upgrade=True):
+            offer = ("Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                     if upgrade else "")
+            req = parse_request(f"GET {target} HTTP/1.1\r\nHost: a.example"
+                                f"\r\n{offer}\r\n".encode())
+            policy = make_policy(*rules, tls="inspect")._replace(
+                request_filters=RequestFilters(tuple(
+                    RequestFilter(h, "/bin/true") for h in filtered), "d"))
+            return inspect_http._relayed_otherwise(
+                req, brokered, False, pinned, was_filtered)(policy)
+
+        allowed = ("* a.example * allow",)
+        self.assertIsNone(asked("/ws", allowed))
+        self.assertEqual(
+            asked("/a%2Fb", ("* a.example /a%2Fb allow",
+                             "* a.example /a/* block")),
+            "its request is refused now, readings decided differently: "
+            "rule * a.example /a%2Fb and rule * a.example /a/*")
+        self.assertEqual(asked("/ws", ()), "its request is refused now, "
+                         "blocked by rule: default")
+        self.assertEqual(asked("/ws", ("* a.example * splice",),
+                               pinned="a.example"),
+                         "rule * a.example * splices a.example now")
+        self.assertIsNone(asked("/ws", ("* a.example * splice",)))
+        self.assertEqual(asked("/ws", allowed, brokered="k"),
+                         "a.example is brokered otherwise now")
+        # Its next request is decided by the document.
+        self.assertIsNone(asked("/r", ("* a.example * splice",),
+                                pinned="a.example", upgrade=False))
+        self.assertIsNone(asked("/r", allowed, brokered="k", upgrade=False))
+        self.assertEqual(asked("/ws", allowed, filtered=("*.example",)),
+                         "a.example's request bodies are filtered now, and "
+                         "a filtered host takes no upgrade")
+        self.assertEqual(asked("/up", allowed, filtered=("*.example",),
+                               upgrade=False),
+                         "a.example's request bodies are filtered now")
+        # Its body went whole through a filter before it was sent.
+        self.assertIsNone(asked("/up", allowed, filtered=("*.example",),
+                                was_filtered=True, upgrade=False))
+        self.assertIsNone(asked("/up", allowed, was_filtered=True,
+                                upgrade=False))
+
+    def test_what_a_reload_asks_of_a_splice(self):
+        def asked(*rules):
+            return inspect_tls._unspliced("a.apple.com")(
+                make_policy(*rules, tls="inspect"))
+
+        self.assertIsNone(asked("* *.apple.com * splice"))
+        self.assertIsNone(asked("* a.apple.com * splice"))
+        self.assertEqual(asked("GET a.apple.com /x allow"),
+                         "a.apple.com is no longer spliced: its requests "
+                         "are decided one by one now")
+        self.assertEqual(asked(), "a.apple.com is no longer spliced: "
+                         "default blocks it now")
+        self.assertEqual(asked("* *.apple.com * allow"),
+                         "a.apple.com is no longer spliced: rule "
+                         "* *.apple.com * allows it now")
+
+    def test_a_relay_s_own_error_is_raised_where_none_closed_it(self):
+        insp = Inspection(make_policy("* a.example * allow"))
+        ours, _ = self._pair()
+        with self.assertRaises(OSError):
+            with insp.unread(lambda policy: None, insp.policy, ours):
+                raise OSError("a reset")
 
 
 class TestStatusFile(unittest.TestCase):

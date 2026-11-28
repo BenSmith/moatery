@@ -71,6 +71,11 @@ DROP_MISDIRECTED_LISTED = "host does not match the server name (allowlisted)"
 # ClientHello, now decides: a session read from its start cannot be
 # spliced, so the guest is answered 421 to dial again, and is spliced.
 DROP_SPLICED_SINCE = "spliced since the session was terminated"
+# A request whose body or answer is still relaying, a splice, or a
+# connection past a 101, that a reload's policy refuses, or for the last
+# two would relay otherwise: nothing in it is decided again, so only the
+# reload could stop it. It is closed, and a dial again is decided anew.
+DROP_CLOSED_AT_RELOAD = "closed at a reload"
 DROP_THROTTLED = "mint rationed"
 DROP_MINT_FAILED = "could not mint a leaf"
 DROP_NOT_HTTP = "not HTTP"
@@ -113,6 +118,7 @@ DROP_REASONS = (
     DROP_MISDIRECTED,
     DROP_MISDIRECTED_LISTED,
     DROP_SPLICED_SINCE,
+    DROP_CLOSED_AT_RELOAD,
     DROP_THROTTLED,
     DROP_MINT_FAILED,
     DROP_NOT_HTTP,

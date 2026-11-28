@@ -217,7 +217,8 @@ rules would have done to it before they apply.
   With `--refused` it prints instead the lines, in the record and the
   rotated ones it keeps, whose decision is `blocked`, counted by host
   and reason, with the method and path of a request a rule blocked
-  (and `override=` with what it named); and
+  (and `override=` with what it named, and `literal` after a method
+  `*` or a path holding a `*`, which `allow` would read as any); and
   the responder's `unlisted_names`, the names the workload asked for
   that no rule names. Both leave out what the policy lets through now: a
   request a rule blocked is asked of the policy's `decide` again, and a
@@ -324,12 +325,15 @@ rules would have done to it before they apply.
   policy that names a credential for the first time
   gains a broker, and one that names none loses it: the hut's units are
   written again. Then, if they are running, the inspector and the
-  responder are reloaded ([POLICY.md](POLICY.md)): a request already
-  relaying finishes, and the next is decided against the new document.
-  Nothing is cut, and the command waits until the inspector's status
-  file names the new document. The inspector is restarted instead when
-  its unit changed, which a broker gained or lost does, when `tls`
-  changed, or when it did not take the reload; a restart binds again in
+  responder are reloaded ([POLICY.md](POLICY.md)): the next request is
+  decided against the new document, and one still relaying that it
+  refuses, a download or an upload under way, is cut, as is a spliced
+  connection, or one past a 101, that it would relay otherwise
+  ([POLICY.md](POLICY.md), "Loading and reloading"). The command waits
+  until the inspector's status file names the new document. The
+  inspector is restarted instead when its unit changed, which a broker
+  gained or lost does, when `tls` changed, or when it did not take the
+  reload; a restart binds again in
   the same namespace, a connection in the gap is refused, not let
   through, and one open is cut. The command says which it did. A
   stopped hut has the policy from its next start; a running workload
@@ -376,6 +380,12 @@ block     GET     resources.jetbrains.com             /storage/fus/config/v4/FUS
   /packages/*`.
 - HOST, a name or a `*.` pattern, narrows the draft to the lines whose
   host it matches.
+- A request can carry a `*` or `-` that a rule spelt with its words
+  reads as any: a method `*` or `-`, a host `-`, or a path such as
+  `/admin/*`, which is a prefix in a rule. Its line begins `# ` and
+  ends `literal`, and writes nothing, so changing its action cannot
+  write every method, every host or a prefix. A rule for it is written
+  with `allow`, `block` or `network-policy`.
 
 A line whose action, method, host or path is changed is written as the
 rule it spells, replacing one with the same three or added to the

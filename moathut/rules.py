@@ -47,6 +47,25 @@ class Group(NamedTuple):
     def fields(self):
         return (self.method or "-", self.host, self.path or "-")
 
+    @property
+    def literal(self):
+        return literal(self.method, self.host, self.path)
+
+
+# What a draft's line ends with where the request holds a `*` or `-` a
+# rule reads as any.
+LITERAL = "literal"
+
+
+def literal(method, host, path):
+    """Whether a request's method, host or path holds a `*` or `-` the
+    workload sent where a rule spelt with the same words reads it as
+    any: a method `*` or `-`, a host `-`, or a `*` in the path, such as
+    `/admin/*`, which is a prefix in a rule. A host line has method and
+    path None."""
+    return (method in ("*", "-") or host == "-"
+            or (path is not None and "*" in path))
+
 
 def groups(docs):
     """The record's groups, sorted by host, then path, then method."""
@@ -109,7 +128,7 @@ def _by(group, rules):
 
 def _own(group, name):
     """Whether a rule's name is the group's own line."""
-    return name == " ".join(
+    return not group.literal and name == " ".join(
         "*" if f == "-" else f for f in group.fields)
 
 
@@ -139,6 +158,11 @@ def draft(policy, all_groups, narrow=None):
         by = _by(g, rules) if rules else "each request"
         if g.overrides:
             by = f"{_OVERRIDE}{','.join(g.overrides)}  {by}".rstrip()
+        if g.literal:
+            # A comment: its words would write a wider rule than it shows.
+            rows.append(((f"# {action}", *g.fields), g.n,
+                         f"{by}  {LITERAL}".lstrip()))
+            continue
         rows.append(((action, *g.fields), g.n, by))
         original.add(((action, *g.fields), g.overrides))
     # The header's `# ` is the action column's, so a line's words sit
@@ -172,6 +196,10 @@ def draft(policy, all_groups, narrow=None):
     if any(g.overrides for g in shown if g in keep):
         lines.append("# A line with override= is decided with those methods")
         lines.append("# too, but writes a rule for the method as sent alone.")
+    if any(g.literal for g in shown if g in keep):
+        lines.append(f"# A line ending {LITERAL} holds a * or - the workload")
+        lines.append("# sent, which a rule reads as any, so it writes")
+        lines.append("# nothing: moathut allow or block writes a rule.")
     return "\n".join(lines) + "\n", original
 
 

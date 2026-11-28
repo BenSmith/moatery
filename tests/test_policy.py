@@ -337,6 +337,40 @@ class TestDecide(unittest.TestCase):
                     d.rule_split.name,
                     "POST forge.local /ben/customs.git/git-receive-pack")
 
+    def test_a_block_holds_for_an_escape_of_a_character_in_its_path(self):
+        """An origin that decodes `%3A` and `%40` before it routes serves
+        these as the block's path; the allow above it decides them as
+        sent, so they are refused."""
+        policy_ = policy("* h /v1/* allow",
+                         "POST h /v1/models/m:generate block",
+                         "* h /@evil/* block", "* h * allow")
+        for method, path, block in (
+                ("POST", "/v1/models/m%3Agenerate",
+                 "POST h /v1/models/m:generate"),
+                ("POST", "/v1/models/M%3Agenerate/",
+                 "POST h /v1/models/m:generate"),
+                ("GET", "/%40evil/pkg", "* h /@evil/*"),
+                ("GET", "/%40evil%2Fpkg", "* h /@evil/*")):
+            with self.subTest(path=path):
+                d = policy_.decide(method, "h", normalise_path(path))
+                self.assertEqual((d.action, d.reason),
+                                 ("block", DROP_READINGS_SPLIT))
+                self.assertEqual(d.rule_split.name, block)
+
+    def test_an_escape_no_rule_tells_from_its_character_changes_nothing(
+            self):
+        policy_ = policy("* h * allow", "GET h /a:b allow")
+        for path in ("/a%3Ab", "/x%40y", "/a%3Ab%2Fc"):
+            with self.subTest(path=path):
+                self.assertEqual(policy_.decide("GET", "h", path).action,
+                                 "allow")
+
+    def test_the_readings_as_sent_first(self):
+        self.assertEqual(
+            [r for r, loose in readings("/a%3Ab%2Fc") if not loose],
+            ["/a%3Ab%2Fc", "/a:b%2Fc", "/a%3Ab/c", "/a:b/c"])
+        self.assertEqual(readings("/a"), (("/a", False), ("/a", True)))
+
     def test_a_loose_reading_with_no_rule_to_tell_changes_nothing(self):
         for path in ("/ben/customs.git/info/refs/",
                      "/ben/customs.git/Info/Refs;x"):
@@ -518,19 +552,25 @@ class TestMayAllowAgainstBruteForce(unittest.TestCase):
 # --- Randomised: no spelling of a path is decided otherwise ---
 
 LOOSE_PATHS = ("/a", "/A", "/a/", "/a;v=1", "/a/b", "/a/B", "/a/b/",
-               "/a/b/c", "/a/*", "/A/*", "/a;v=1/*", "/a/b/*", "*")
+               "/a/b/c", "/a/*", "/A/*", "/a;v=1/*", "/a/b/*", "/a:b",
+               "/@a/*", "*")
+
+# Characters an origin decodes from an escape before it routes.
+ESCAPED = {":": "%3A", "@": "%40", ";": "%3B"}
 
 
 def spellings(path):
     """Paths some origin serves as `path`: with a trailing slash, with
-    `;params`, in other cases, and with a slash encoded, each normalised
-    as a request's is."""
+    `;params`, in other cases, and with a slash or another character
+    encoded, each normalised as a request's is."""
     found = {path, path.upper(), path.lower(), path.swapcase(),
              path + ";x", path.rstrip("/") + "/"}
     for spelt in list(found):
         for i, ch in enumerate(spelt):
             if ch == "/" and 0 < i < len(spelt) - 1:
                 found.add(spelt[:i] + "%2F" + spelt[i + 1:])
+            if ch in ESCAPED:
+                found.add(spelt[:i] + ESCAPED[ch] + spelt[i + 1:])
     return {normalise_path(p) for p in found}
 
 

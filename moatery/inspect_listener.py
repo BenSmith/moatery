@@ -14,8 +14,9 @@ timeout before it is touched.
 
 A reload reads the policy file again between accepts, with the request
 filters beside it, and enforces the pair from each connection's next
-decision; a connection already relaying keeps going. Its `tls` is the
-one thing a reload cannot change: the minter was built for it.
+decision, and on what relays past its decision already, which
+Inspection.close_unread closes where the pair refuses it. Its `tls` is
+the one thing a reload cannot change: the minter was built for it.
 """
 
 import errno
@@ -177,6 +178,9 @@ class Listener:
                 f"{current.digest[:12] or 'none'}: reason={quoted(exc)}")
         else:
             self.inspection.policy = policy
+            # After the swap, so a relay held after this is asked of the
+            # new policy as it starts (Inspection.unread).
+            self.inspection.close_unread(policy)
             self.inspection.counters.set_lists(policy)
             self.inspection.log(f"policy reloaded from {self._policy_path}: "
                                 f"{policy.summary}")

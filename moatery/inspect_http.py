@@ -12,7 +12,8 @@ planes apply the policy through the same loop.
 import ssl
 
 from .egress_record import (
-    DROP_BROKER_UNREACHABLE, DROP_CLIENT_CERT, DROP_FILTER_FAILED,
+    DROP_BROKER_UNREACHABLE, DROP_CLIENT_CERT, DROP_CLOSED_AT_RELOAD,
+    DROP_FILTER_FAILED,
     DROP_FILTER_REFUSED, DROP_FILTER_TIMED_OUT, DROP_FILTER_UNAVAILABLE,
     DROP_MISDIRECTED, DROP_MISDIRECTED_LISTED,
     DROP_NOT_FILTERABLE, DROP_RELAY_FAILED, DROP_SPLICED_SINCE,
@@ -345,56 +346,74 @@ def _forward(insp, client, conn, where, upstreams, rec, req, policy,
     # From here the wait is transfer, bounded by idleness.
     conn.settimeout(egress_relay.RELAY_IDLE_TIMEOUT)
     rec.dialled(up.sock)
+    otherwise = _relayed_otherwise(
+        req, brokered, keyed, pinned_host,
+        policy.request_filters.filter_for(req.host) is not None)
+    keep = False
     try:
-        try:
-            up.sock.sendall(rebuild_request(req, added))
-        except OSError as exc:
-            # Nothing has been sent either way yet, so this is answered like
-            # a failed dial rather than closed. Under TLS 1.3 an origin that
-            # requires a client certificate can land here as a reset.
-            insp.drop(
-                where, DROP_RELAY_FAILED,
-                f"the request to {req.host} was not delivered: the "
-                f"upstream connection failed before its head could be "
-                f"sent ({exc}). If {req.host} requires a client "
-                f"certificate, this is one of the two ways that arrives -- "
-                f"under TLS 1.3 the demand can land after the handshake "
-                f"succeeded, leaving a reset rather than a named alert -- "
-                f"and it must then be spliced: write a `splice` rule for "
-                f"{req.host}, and drop the other rules for it, so the "
-                f"guest's own handshake reaches {req.host}.",
-                host=req.host, rec=rec, answered=502)
-            return _refuse(client, conn, req, 502, "Bad Gateway")
-        if req.expects_continue:
-            # Granted here, after policy. Expect is not forwarded: waiting
-            # for the origin's 100 before sending the body deadlocks.
-            conn.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
-        # The body goes up before the response is read. An origin that
-        # answers without reading it stalls this send until the idle
-        # timeout.
-        if outcome is None:
-            copy_body(client, up.sock, req.framing)
-        else:
-            up.sock.sendall(outcome.body)
-        insp.counters.record_forward()
-        rec.set(decision="allowed")
-        filtered = ""
-        if outcome is not None:
-            insp.counters.record_filtered(outcome.kind)
-            filtered = f" filter={outcome.kind} filter_ms={outcome.ms}"
-        named = "".join(f" {k}={v}" for k, v in rule_fields(
-            rec.fields["rule"], rec.fields["rule_split"]))
-        insp.log(f"forward {where} host={req.host} method={req.method}"
-                 f"{filtered}{named}")
-        if req.withheld:
-            insp.note(where, NOTE_H2C,
-                      f"the request offered Upgrade: {req.withheld} and "
-                      f"went up without it, as HTTP/1.1: HTTP/2's frames "
-                      f"would end the per-request check",
-                      host=req.host)
-        keep = _relay_response(insp, up, client, conn, req, where, rec)
-        if keyed and rec.fields.get("status") in (401, 403):
-            insp.counters.record_credential_unauthorized()
+        # Its body and its answer, and a tunnel past a 101, run on with no
+        # decision of theirs, so a reload asks the request again.
+        with insp.unread(otherwise, policy, conn, up.sock) as held:
+            try:
+                up.sock.sendall(rebuild_request(req, added))
+            except OSError as exc:
+                if held.why is not None:
+                    raise
+                # Nothing has been sent either way yet, so this is answered
+                # like a failed dial rather than closed. Under TLS 1.3 an
+                # origin that requires a client certificate can land here
+                # as a reset.
+                insp.drop(
+                    where, DROP_RELAY_FAILED,
+                    f"the request to {req.host} was not delivered: the "
+                    f"upstream connection failed before its head could be "
+                    f"sent ({exc}). If {req.host} requires a client "
+                    f"certificate, this is one of the two ways that arrives "
+                    f"-- under TLS 1.3 the demand can land after the "
+                    f"handshake succeeded, leaving a reset rather than a "
+                    f"named alert -- and it must then be spliced: write a "
+                    f"`splice` rule for {req.host}, and drop the other rules "
+                    f"for it, so the guest's own handshake reaches "
+                    f"{req.host}.",
+                    host=req.host, rec=rec, answered=502)
+                return _refuse(client, conn, req, 502, "Bad Gateway")
+            if req.expects_continue:
+                # Granted here, after policy. Expect is not forwarded:
+                # waiting for the origin's 100 before sending the body
+                # deadlocks.
+                conn.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+            # The body goes up before the response is read. An origin that
+            # answers without reading it stalls this send until the idle
+            # timeout.
+            if outcome is None:
+                copy_body(client, up.sock, req.framing)
+            else:
+                up.sock.sendall(outcome.body)
+            insp.counters.record_forward()
+            rec.set(decision="allowed")
+            filtered = ""
+            if outcome is not None:
+                insp.counters.record_filtered(outcome.kind)
+                filtered = f" filter={outcome.kind} filter_ms={outcome.ms}"
+            named = "".join(f" {k}={v}" for k, v in rule_fields(
+                rec.fields["rule"], rec.fields["rule_split"]))
+            insp.log(f"forward {where} host={req.host} method={req.method}"
+                     f"{filtered}{named}")
+            if req.withheld:
+                insp.note(where, NOTE_H2C,
+                          f"the request offered Upgrade: {req.withheld} and "
+                          f"went up without it, as HTTP/1.1: HTTP/2's "
+                          f"frames would end the per-request check",
+                          host=req.host)
+            keep = _relay_response(insp, up, client, conn, req, where, rec)
+            if keyed and rec.fields.get("status") in (401, 403):
+                insp.counters.record_credential_unauthorized()
+        if held.why is not None:
+            # An answer read to its close ends as if whole when it is cut,
+            # so `why`, not how the relay ended, says it was closed.
+            insp.drop(where, DROP_CLOSED_AT_RELOAD, held.why, host=req.host,
+                      rec=rec)
+            return False
         return keep
     except _ClientCertDemanded as exc:
         # The origin refused the session before reading anything, so the
@@ -479,7 +498,8 @@ def _relay_response(insp, up, client, conn, req, where="", rec=None):
             # read.
             insp.log(f"upgrade {where} host={req.host} reason="
                      + quoted("switched protocols; per-request policy no "
-                              "longer applies to this connection"))
+                              "longer applies to this connection, and only "
+                              "a reload that would not allow it ends it"))
             # Bytes either side read past the boundary belong to the tunnel.
             pending_up = up.take_buffered()
             if pending_up:
@@ -510,6 +530,38 @@ def _relay_upgraded(conn, up_sock):
     """Move an upgraded connection's bytes both ways, then end it."""
     relay(conn, up_sock)
     return False
+
+
+def _relayed_otherwise(req, brokered, keyed, pinned_host, filtered):
+    """Why a policy would not relay a request as `_forward` does, or None:
+    it refuses it, or would filter a body that went up unfiltered, as
+    `filtered` says. A filtered body was read whole before it went, so a
+    filter now judges nothing of it.
+
+    An upgrade, which past its 101 reaches no next request to be decided
+    by the document, is asked how it would be relayed too: to the broker
+    if `brokered`, keyed if `keyed`, on a terminated session if
+    `pinned_host`. Any other request's next is decided so."""
+    def otherwise(policy):
+        d = policy.decide(req.method, req.host, req.path, req.overrides)
+        if d.blocked:
+            by = "default" if d.rule.default else f"rule {d.rule.name}"
+            if d.rule_split is not None and d.rule_split.said != d.rule.said:
+                by += f" and rule {d.rule_split.name}"
+            return f"its request is refused now, {d.reason}: {by}"
+        if (not filtered
+                and policy.request_filters.filter_for(req.host) is not None):
+            return (f"{req.host}'s request bodies are filtered now"
+                    + (", and a filtered host takes no upgrade"
+                       if req.upgrade else ""))
+        if not req.upgrade:
+            return None
+        if pinned_host is not None and d.action == "splice":
+            return f"rule {d.rule.name} splices {req.host} now"
+        if (d.credential, d.keyed) != (brokered, keyed):
+            return f"{req.host} is brokered otherwise now"
+        return None
+    return otherwise
 
 
 def _note_redirect(insp, status, headers, req, where):

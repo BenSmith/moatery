@@ -24,7 +24,8 @@ from .egress_ca import LeafRefused
 from .egress_mint import MintFailed, MintThrottled
 from .egress_plane import TLS
 from .egress_record import (
-    DROP_BLOCKED, DROP_ECH_SPLICED, DROP_MINT_FAILED, DROP_NOT_HTTP,
+    DROP_BLOCKED, DROP_CLOSED_AT_RELOAD, DROP_ECH_SPLICED, DROP_MINT_FAILED,
+    DROP_NOT_HTTP,
     DROP_HELLO_INCOMPLETE, DROP_HELLO_MALFORMED, DROP_NOT_HTTP_POLICY,
     DROP_NOT_TLS, DROP_NO_SNI, DROP_RELAY_FAILED, DROP_THROTTLED, NOTE_ECH,
     NOTE_H2_ONLY, Record,
@@ -132,11 +133,31 @@ def serve_tls(insp, conn, where):
         rec.dialled(upstream)
         rec.set(decision="spliced", rule=sole.name)
         try:
-            relay(conn, upstream)
+            with insp.unread(_unspliced(host), policy, conn,
+                             upstream) as held:
+                relay(conn, upstream)
+            if held.why is not None:
+                insp.drop(where, DROP_CLOSED_AT_RELOAD, held.why, host=host,
+                          rec=rec)
         finally:
             rec.emit()
     finally:
         upstream.close()
+
+
+def _unspliced(host):
+    """Why a policy would not splice `host`, or None: a reload's question
+    of a connection spliced already."""
+    def otherwise(policy):
+        sole = policy.sole(host)
+        if sole is not None and sole.action == "splice":
+            return None
+        if sole is None:
+            return (f"{host} is no longer spliced: its requests are "
+                    f"decided one by one now")
+        by = "default" if sole.default else f"rule {sole.name}"
+        return f"{host} is no longer spliced: {by} {sole.action}s it now"
+    return otherwise
 
 
 def _offer(hello):

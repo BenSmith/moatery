@@ -90,13 +90,14 @@ Every reason, as the journal, the record and `drop_reasons` spell it:
 | `blocked by rule` | a `block` rule decided it, or `default`; `rule=` names which, and the guest was answered the rule's status |
 | `readings decided differently` | two readings of the request, of its method (HEAD as GET, an override) or of its path (an encoded slash's or a loose one), were decided by rules that disagree, so neither decides; answered 403 ([POLICY.md](POLICY.md), "A path's readings" and "A method's readings") |
 | `not TLS` | the TLS port was sent something else (suspect) |
-| `malformed ClientHello` | a hello no TLS library writes, or a server name with a character or an empty label no name has (suspect) |
+| `malformed ClientHello` | a hello no TLS library writes, or a server name with a character or an empty label no name has, or an IPv4 address spelt other than as four decimal numbers (suspect) |
 | `ClientHello incomplete` | the hello did not arrive whole: closed, cut short or too slow |
 | `no server name` | the hello names no server: a connection to an address (suspect) |
 | `ECH on a spliced connection` | a hello that would be spliced carries ECH, so the name it was spliced on may not be the real one |
 | `host does not match the server name` | a request inside a session named a host no rule names (suspect) |
 | `host does not match the server name (allowlisted)` | the same for a host a rule names: usually a client reusing one connection for two names |
 | `spliced since the session was terminated` | a request on a terminated session that a splice rule, loaded since its ClientHello, now decides; answered 421, which a client retries on a new connection, which is spliced ([POLICY.md](POLICY.md), "Loading and reloading") |
+| `closed at a reload` | a request still relaying that the policy a reload loaded refuses, or a spliced connection, or one past a `101`, that it would relay otherwise; both ends closed, and the record line, `spliced` or `allowed` until then, keeps its status ([POLICY.md](POLICY.md), "Loading and reloading") |
 | `not HTTP`, `not HTTP (named by a rule)` | a terminated session did not carry HTTP; the host needs a `splice` rule |
 | `unreadable request` | a request head this relay does not read, such as a path whose encoded slash makes a dot segment ([POLICY.md](POLICY.md), "Encoded slashes") |
 | `internal destination` | the dial failed and the name resolves to a private address the policy does not expect: most likely the host's rule refused it ([DESIGN.md](DESIGN.md), "Private addresses") |

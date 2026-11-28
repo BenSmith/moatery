@@ -10,8 +10,8 @@ import time
 from collections import Counter
 
 from moatery.egress_record import (
-    DROP_BLOCKED, DROP_READINGS_SPLIT, DROP_SPLICED_SINCE,
-    SUSPECT_REASONS,
+    DROP_BLOCKED, DROP_CLOSED_AT_RELOAD, DROP_READINGS_SPLIT,
+    DROP_SPLICED_SINCE, SUSPECT_REASONS,
 )
 
 # The reasons a rule gives, which the policy on disk is asked again.
@@ -187,11 +187,13 @@ def refusals(docs, policy):
     again: a request by `decide`, a connection blocked at its ClientHello
     by `sole`, or by `may_allow` where its requests are decided one by
     one. A request answered 421 because a splice rule now decides its
-    name is none: the guest dials again, and is spliced."""
+    name is none, and neither is a relay closed at a reload: the guest
+    dials again, and that dial is decided and recorded itself."""
     counts = Counter()
     for doc in docs:
         if (doc.get("decision") != "blocked"
-                or doc.get("reason") == DROP_SPLICED_SINCE):
+                or doc.get("reason") in (DROP_SPLICED_SINCE,
+                                         DROP_CLOSED_AT_RELOAD)):
             continue
         host, reason = doc.get("host"), doc.get("reason") or "-"
         method, path = doc.get("method"), doc.get("path")

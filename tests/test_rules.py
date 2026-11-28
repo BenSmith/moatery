@@ -285,6 +285,23 @@ class TestReadingARule(unittest.TestCase):
         self.assertEqual(rule_host(" * "), "*")
         self.assertEqual(rule_host("*.a.com."), "*.a.com")
 
+    def test_an_address_spelt_other_than_as_four_decimal_numbers(self):
+        """The resolver reads each of these as 127.0.0.1, so a rule for
+        one spelling would leave the address open by the others."""
+        for bad in ("127.1", "2130706433", "0x7f.0.0.1", "0X7F000001",
+                    "0177.0.0.1", "127.0.0.01", "127.000.0.1"):
+            with self.subTest(host=bad):
+                with self.assertRaises(ValueError) as caught:
+                    rule_host(bad)
+                self.assertIn("written '127.0.0.1'", str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            rule_host("0")
+        self.assertIn("written '0.0.0.0'", str(caught.exception))
+        for good in ("127.0.0.1", "169.254.169.254", "10.0.0.5",
+                     "1.2.3.4.5", "256.1.1.1.example", "x.127.1"):
+            with self.subTest(host=good):
+                self.assertEqual(rule_host(good), good)
+
     def test_no_host(self):
         for bad in ("", "  ", None, 3):
             with self.subTest(host=bad):
@@ -341,6 +358,27 @@ class TestReadingARule(unittest.TestCase):
                 with self.assertRaises(ValueError) as caught:
                     rule_path(bad)
                 self.assertIn(form, str(caught.exception))
+
+    def test_an_escape_origins_decode_is_written_decoded(self):
+        """A request's decoded reading is matched against the rule, so a
+        rule spelt with the escape would match only the request that
+        sent it."""
+        for bad, form in (("/v1/m%3Agenerate", "'/v1/m:generate'"),
+                          ("/%40types/*", "'/@types/*'"),
+                          ("/a%2Cb%3Dc", "'/a,b=c'"),
+                          ("/a%3Bb", "'/a;b'"),
+                          ("/a%7Bb%7D", "'/a{b}'")):
+            with self.subTest(path=bad):
+                with self.assertRaises(ValueError) as caught:
+                    rule_path(bad)
+                self.assertIn(form, str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            rule_path("/a%2Ab")
+        self.assertIn("%2A", str(caught.exception))
+        for good in ("/a%20b", "/a%25b", "/a%3Fb", "/a%23b", "/a%00b",
+                     "/caf%C3%A9", "/v1/m:generate", "/@types/*"):
+            with self.subTest(path=good):
+                self.assertEqual(rule_path(good), good)
 
     def test_a_path_normalise_path_refuses(self):
         for bad in ("/a\\b", "/a/..;/b", "/a%zz", "/v2/..%2Fadmin"):

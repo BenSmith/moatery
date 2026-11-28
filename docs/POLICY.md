@@ -103,7 +103,12 @@ that nest, so the patterns matching one request always rank in a line:
   `a.b.github.com`, not `github.com`); or `*` alone, matching any host.
   A host is lowercased and loses one trailing dot. Any other wildcard
   is refused: `?`, `[`, or a `*` inside a label or in any label but the
-  first, so `exp.*.example.com` is written as the names it means.
+  first, so `exp.*.example.com` is written as the names it means. An
+  IPv4 address is a name written as four decimal numbers. Any other
+  spelling the resolver reads as an address (`127.1`, `2130706433`,
+  `0x7f.0.0.1`, `0177.0.0.1`) is refused, in a rule and in a request,
+  since a rule for one spelling would leave the address open by the
+  others.
 - **path**: exact, or a prefix ending `/*`, which matches the prefix's
   directory and everything under it (`/ben/customs.git/*` matches
   `/ben/customs.git` and `/ben/customs.git/info/refs`, not
@@ -117,6 +122,10 @@ A request's path is matched after percent-decoding of unreserved
 characters, dot-segment resolution and collapsing of duplicate slashes,
 and a rule's path must already be in that form: `/a/./b`, `/a//b` and
 `/%7Euser` are refused, each with the form to write (`/a/b`, `/~user`).
+A rule's path is written with any other printable character decoded
+too ("Encoded characters"), but for `/`, `%`, `?`, `#` and a space:
+`/v1/m%3Agenerate` is refused, with `/v1/m:generate`, and `%2A`, a `*`
+decoded, is refused like a `*` inside a path.
 A path that is not ASCII is refused too, with its percent-encoded form
 (`/caf%C3%A9` for `/café`), which is what a request sends.
 
@@ -249,7 +258,8 @@ the way to open the rest of the host.
 
 A spliced connection is never decrypted: the inspector reads the SNI,
 checks it, and replays the client's own bytes to the origin. The name is
-checked once per connection and nothing inside it is seen. It is for a
+checked once per connection, and again at a reload ("Loading and
+reloading"), and nothing inside it is seen. It is for a
 client that cannot be given the CA. A `splice` rule's method and path
 are `*`, and its host is never `*`, which is `"tls": "splice"`.
 
@@ -360,6 +370,19 @@ resolves that segment again, to a path neither reading names. So a
 prefix rule's stem does not end `%2F`, under which every path is
 refused so: `/a%2F/*` is written `/a%2F`.
 
+### Encoded characters
+
+An escape of any other printable character goes to the origin as it
+came too, and most origins decode it before they route: `/a%3Ab` is
+`/a:b` to them, and `%40types` is `@types`. So each reading has a
+decoded one, every escape decoded but those of `/`, `%`, `?`, `#` and
+a space, and a rule is written decoded. Beside `* h /v1/* allow`, the
+block `POST h /v1/models/m:generate block` decides
+`/v1/models/m%3Agenerate` decoded, while the allow decides it as sent,
+so it is blocked as readings decided differently. Where no rule tells
+the escape from its character, as under `* h * allow` alone, nothing
+changes.
+
 ### Other spellings of a path
 
 A path is case-sensitive unless its origin says otherwise, and many
@@ -369,8 +392,9 @@ default, IIS, GitHub's owner and repository names). So each reading has
 a loose one too: lowercased, each segment's `;params` cut (at `;` or
 `%3B`), and a trailing slash dropped. It is matched against each rule's
 path loosened the same way, ranked as above. A path with an encoded
-slash has four readings: as sent, split, and each loosened. Every one
-is compared with the first.
+slash and another escape has up to eight readings: as sent and split,
+each decoded, and those four loosened. Every one is compared with the
+first, the path as sent.
 
 That is what keeps a block under a broader allow from being stepped
 around. Beside `* forge.local /ben/customs.git/* allow`, the block
@@ -449,7 +473,8 @@ A request with `Upgrade` (a WebSocket, say) is decided like any other,
 by its method and path. Once the origin answers `101 Switching
 Protocols`, what flows on the connection is relayed without being read,
 so the rule that allowed the upgrade request decides it and nothing
-after. An upgrade to `h2c` is never forwarded.
+after, until a reload whose document would not allow it ("Loading and
+reloading"). An upgrade to `h2c` is never forwarded.
 
 ## Port 80
 
@@ -463,14 +488,14 @@ TLS either way.
 
 moatery does not block private, loopback or link-local destinations
 (see [DESIGN.md](DESIGN.md), "Private addresses"), and
-`internal_expected` does not open anything. It matters only on a host that
-has a rule blocking them, with an exception for each name deliberately
+`internal_expected` does not open anything. It matters only on a host
+whose firewall blocks them, with an exception for each name deliberately
 given a private address. `internal_expected` lists those names — hosts
 *expected* to sit in private space. When a dial fails:
 
 - to a name that resolves to a private address and is **not** listed,
-  it is reported as `internal destination`: the rule refused it, and the
-  name needs an exception;
+  it is reported as `internal destination`: the firewall refused it,
+  and the name needs an exception;
 - to anything else, including a listed name, it is reported as
   `upstream unreachable`.
 
@@ -528,12 +553,14 @@ it is not an open network:
 - **A TLS connection must name its host.** A hello with no server name,
   which is what a client sends when it dials an address, is refused with
   the reason `no server name`. On port 80 an IPv4 address in `Host` is
-  a name `default` decides, and the inspector dials it.
+  a name `default` decides, and the inspector dials it. One spelt other
+  than as four decimal numbers is refused ("Patterns").
 - **Private destinations are reached.** The inspector dials whatever an
   allowed name resolves to, local network included
-  ([DESIGN.md](DESIGN.md), "Private addresses"). A host rule
-  blocking private space is what keeps the workload off the local
-  network.
+  ([DESIGN.md](DESIGN.md), "Private addresses"). A firewall rule on
+  the host blocking private space is what keeps the workload off the
+  local network. A block rule's host is a name: one for an address
+  blocks the address written, never a name that resolves to it.
 
 Allowing every host, the inspector refuses no destination: whatever the
 workload holds can leave over HTTPS. What an open `default` keeps is the
@@ -544,18 +571,36 @@ outside the workload, and the workload never holds it.
 
 The inspector reads the document at start, and again on SIGUSR1
 (`ExecReload=kill -USR1 $MAINPID`, and `systemctl reload`). A reload
-applies from each connection's next decision: a request already
-relaying finishes, and the next one on its connection is decided
-against the new document. `tls` is the one key a reload cannot
-change, since the minter was built for it; that needs a restart. The
-running policy is the last document loaded, and the status file carries
-the SHA-256 of its text (`policy_digest`), so the two can be compared.
+applies from each connection's next decision: the next request on a
+connection is decided against the new document, and a request still
+relaying finishes unless the new document refuses it (below). `tls` is
+the one key a reload cannot change, since the minter was built for it;
+that needs a restart. The running policy is the last document loaded,
+and the status file carries the SHA-256 of its text (`policy_digest`),
+so the two can be compared.
 
 A connection already terminated is never spliced. A request on one that
 a splice rule, loaded since its ClientHello, now decides is not read
 on: it is answered `421 Misdirected Request` and the connection closed,
 with the reason `spliced since the session was terminated`, and a
 client that retries it on a new connection is spliced.
+
+What relays past its decision is asked again at a reload, as the new
+document would decide it: a request whose body or answer is still
+relaying, by its method, host and path; a spliced connection, whose
+bytes are never read, by its name's rule at the ClientHello; and one
+past a `101 Switching Protocols` ("Upgrades"), by its upgrade request.
+A request is closed where the new document refuses it, or would filter
+a body that went up unfiltered; any other change reaches its
+connection's next request. A splice or an upgrade has no next request,
+so it is closed too where the new document would relay it otherwise: a
+name no longer spliced, or an upgrade to another place, keyed
+otherwise, or filtered. Each is closed at both ends, with the reason
+`closed at a reload`, and a client that dials again is decided by the
+new document. Beside a splice rule for `*.apple.com`, a reload adding
+`* tracking.apple.com * block` closes the connections already spliced
+to `tracking.apple.com`, and no other; one adding `GET h /dl/* block`
+cuts a download from `/dl/` already under way, and an upload to it.
 
 A document that cannot be read or parsed fails the start, and fails a
 reload, which logs why and keeps the document loaded. There is no

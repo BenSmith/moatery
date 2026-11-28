@@ -13,6 +13,7 @@ import json
 
 from moatery.inspect_document import (BLOCK_STATUS, hostname_bad_character,
                                       hostname_empty_label,
+                                      hostname_odd_address,
                                       normalize_hostname, parse_rule,
                                       path_readings, rule_host,
                                       rule_method, rule_path)
@@ -30,6 +31,10 @@ def host_name(text):
             or hostname_empty_label(host)):
         raise RuleRefused(f"{text!r} is not a host name; a pattern is "
                            "written with moathut network-policy NAME")
+    address = hostname_odd_address(host)
+    if address is not None:
+        raise RuleRefused(f"{text!r} is the address {address} spelt "
+                           f"otherwise; it is written {address}")
     return host
 
 

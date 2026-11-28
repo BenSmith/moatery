@@ -21,6 +21,7 @@ from .inspect_document import (
     NO_REQUEST_FILTERS,
     RequestFilters,
     Rule,
+    decode_path,
     host_matches,
     host_rank,
     inspect_policy_digest,
@@ -36,9 +37,12 @@ from .inspect_document import (
 
 def readings(path):
     """(reading, loose) for each reading of a path `decide` asks about:
-    an encoded slash's two (path_readings), then each one's loose
-    reading (loosen_path)."""
-    exact = path_readings(path)
+    each of an encoded slash's two (path_readings), as sent and decoded
+    (decode_path), the path as sent first; then each one's loose reading
+    (loosen_path)."""
+    exact = tuple(dict.fromkeys(
+        r for split in path_readings(path)
+        for r in (split, decode_path(split))))
     return tuple((r, False) for r in exact) + tuple(
         dict.fromkeys((loosen_path(r), True) for r in exact))
 

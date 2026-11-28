@@ -19,7 +19,7 @@ from typing import NamedTuple
 
 from .inspect_document import (
     hostname_bad_character, hostname_control_character, hostname_empty_label,
-    normalize_hostname,
+    hostname_odd_address, normalize_hostname,
 )
 
 # The ceiling on a ClientHello, in bytes. A post-quantum one spans more
@@ -149,6 +149,12 @@ def _parse_server_name(data: bytes):
             if hostname_empty_label(normalize_hostname(name)):
                 raise HelloUnreadable(
                     "the server_name has an empty label")
+            address = hostname_odd_address(normalize_hostname(name))
+            if address is not None:
+                raise HelloUnreadable(
+                    f"the server_name is the address {address} spelt "
+                    "otherwise, which a rule naming the address would not "
+                    "match")
             found = name
     _end(r, "the server_name extension")
     return found

@@ -291,8 +291,9 @@ to on 443. On port 80 there is no certificate: a name allowed there
 that is not brokered is sent its request in cleartext
 ([POLICY.md](POLICY.md), "Port 80").
 
-Stopping that is a rule on the programs' own outbound sockets, and
-moatery loads no rules. Whoever places it writes one, where the
+Stopping that is a firewall rule on the programs' own outbound sockets,
+and moatery loads no firewall rules: a policy's block rule names a
+host, not an address range. Whoever places it writes one, where the
 placement gives them somewhere to put it:
 
 - **Host and netns**, and a VM in either, with the programs on the

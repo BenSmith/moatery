@@ -18,6 +18,10 @@ the leg that carries the real credential is the one this exercises.
 SLOW_CHUNK bytes, chunk i all byte i % 256, SLOW_PAUSE seconds apart, so
 something can happen while it runs.
 
+`/upgrade/...` offering an Upgrade is answered 101 whatever its
+Authorization, and each line sent after it is logged as `echo` and sent
+back, so a row can see a tunnel carry on or end.
+
 Every reply's JSON carries the request body's `body_length`,
 `body_sha256` and its first 256 bytes as `body_head`, so a row can see
 what arrived in place of what was sent.
@@ -65,6 +69,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         sent = self._body()
         status = 200 if got == f"Bearer {SECRET}" else 401
         parts = self.path.split("/")
+        if parts[1:2] == ["upgrade"] and self.headers.get("upgrade"):
+            self._upgraded()
+            return
         if status == 200 and parts[1:2] == ["slow"] and parts[2:3] \
                 and parts[2].isdigit():
             self._slow(int(parts[2]))
@@ -89,6 +96,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(bytes([i % 256]) * SLOW_CHUNK)
             self.wfile.flush()
             time.sleep(SLOW_PAUSE)
+
+    def _upgraded(self):
+        self.send_response(101)
+        self.send_header("connection", "upgrade")
+        self.send_header("upgrade", self.headers["upgrade"])
+        self.end_headers()
+        self.close_connection = True
+        try:
+            while line := self.rfile.readline():
+                print(f"stub: echo {line.decode(errors='replace').strip()}",
+                      flush=True)
+                self.wfile.write(line)
+        except OSError:
+            pass
 
     def do_HEAD(self):
         got = self.headers.get("authorization", "")

@@ -1072,9 +1072,16 @@ class TestAllowDocument(unittest.TestCase):
             with self.subTest(host=host), \
                     self.assertRaises(document.RuleRefused):
                 document.host_name(host)
+        for host in ("127.1", "2130706433", "0x7f.0.0.1"):
+            with self.subTest(host=host), \
+                    self.assertRaisesRegex(document.RuleRefused,
+                                           "written 127.0.0.1$"):
+                document.host_name(host)
+        self.assertEqual(document.host_name("127.0.0.1"), "127.0.0.1")
         for path, words in (("v1/x", "begins with /"),
                             ("/repos/*/pulls", "prefix rule"),
-                            ("/a/./b", "'/a/b'")):
+                            ("/a/./b", "'/a/b'"),
+                            ("/v1/m%3Agenerate", "'/v1/m:generate'")):
             with self.subTest(path=path), \
                     self.assertRaisesRegex(document.RuleRefused, words):
                 self._allow("example.com", paths=[path])
@@ -1762,9 +1769,47 @@ class TestRulesDraft(unittest.TestCase):
                                r"2\s+GET api\.x /repos/\* credential=k$")
         self.assertRegex(text, r"(?m)^allow\s+GET\s+api\.x\s+/user\s+"
                                r"1\s+\* api\.x \*$")
-        # The rule's own line: only its credential to show.
-        self.assertRegex(text, r"(?m)^allow\s+GET\s+api\.x\s+/repos/\*\s+"
-                               r"1\s+credential=k$")
+        # A request whose path holds a * is not the rule's own line, which
+        # its words spell: a comment, naming the rule.
+        self.assertRegex(text, r"(?m)^# allow\s+GET\s+api\.x\s+/repos/\*\s+"
+                               r"1\s+GET api\.x /repos/\* credential=k  "
+                               r"literal$")
+
+    def test_a_literal_star_or_dash_the_workload_sent_writes_nothing(self):
+        """`*` and `-` are methods, `-` a host and `/admin/*` a path a
+        request can carry, and a rule spelt with the same words reads
+        each as any: a line for one is a comment, so changing its action
+        cannot write every method, every host or a prefix."""
+        policy = _policy(self)
+        groups = self._groups((1, "*", "a.example", "/admin/*"),
+                              (1, "-", "a.example", "/x"),
+                              (1, "GET", "-", "/x"),
+                              (1, None, "-", None),
+                              (1, "GET", "a.example", "/y"))
+        text, original = hut_rules.draft(policy, groups)
+        for fields in (r"\*\s+a\.example\s+/admin/\*", r"-\s+a\.example\s+/x",
+                       r"GET\s+-\s+/x", r"-\s+-\s+-"):
+            with self.subTest(fields=fields):
+                self.assertRegex(text, rf"(?m)^# block\s+{fields}\s+1\s+"
+                                       r"default  literal$")
+        self.assertRegex(text, r"(?m)^block\s+GET\s+a\.example\s+/y\s+1\s+"
+                               r"default$")
+        self.assertIn("# A line ending literal", text)
+        self.assertEqual(original, {(("block", "GET", "a.example", "/y"),
+                                     ())})
+        allowed = re.sub(r"(?m)block(?=\s+\S+\s+\S+\s+\S+\s+1\s)", "allow",
+                         text)
+        self.assertEqual(len(re.findall(r"(?m)^(# )?allow ", allowed)), 5)
+        written = hut_rules.written(policy_document(), allowed, original,
+                                    groups)
+        self.assertEqual(written["rules"], [
+            {"method": "GET", "host": "a.example", "path": "/y",
+             "action": "allow"}])
+
+    def test_a_draft_without_one_says_nothing_of_literals(self):
+        text, _ = hut_rules.draft(_policy(self), self._groups(
+            (1, "GET", "a.example", "/y")))
+        self.assertNotIn("literal", text)
 
     def test_an_unchanged_line_keeps_its_rule_and_its_credential(self):
         policy, groups, (text, original) = self._keyed_draft()
@@ -4091,6 +4136,20 @@ with mock.patch.object(cli, "unit_netns", held):
         said = "".join(c.args[0] for c in out.write.call_args_list)
         self.assertIn("evil.example  (blocked by rule)", said)
         self.assertIn("moathut allow agent HOST", said)
+        self.assertNotIn("literal", said)
+        # `--method '*' --path /admin/*` copied from the line would allow
+        # every method under /admin.
+        with mock.patch.object(cli, "refused", return_value=(
+                [(1, "a.example", DROP_BLOCKED, ("*", "/admin/*", ())),
+                 (1, "a.example", DROP_BLOCKED, ("GET", "/x", ()))], [])), \
+                mock.patch("sys.stdout") as out:
+            cli.run_command(parse(["log", "agent", "--refused"]), tool=(),
+                            environ=self.env, cwd=self.home, isatty=False)
+        said = "".join(c.args[0] for c in out.write.call_args_list)
+        self.assertIn("* /admin/*  (blocked by rule)  literal\n", said)
+        self.assertIn("GET /x  (blocked by rule)\n", said)
+        self.assertIn("a line ending literal holds a * the workload sent",
+                      said)
 
     def test_the_command_line_takes_a_block(self):
         from moathut import cli

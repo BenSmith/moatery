@@ -22,6 +22,10 @@ on the proving host as an ordinary user, from a checkout:
                                     [--image-hosts]
                                     [--unfiltered] [--undrained]
                                     [--without-method-readings]
+                                    [--without-decoded-reading]
+                                    [--odd-addresses-read]
+                                    [--reload-keeps-relays]
+                                    [--literals-drafted]
                                     [--restarts N]
 
 The tool is the checkout's bin/moathut running the checkout's
@@ -35,7 +39,11 @@ removes them before `rm`:
             store holds; with --without-reload, an empty ExecReload=;
             with --unfiltered, a PYTHONPATH whose sitecustomize finds no
             request filter for any host; with --without-method-readings,
-            one that reads a method as sent and no other way.
+            one that reads a method as sent and no other way; with
+            --without-decoded-reading, one that decodes no escape in a
+            path; with --odd-addresses-read, one that reads an address
+            spelt otherwise as a name; with --reload-keeps-relays, one
+            whose reload asks nothing of a relay already held.
   broker    the same, and a PYTHONPATH whose sitecustomize sleeps 3 s, so
             the broker's start has a window a request can fall in; with
             --keyed-everywhere, one that sleeps and keys a request named
@@ -73,6 +81,9 @@ go of a killed holder's namespace and its word of units left running.
 With --draft-unchecked, the rules run an allow races runs moathut with
 a sitecustomize that puts its draft in place with no check that the
 hut is as the draft was made from.
+
+With --literals-drafted, the rules of a PUT holding a * runs moathut with
+a sitecustomize that drafts it as a line of its own.
 
 With --unhardened, moathut writes the listeners' and the broker's units
 with none of their hardening, by a sitecustomize that empties it.
@@ -264,6 +275,35 @@ THE ROWS
             asks returns; the yes then writes nothing and says the
             policy changed, the allow's rule stands, no staged file is
             left, and the PUT it drafted is still refused.
+  literal   a PUT under a block of its own whose path holds a *: log
+            --refused marks it literal and says why; rules drafts it as
+            a comment marked literal, so the editor that makes its block
+            line an allow changes nothing and rules says the policy is
+            unchanged; a PUT beside it is still refused.
+  escape    with a GET block of /escaped/a:b/*, a GET under it is
+            refused by it; the : sent as %3A or %3a is refused 403 as
+            readings decided differently, and the stub sees neither; an
+            escape beside it is served; block refuses a rule path
+            holding the escape and says it is written decoded.
+  address   under a policy allowing every host but 127.0.0.2's
+            /blocked/*, with the rig listening on 127.0.0.2:80: a request
+            naming it outside the block is dialled there, and one under
+            it is refused 403 by its rule; 127.0.0.2 spelt 127.2,
+            2130706434, 0x7f.0.0.2 or 0177.0.0.2 as a Host is refused
+            400, as an SNI at the ClientHello, each recorded with no
+            upstream, and the listener reads none; block refuses the host
+            127.2.
+  reload    under a policy splicing localhost and allowing the provider
+            unbrokered: a splice held across a reload that still splices
+            it carries on, and one across a reload that no longer does is
+            closed, its record blocked, closed at a reload, which log
+            --refused leaves out; a tunnel past a 101 held across a
+            reload that still allows its upgrade carries on, and one
+            across a block of it is closed, its record blocked 101. Then
+            under the rig's policy, a download through the inspector
+            begun before a block of its path is cut short, its record
+            blocked 200. Each row holds that the inspector never
+            restarted.
   record    the timer started with the pod, and it has run the rotation,
             which exited 0. The record padded past its size, the
             rotation the manager runs moves it aside, and the next
@@ -441,6 +481,27 @@ alone stay green.
 that keys a request the inspector names `none`: keyed's two keyless
 rows must go red, and its control, a keyed path served, stays green.
 
+`--without-decoded-reading` puts a sitecustomize on the inspector's
+PYTHONPATH that reads a request's path with no escape decoded: escape's
+row that the : sent as %3A or %3a is refused must go red; the block,
+the escape beside it and block's refusal stay green.
+
+`--odd-addresses-read` puts a sitecustomize on the inspector's PYTHONPATH
+that reads an address spelt otherwise, in a Host or an SNI, as a name:
+address's two rows of those spellings must go red; its control, its
+block and block's refusal, which is moathut's, stay green.
+
+`--reload-keeps-relays` puts a sitecustomize on the inspector's
+PYTHONPATH whose reload asks nothing of a splice, a tunnel or a request
+already relaying: reload's rows that each is closed, the closed splice's
+record, and the download cut short, must go red; the two that carry on
+stay green.
+
+`--literals-drafted` runs the rules of a PUT holding a * with a
+sitecustomize that drafts it as a line of its own: literal's rows that
+the draft holds it as a comment and that the PUT beside it is still
+refused must go red; log --refused's stays green.
+
 `--broker-not-ready` makes the broker's unit Type=simple, so nothing
 waits for its socket: the first request after each start of the broker,
 at the first start, each enter that starts it again, rotate, the loop's
@@ -455,6 +516,7 @@ import io
 import json
 import os
 import pty
+import queue
 import re
 import select
 import shutil
@@ -481,8 +543,9 @@ from moatery.inspect_document import (  # noqa
 )
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY  # noqa
 from moatery.egress_record import (  # noqa
-    DROP_BLOCKED, DROP_BROKER_UNREACHABLE, DROP_FOREIGN_CALLER,
-    DROP_READINGS_SPLIT, DROP_UNREACHABLE,
+    DROP_BLOCKED, DROP_BROKER_UNREACHABLE, DROP_CLOSED_AT_RELOAD,
+    DROP_FOREIGN_CALLER, DROP_HELLO_MALFORMED, DROP_READINGS_SPLIT,
+    DROP_UNREACHABLE, DROP_UNREADABLE_REQUEST,
 )
 from moathut.record import ROTATE_BYTES, rotated  # noqa
 from moathut.seccomp import DEBUG, KERNEL_LOG, MOUNTS, profile  # noqa
@@ -667,6 +730,29 @@ STAR_POLICY = LOGGED_DIR / "star-policy.json"
 STAR_POLICY_EDITOR = LOGGED_DIR / "star-policy-editor"
 EXAMPLE_EXCERPT = CHECKOUT / "examples" / "request-filter" / "excerpt"
 REWRITTEN = "moatery-rig-rewritten"
+# The escape rows' block: a prefix holding a character an origin decodes
+# from its escape before it routes.
+ESCAPED_PREFIX = "/escaped/a:b"
+# The address rows': an address of the host's, where the rig listens on
+# port 80 for what the inspector dials, its spellings glibc reads as it,
+# and a policy allowing every host but a prefix of it.
+ADDRESS = "127.0.0.2"
+ADDRESS_SPELT = ("127.2", "2130706434", "0x7f.0.0.2", "0177.0.0.2")
+ADDRESS_POLICY = RIG / "hut-address-policy.json"
+ADDRESS_EDITOR = RIG / "hut-address-editor"
+# The reload rows': a policy splicing SPLICED and allowing the provider
+# unbrokered, since the broker carries no Upgrade; the same without the
+# splice.
+HELD_POLICY = RIG / "hut-held-policy.json"
+HELD_EDITOR = RIG / "hut-held-editor"
+UNSPLICED_POLICY = RIG / "hut-unspliced-policy.json"
+UNSPLICED_EDITOR = RIG / "hut-unspliced-editor"
+# The sitecustomizes of --without-decoded-reading, --odd-addresses-read,
+# --reload-keeps-relays and --literals-drafted.
+UNDECODED = RIG / "hut-undecoded"
+ODD_ADDRESSES = RIG / "hut-odd-addresses"
+KEPT_RELAYS = RIG / "hut-kept-relays"
+LITERALS_DRAFTED = RIG / "hut-literals-drafted"
 AUDIT_LOG = "/var/log/audit/audit.log"
 
 if riglib.INSTALLED:
@@ -1027,6 +1113,116 @@ UNREAD_SCRIPT = """\
 from moatery import inspect_policy
 
 inspect_policy.method_readings = lambda method, overrides=(): (method,)
+"""
+
+UNDECODED_SCRIPT = """\
+# written by tests/manual/hut_rig.py: --without-decoded-reading. The
+# inspector reads a request's path with no escape decoded.
+from moatery import inspect_policy
+
+inspect_policy.decode_path = lambda path: path
+"""
+
+ODD_ADDRESSES_SCRIPT = """\
+# written by tests/manual/hut_rig.py: --odd-addresses-read. The inspector
+# reads an address spelt otherwise, in a Host or an SNI, as a name.
+from moatery import http_target, tls_hello
+
+http_target.hostname_odd_address = lambda host: None
+tls_hello.hostname_odd_address = lambda host: None
+"""
+
+KEPT_RELAYS_SCRIPT = """\
+# written by tests/manual/hut_rig.py: --reload-keeps-relays. A reload asks
+# nothing of a splice, a tunnel or a request already relaying.
+from moatery import inspect_scope
+
+inspect_scope.Inspection.close_unread = lambda self, policy: None
+"""
+
+LITERALS_DRAFTED_SCRIPT = """\
+# written by tests/manual/hut_rig.py: --literals-drafted. moathut rules
+# drafts a request holding a * as a line of its own.
+from moathut import rules
+
+rules.Group.literal = property(lambda self: False)
+"""
+
+# One request, by cleartext or by TLS with the host as its SNI, to where
+# the provider's goes, its Host the host; the answer's status, or how it
+# ended.
+ADDRESSED = r"""
+import socket, ssl, sys
+tls, to, host, path = sys.argv[1] == "tls", *sys.argv[2:5]
+try:
+    sock = socket.create_connection((to, 443 if tls else 80), timeout=15)
+    if tls:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        sock = ctx.wrap_socket(sock, server_hostname=host)
+    with sock:
+        sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\n"
+                     "Connection: close\r\n\r\n".encode())
+        got = sock.recv(64).split(b" ")
+        print(got[1].decode() if len(got) > 1 else "closed")
+except OSError as exc:
+    print(type(exc).__name__)
+"""
+
+# One connection held across whatever the rig does once its first answer
+# is printed: a splice's two requests, or a tunnel's two lines after a
+# 101, the second sent once the rig writes a line. Prints each answer,
+# or how the connection ended.
+HELD_CONNECTION = r"""
+import socket, ssl, sys
+kind, to, sni, path = sys.argv[1:5]
+token = path.rsplit("/", 1)[1]
+ctx = ssl.create_default_context()
+if kind == "splice":
+    # The stub's own certificate, which names the provider alone.
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+sock = ctx.wrap_socket(socket.create_connection((to, 443), timeout=20),
+                       server_hostname=sni)
+read = sock.makefile("rb")
+
+def head():
+    lines = []
+    while (line := read.readline()) not in (b"\r\n", b""):
+        lines.append(line)
+    if not lines:
+        raise EOFError
+    return lines
+
+def answer(n):
+    if kind == "splice":
+        sock.sendall(f"GET {path}/{n} HTTP/1.1\r\nHost: {sni}\r\n\r\n"
+                     .encode())
+        lines = head()
+        read.read(next(int(x.split(b":")[1]) for x in lines
+                       if x.lower().startswith(b"content-length:")))
+        return lines[0].split(b" ")[1].decode()
+    status = ""
+    if n == 1:
+        sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {sni}\r\n"
+                     "Connection: upgrade\r\nUpgrade: moatery-rig\r\n\r\n"
+                     .encode())
+        status = head()[0].split(b" ")[1].decode() + " "
+        if status != "101 ":
+            return status
+    sock.sendall(f"{token}-{n}\n".encode())
+    echo = read.readline().decode().strip()
+    return status + echo if echo else "closed"
+
+for n in (1, 2):
+    if n == 2:
+        sys.stdin.readline()
+    try:
+        print(answer(n), flush=True)
+    except (OSError, EOFError, StopIteration) as exc:
+        print(f"closed {type(exc).__name__}", flush=True)
+        break
 """
 
 # A request with a body of SIZE, by urllib, as a client that sends
@@ -2968,14 +3164,15 @@ def records_for(path):
     return [r for r in records() if r.get("path") == path]
 
 
-def rules_at_terminal(path, unchecked=False, meanwhile=None):
+def rules_at_terminal(path, patch=None, meanwhile=None):
     """moathut rules at a terminal, its editor making the block line for
-    `path` an allow, and yes typed at its question."""
+    `path`, as sed's pattern, an allow, and yes typed at its question;
+    `patch` is a sitecustomize's directory, put ahead of moathut's."""
     env = {**TOOL_ENV, "EDITOR": str(RULES_EDITOR), "VISUAL": "",
            "MOATERY_RIG_RULES_PATH": path}
-    if unchecked:
+    if patch is not None:
         env["PYTHONPATH"] = ":".join(filter(None, (
-            str(DRAFT_UNCHECKED), TOOL_ENV.get("PYTHONPATH"))))
+            str(patch), TOOL_ENV.get("PYTHONPATH"))))
     RULES_DRAFT.unlink(missing_ok=True)
     return at_terminal([*TOOL, "rules", HUT], env, "y\n", "apply? [y/N]",
                        seconds=120, meanwhile=meanwhile)
@@ -3030,7 +3227,7 @@ def rules_rows(unchecked):
     recorded = await_(lambda: records_for(raced), 5)
     allowed = []
     code, said = rules_at_terminal(
-        raced, unchecked,
+        raced, DRAFT_UNCHECKED if unchecked else None,
         meanwhile=lambda: allowed.append(hut("allow", HUT, RULES_HOST)))
     rules = json.loads((CONFIG / "policy.json").read_text())["rules"]
     kept = _allow_rule(RULES_HOST) in rules
@@ -3064,6 +3261,429 @@ def rules_rows(unchecked):
         and json.loads((CONFIG / "policy.json").read_text())
         == json.loads(POLICY.read_text()),
         f"rc={edited.returncode} {edited.stderr.strip()[-160:]!r}")
+
+
+def record_naming(token):
+    return next((r for r in records() if token in (r.get("path") or "")),
+                None)
+
+
+def literal_rows(drafted):
+    say("rules: a * the workload sent")
+    prefix = f"/literal/{os.urandom(8).hex()}"
+    path, beside = f"{prefix}/*", f"{prefix}/beside"
+    # A block of its own, so the draft folds none of these lines away.
+    blocked = hut("block", HUT, PROVIDER, "--method", "PUT", "--path",
+                  "/literal/*")
+    refused = put_to(path)
+    recorded = await_(lambda: records_for(path), 5)
+    rc, lines, err = refused_lines()
+    marked = re.compile(
+        rf"^\s+\d+\s+{re.escape(PROVIDER)}\s+PUT {re.escape(path)}\s+"
+        rf"\({re.escape(DROP_BLOCKED)}\)\s+literal$")
+    row("rules: log --refused marks the refused PUT whose path holds a * "
+        "literal, and says what that means",
+        blocked.returncode == 0 and refused == "403" and bool(recorded)
+        and rc == 0 and any(marked.match(x) for x in lines)
+        and any(x.startswith("a line ending literal holds a *")
+                for x in lines),
+        f"block rc={blocked.returncode}; http={refused!r}; rc={rc} {err}; "
+        f"{[x for x in lines if 'literal' in x]}")
+
+    if drafted:
+        say("  rules drafts a * as a line of its own, as asked")
+    code, said = rules_at_terminal(path.replace("*", r"\*"),
+                                   LITERALS_DRAFTED if drafted else None)
+    draft = RULES_DRAFT.read_text() if RULES_DRAFT.exists() else ""
+    commented = re.search(rf"(?m)^# block +PUT +{re.escape(PROVIDER)} +"
+                          rf"{re.escape(path)} +1 +.*literal$",
+                          draft) is not None
+    rules = json.loads((CONFIG / "policy.json").read_text())["rules"]
+    widened = [r for r in rules if r.get("path") == path]
+    said_lines = [x for x in said.splitlines() if x.strip()]
+    row("rules: the draft holds that PUT as a comment marked literal, so "
+        "the editor that makes its block line an allow changes nothing, "
+        "and rules says the policy is unchanged",
+        code == 0 and commented and "policy unchanged" in said
+        and not widened,
+        f"status {code}; commented {commented}; {said_lines[-2:]}; rules "
+        f"for {path}: {widened}")
+    got = put_to(beside)
+    row("rules: and a PUT beside it, which an allow of that * would admit, "
+        "is still refused and never reaches the stub",
+        got == "403" and not stub_saw(beside),
+        f"http={got!r}; the stub "
+        f"{'logged' if stub_saw(beside) else 'never saw'} it")
+
+
+def escape_rows():
+    say("escape: a block's : sent as its escape")
+    nonce = os.urandom(8).hex()
+    blocked = hut("block", HUT, PROVIDER, "--method", "GET", "--path",
+                  f"{ESCAPED_PREFIX}/*")
+    held = await_(lambda: status_digest() == policy_digest(), 10)
+    path = f"{ESCAPED_PREFIX}/{nonce}"
+    code = exec_in([*CURL, f"https://{PROVIDER}{path}"]).stdout.strip()
+    rec = await_(lambda: record_for(path), 5) or {}
+    row(f"escape: block writes a GET block of {ESCAPED_PREFIX}/*, the "
+        "inspector holds it, and a GET under it is refused 403 by it and "
+        "never reaches the stub",
+        blocked.returncode == 0 and held and code == "403"
+        and not stub_saw(path) and rec.get("reason") == DROP_BLOCKED
+        and rec.get("rule") == f"GET {PROVIDER} {ESCAPED_PREFIX}/*",
+        f"rc={blocked.returncode}; the inspector "
+        f"{'holds' if held else 'does not hold'} it; http={code!r}; "
+        f"record: {rec.get('reason')} rule={rec.get('rule')!r}")
+
+    seen = []
+    for escape in ("%3A", "%3a"):
+        token = f"{nonce}-{escape[-1]}"
+        sent = f"/escaped/a{escape}b/{token}"
+        code = exec_in([*CURL, f"https://{PROVIDER}{sent}"]).stdout.strip()
+        rec = await_(lambda: record_naming(token), 5) or {}
+        seen.append((sent, code, stub_has(token),
+                     (rec.get("status"), rec.get("reason"))))
+    row("escape: the prefix's : sent as %3A or %3a is refused 403, as "
+        "readings decided differently, and never reaches the stub",
+        all(code == "403" and not logged
+            and decided == (403, DROP_READINGS_SPLIT)
+            for _sent, code, logged, decided in seen), f"{seen}")
+
+    path = f"/escaped/a%3Ac/{nonce}"
+    code = exec_in([*CURL, f"https://{PROVIDER}{path}"]).stdout.strip()
+    row("escape: an escape beside the prefix, which no rule tells from its "
+        "character, is served", *served(path, code))
+
+    before = policy_digest()
+    refused = hut("block", HUT, PROVIDER, "--path", "/escaped/a%3Ab/*")
+    said = (refused.stdout + refused.stderr).strip()
+    row("escape: block refuses a rule path holding the escape, and says it "
+        "is written decoded",
+        refused.returncode != 0 and f"it is written '{ESCAPED_PREFIX}/*'"
+        in said and policy_digest() == before,
+        f"rc={refused.returncode} {said[-200:]!r}")
+
+
+def swapped(editor, document):
+    """network-policy with an $EDITOR writing `document`: whether it was
+    written and the inspector holds it, and the detail."""
+    got = hut("network-policy", HUT, env={"EDITOR": str(editor),
+                                          "VISUAL": ""})
+    written = (json.loads((CONFIG / "policy.json").read_text())
+               == json.loads(document.read_text()))
+    held = await_(lambda: status_digest() == policy_digest(), 40)
+    return (got.returncode == 0 and written and bool(held),
+            f"rc={got.returncode} {got.stderr.strip()[-160:]!r}; "
+            f"{'written' if written else 'not written'}; the inspector "
+            f"{'holds' if held else 'does not hold'} it")
+
+
+def addressed(tls, host, path):
+    return exec_in(["python3", "-c", ADDRESSED, "tls" if tls else "plain",
+                    PROVIDER, host, path]).stdout.strip()
+
+
+def address_listener():
+    """ADDRESS's port 80 on the host: the socket, and the first line of
+    each request to it, as it arrives; each is answered 204."""
+    server = socket.create_server((ADDRESS, 80))
+    got = []
+
+    def serve():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(5)
+                try:
+                    got.append(conn.recv(4096).decode(errors="replace")
+                               .partition("\r\n")[0])
+                    conn.sendall(b"HTTP/1.1 204 No Content\r\n"
+                                 b"Connection: close\r\n\r\n")
+                except OSError:
+                    pass
+
+    threading.Thread(target=serve, daemon=True).start()
+    return server, got
+
+
+def address_rows():
+    say(f"address: {ADDRESS} spelt otherwise")
+    row(f"address: network-policy allows every host but {ADDRESS}'s "
+        "/blocked/*, and the inspector holds it",
+        *swapped(ADDRESS_EDITOR, ADDRESS_POLICY))
+    was = int(run(["sysctl", "-n", riglib.SYSCTL]).stdout.strip())
+    try:
+        if was > 80:
+            riglib.sudo(["sysctl", "-q", "-w", f"{riglib.SYSCTL}=80"])
+        try:
+            server, arrived = address_listener()
+        except OSError as exc:
+            row(f"address: the rig listens on {ADDRESS}:80", False, f"{exc}")
+        else:
+            try:
+                _address_rows(arrived)
+            finally:
+                server.close()
+    finally:
+        if was > 80:
+            riglib.sudo(["sysctl", "-q", "-w", f"{riglib.SYSCTL}={was}"],
+                        check=False)
+
+    before = policy_digest()
+    refused = hut("block", HUT, ADDRESS_SPELT[0])
+    said = (refused.stdout + refused.stderr).strip()
+    row(f"address: block refuses the host {ADDRESS_SPELT[0]}, and says it "
+        f"is {ADDRESS} spelt otherwise",
+        refused.returncode != 0
+        and f"is the address {ADDRESS} spelt otherwise" in said
+        and policy_digest() == before,
+        f"rc={refused.returncode} {said[-200:]!r}")
+    row("address: network-policy puts the rig's policy back",
+        *swapped(BROKERED_EDITOR, POLICY))
+
+
+def _address_rows(arrived):
+    nonce = os.urandom(8).hex()
+    path = f"/open/{nonce}"
+    code = addressed(False, ADDRESS, path)
+    got = await_(lambda: [x for x in arrived if path in x], 5)
+    row(f"address: a request naming {ADDRESS} outside the block is dialled "
+        "there: the rig's listener reads it, and its 204 comes back",
+        code == "204" and bool(got), f"http={code!r}; read {arrived}")
+    # The control: what reaches the listener is the inspector's dial of
+    # the name it decided.
+    path = f"/blocked/{nonce}"
+    code = addressed(False, ADDRESS, path)
+    rec = await_(lambda: record_for(path), 5) or {}
+    row(f"address: one under {ADDRESS}'s /blocked/* is refused 403 by its "
+        "rule, and the listener never reads it",
+        code == "403" and not [x for x in arrived if path in x]
+        and rec.get("reason") == DROP_BLOCKED
+        and rec.get("rule") == f"* {ADDRESS} /blocked/*",
+        f"http={code!r}; read {arrived}; record: {rec.get('reason')} "
+        f"rule={rec.get('rule')!r}")
+
+    for tls, plane, want in ((False, "a Host", DROP_UNREADABLE_REQUEST),
+                             (True, "an SNI", DROP_HELLO_MALFORMED)):
+        tag = f"{nonce}-{'sni' if tls else 'host'}"
+        seen = len(records())
+        answers = {spelt: addressed(tls, spelt, f"/blocked/{tag}")
+                   for spelt in ADDRESS_SPELT}
+
+        def refused_since():
+            new = [r for r in records()[seen:] if r.get("reason") == want]
+            return new if len(new) >= len(ADDRESS_SPELT) else None
+        new = await_(refused_since, 5) or []
+        reached = [x for x in arrived if tag in x]
+        answered = (all(a == "400" for a in answers.values()) if not tls
+                    else not any(a.isdigit() for a in answers.values()))
+        row(f"address: {ADDRESS} spelt {', '.join(ADDRESS_SPELT)} as "
+            f"{plane} is refused "
+            + ("400" if not tls else "at the ClientHello")
+            + f", recorded as {want} with no upstream, and the listener "
+            "never reads it",
+            answered and len(new) == len(ADDRESS_SPELT)
+            and all(r.get("upstream") is None for r in new)
+            and not reached,
+            f"answers {answers}; {len(new)} records as {want}; read "
+            f"{reached}")
+
+
+def hold_across(kind, sni, path, between):
+    """HELD_CONNECTION in the hut: its first answer; then `between()`'s
+    value; then its second answer, sent once between returns."""
+    proc = subprocess.Popen(
+        ["podman", "exec", "-i", "--user", USER, HUT, "python3", "-c",
+         HELD_CONNECTION, kind, PROVIDER, sni, path],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True)
+    said = queue.Queue()
+    threading.Thread(target=lambda: [said.put(x.strip())
+                                     for x in proc.stdout],
+                     daemon=True).start()
+
+    def answer():
+        try:
+            return said.get(timeout=30)
+        except queue.Empty:
+            return None
+    try:
+        first = answer()
+        done = between()
+        try:
+            proc.stdin.write("\n")
+            proc.stdin.flush()
+        except OSError:
+            pass
+        second = answer()
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+    return first, done, second
+
+
+def reloaded(*argv):
+    """A moathut command that reloads the listeners: whether it returned
+    0 and the inspector holds the document, and its output."""
+    got = hut(*argv)
+    held = await_(lambda: status_digest() == policy_digest(), 10)
+    return (got.returncode == 0 and bool(held),
+            f"rc={got.returncode} {got.stdout.strip()[-120:]!r} "
+            f"{got.stderr.strip()[-120:]!r}; the inspector "
+            f"{'holds' if held else 'does not hold'} it")
+
+
+def splice_record(seen):
+    """The record's one line for a connection spliced to SPLICED since
+    the record held `seen` lines, once the connection has ended."""
+    got = await_(lambda: [r for r in records()[seen:]
+                          if r.get("host") == SPLICED], 5)
+    return got[0] if got and len(got) == 1 else {"lines": got}
+
+
+def reload_rows():
+    say("reload: a splice and a tunnel held across a reload")
+    row(f"reload: network-policy splices {SPLICED} and allows the provider "
+        "unbrokered, and the inspector holds it",
+        *swapped(HELD_EDITOR, HELD_POLICY))
+    inspector = invocation(INSPECT_SERVICE)
+
+    def kept():
+        # A restart ends every connection: a row that one is closed
+        # measures the reload only while the inspector is the same.
+        return invocation(INSPECT_SERVICE) == inspector
+
+    nonce = os.urandom(8).hex()
+    path, seen = f"/held/{nonce}", len(records())
+    first, (ok, detail), second = hold_across(
+        "splice", SPLICED, path,
+        lambda: reloaded("allow", HUT, f"moatery-rig-{nonce}.example"))
+    rec = splice_record(seen)
+    row(f"reload: a splice of {SPLICED} held across a reload that still "
+        "splices it carries on: its second request reaches the stub, and "
+        "the record says spliced",
+        ok and kept() and first == second == "401"
+        and stub_saw(f"{path}/2") and rec.get("decision") == "spliced",
+        f"{detail}; the inspector {'the same' if kept() else 'restarted'}; "
+        f"answers {first!r}, {second!r}; the stub "
+        f"{'logged' if stub_saw(f'{path}/2') else 'never saw'} the second; "
+        f"record: {rec}")
+
+    nonce = os.urandom(8).hex()
+    path, seen = f"/held/{nonce}", len(records())
+    first, (ok, detail), second = hold_across(
+        "splice", SPLICED, path,
+        lambda: swapped(UNSPLICED_EDITOR, UNSPLICED_POLICY))
+    rec = splice_record(seen)
+    row(f"reload: a splice of {SPLICED} held across a reload that no longer "
+        "splices it is closed, the inspector the same: its second request "
+        "never reaches the stub",
+        ok and kept() and first == "401"
+        and (second or "").startswith("closed")
+        and not stub_saw(f"{path}/2"),
+        f"{detail}; the inspector {'the same' if kept() else 'restarted'}; "
+        f"answers {first!r}, {second!r}; the stub "
+        f"{'logged' if stub_saw(f'{path}/2') else 'never saw'} the second")
+    rc, lines, err = refused_lines()
+    listed = [x for x in lines
+              if re.search(rf"\s{re.escape(SPLICED)}\s", x)]
+    row(f"reload: and its record says blocked, {DROP_CLOSED_AT_RELOAD}, "
+        "which log --refused leaves out",
+        rec.get("mode") == "splice" and rec.get("decision") == "blocked"
+        and rec.get("reason") == DROP_CLOSED_AT_RELOAD and rc == 0
+        and not listed,
+        f"record: {rec}; log --refused rc={rc} {err} lists {listed}")
+
+    nonce = os.urandom(8).hex()
+    path = f"/upgrade/{nonce}"
+    first, (ok, detail), second = hold_across(
+        "upgrade", PROVIDER, path,
+        lambda: reloaded("allow", HUT, f"moatery-rig-{nonce}.example"))
+    rec = await_(lambda: record_for(path), 5) or {}
+    row("reload: a tunnel past a 101 held across a reload that still allows "
+        "its upgrade carries on: its second line reaches the stub and comes "
+        "back, and the record says allowed 101",
+        ok and kept() and first == f"101 {nonce}-1"
+        and second == f"{nonce}-2"
+        and stub_has(f"echo {nonce}-2") and rec.get("decision") == "allowed"
+        and rec.get("status") == 101,
+        f"{detail}; the inspector {'the same' if kept() else 'restarted'}; "
+        f"answers {first!r}, {second!r}; record: "
+        f"{rec.get('decision')} {rec.get('status')} {rec.get('reason')}")
+
+    nonce = os.urandom(8).hex()
+    path = f"/upgrade/{nonce}"
+    first, (ok, detail), second = hold_across(
+        "upgrade", PROVIDER, path,
+        lambda: reloaded("block", HUT, PROVIDER, "--method", "GET",
+                         "--path", "/upgrade/*"))
+    rec = await_(lambda: record_for(path), 5) or {}
+    row("reload: a tunnel past a 101 held across a reload that blocks its "
+        "upgrade is closed, the inspector the same: its second line never "
+        f"reaches the stub, and the record says blocked 101, "
+        f"{DROP_CLOSED_AT_RELOAD}",
+        ok and kept() and first == f"101 {nonce}-1"
+        and (second or "").startswith("closed")
+        and not stub_has(f"echo {nonce}-2")
+        and rec.get("decision") == "blocked" and rec.get("status") == 101
+        and rec.get("reason") == DROP_CLOSED_AT_RELOAD,
+        f"{detail}; the inspector {'the same' if kept() else 'restarted'}; "
+        f"answers {first!r}, {second!r}; the stub "
+        f"{'echoed' if stub_has(f'echo {nonce}-2') else 'never saw'} the "
+        f"second; record: {rec.get('decision')} {rec.get('status')} "
+        f"{rec.get('reason')}")
+
+    ok, detail = swapped(BROKERED_EDITOR, POLICY)
+    broker = await_(lambda: show(BROKER_SERVICE, "ActiveState") == "active",
+                    30)
+    row("reload: network-policy puts the rig's policy back, and the broker "
+        "runs", ok and bool(broker), detail)
+
+    # The control is the loop's download, which an allow leaves whole.
+    path = f"/slow/{SLOW_CHUNKS}/{os.urandom(8).hex()}"
+    inspector = invocation(INSPECT_SERVICE)
+    download = subprocess.Popen(
+        ["podman", "exec", "--user", USER, HUT, "bash", "-o", "pipefail",
+         "-c", f"curl -sSf --max-time 60 'https://{PROVIDER}{path}' "
+               "| sha256sum"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        began = await_(lambda: stub_logged(path), 10)
+        running = download.poll() is None
+        ok, detail = reloaded("block", HUT, PROVIDER, "--method", "GET",
+                              "--path", "/slow/*")
+        out, err = download.communicate(timeout=60)
+    finally:
+        if download.poll() is None:
+            download.kill()
+            download.wait()
+    rec = await_(lambda: record_for(path), 5) or {}
+    whole = out.split()[:1] == [hashlib.sha256(SLOW_BYTES).hexdigest()]
+    row("reload: a download through the inspector, begun before a block of "
+        "its path and running when the block began, is cut short, the "
+        f"inspector the same, and its record says blocked 200, "
+        f"{DROP_CLOSED_AT_RELOAD}",
+        bool(began) and ok and running and kept() and not whole
+        and download.returncode != 0 and rec.get("decision") == "blocked"
+        and rec.get("status") == 200
+        and rec.get("reason") == DROP_CLOSED_AT_RELOAD,
+        f"begun {bool(began)}, running {running}; {detail}; the inspector "
+        f"{'the same' if kept() else 'restarted'}; curl "
+        f"rc={download.returncode} {err.strip()[-120:]!r}; whole {whole}; "
+        f"record: {rec.get('decision')} {rec.get('status')} "
+        f"{rec.get('reason')}")
+    row("reload: network-policy puts the rig's policy back again",
+        *swapped(BROKERED_EDITOR, POLICY))
 
 
 def record_rows(without_reopen):
@@ -4020,17 +4640,18 @@ def star_rows():
 
 def probe(args, tag, secret):
     chain_rows()
-    pythonpath = ":".join([*([str(UNFILTERED)] if args.unfiltered else []),
-                           *([str(UNDRAINED)] if args.undrained else []),
-                           *([str(UNREAD)] if args.without_method_readings
-                             else []),
-                           *PROGRAM_ENV.values()])
+    patches = [str(path) for path, asked in (
+        (UNFILTERED, args.unfiltered), (UNDRAINED, args.undrained),
+        (UNREAD, args.without_method_readings),
+        (UNDECODED, args.without_decoded_reading),
+        (ODD_ADDRESSES, args.odd_addresses_read),
+        (KEPT_RELAYS, args.reload_keeps_relays)) if asked]
+    pythonpath = ":".join([*patches, *PROGRAM_ENV.values()])
     write_drop_in("inspect",
                   f"[Service]\nEnvironment=SSL_CERT_FILE={riglib.STUB_CERT}\n"
                   + ("ExecReload=\n" if args.without_reload else "")
                   + (f"Environment=PYTHONPATH={pythonpath}\n"
-                     if args.unfiltered or args.undrained
-                     or args.without_method_readings else ""))
+                     if patches else ""))
     if args.without_reload:
         say("  the inspector's unit has no ExecReload=, as asked")
     if args.unfiltered:
@@ -4039,6 +4660,13 @@ def probe(args, tag, secret):
         say("  the inspector's refusals read no body, as asked")
     if args.without_method_readings:
         say("  the inspector reads a method as sent alone, as asked")
+    if args.without_decoded_reading:
+        say("  the inspector decodes no escape in a path, as asked")
+    if args.odd_addresses_read:
+        say("  the inspector reads an address spelt otherwise as a name, "
+            "as asked")
+    if args.reload_keeps_relays:
+        say("  a reload asks nothing of a relay already held, as asked")
     pythonpath = ":".join([
         str(KEYED_EVERYWHERE if args.keyed_everywhere else SLOW),
         *PROGRAM_ENV.values()])
@@ -4098,6 +4726,10 @@ def probe(args, tag, secret):
     counter_rows()
     loop_rows()
     rules_rows(args.draft_unchecked)
+    literal_rows(args.literals_drafted)
+    escape_rows()
+    address_rows()
+    reload_rows()
     record_rows(args.without_reopen)
     restart_rows(args.restarts, tag)
     stop_rows()
@@ -4131,7 +4763,8 @@ def clear_leftovers():
     for path in (MARKER, HOME / WRITTEN, SEALED, DESCRIBED):
         path.unlink(missing_ok=True)
     shutil.rmtree(SLOW, ignore_errors=True)
-    for path in (FILTER_DIR, UNFILTERED, UNDRAINED, UNREAD, LOGGED_DIR):
+    for path in (FILTER_DIR, UNFILTERED, UNDRAINED, UNREAD, LOGGED_DIR,
+                 UNDECODED, ODD_ADDRESSES, KEPT_RELAYS, LITERALS_DRAFTED):
         shutil.rmtree(path, ignore_errors=True)
     for path in (FILTERS, FILTERS_EDITOR):
         path.unlink(missing_ok=True)
@@ -4173,8 +4806,23 @@ def material():
         "sed -i -E \"s#^block( +PUT +[^ ]+ +$MOATERY_RIG_RULES_PATH )"
         "#allow\\1#\" \"$1\"\n")
     RULES_EDITOR.chmod(0o755)
+    rig_policy = json.loads(POLICY.read_text())
+    ADDRESS_POLICY.write_text(json.dumps({**rig_policy, "rules": [
+        {"method": "*", "host": "*", "path": "*", "action": "allow"},
+        {"method": "*", "host": ADDRESS, "path": "/blocked/*",
+         "action": "block"},
+        *rig_policy["rules"]]}, indent=2) + "\n")
+    held = {**rig_policy, "rules": [
+        {"method": "*", "host": SPLICED, "path": "*", "action": "splice"},
+        _allow_rule(PROVIDER)]}
+    HELD_POLICY.write_text(json.dumps(held, indent=2) + "\n")
+    UNSPLICED_POLICY.write_text(json.dumps(
+        {**held, "rules": held["rules"][1:]}, indent=2) + "\n")
     for editor, document in ((PLAIN_EDITOR, PLAIN_POLICY),
-                             (BROKERED_EDITOR, POLICY)):
+                             (BROKERED_EDITOR, POLICY),
+                             (ADDRESS_EDITOR, ADDRESS_POLICY),
+                             (HELD_EDITOR, HELD_POLICY),
+                             (UNSPLICED_EDITOR, UNSPLICED_POLICY)):
         editor.write_text(f"#!/bin/sh\ncp '{document}' \"$1\"\n")
         editor.chmod(0o755)
     wrapper, swapped = re.subn(r"(?m)^FILTER=.*$", f"FILTER={DISPATCH}",
@@ -4221,6 +4869,12 @@ def material():
     (UNDRAINED / "sitecustomize.py").write_text(UNDRAINED_SCRIPT)
     UNREAD.mkdir(parents=True, exist_ok=True)
     (UNREAD / "sitecustomize.py").write_text(UNREAD_SCRIPT)
+    for directory, script in ((UNDECODED, UNDECODED_SCRIPT),
+                              (ODD_ADDRESSES, ODD_ADDRESSES_SCRIPT),
+                              (KEPT_RELAYS, KEPT_RELAYS_SCRIPT),
+                              (LITERALS_DRAFTED, LITERALS_DRAFTED_SCRIPT)):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "sitecustomize.py").write_text(script)
     SLOW.mkdir(parents=True, exist_ok=True)
     (SLOW / "sitecustomize.py").write_text(SITECUSTOMIZE)
     KEYED_EVERYWHERE.mkdir(parents=True, exist_ok=True)
@@ -4268,6 +4922,7 @@ def teardown(keep):
         for path in (PROJECT, READONLY, SLOW, KEYED_EVERYWHERE,
                      FILTER_DIR, UNFILTERED,
                      UNDRAINED, LOGGED_DIR, TWIN_LOGS, OPEN_LOGS,
+                     UNDECODED, ODD_ADDRESSES, KEPT_RELAYS, LITERALS_DRAFTED,
                      NFT_FAILS, NFT_LOADS_NOTHING, CP_OUT, CP_UNGUARDED,
                      RM_UNGUARDED, DRAFT_UNCHECKED, UNHARDENED, IMAGE_HOSTS,
                      CP_STEERED):
@@ -4361,6 +5016,24 @@ def main():
                     help="give the inspector a sitecustomize that reads "
                          "a method as sent alone; method's refusals and "
                          "the override's record must go red")
+    ap.add_argument("--without-decoded-reading", action="store_true",
+                    help="give the inspector a sitecustomize that decodes "
+                         "no escape in a path; escape's row that the "
+                         "prefix's escaped : is refused must go red")
+    ap.add_argument("--odd-addresses-read", action="store_true",
+                    help="give the inspector a sitecustomize that reads an "
+                         "address spelt otherwise as a name; address's "
+                         "two rows of those spellings must go red")
+    ap.add_argument("--reload-keeps-relays", action="store_true",
+                    help="give the inspector a sitecustomize whose reload "
+                         "asks nothing of a relay already held; reload's "
+                         "four rows that a splice, a tunnel and a "
+                         "download are closed must go red")
+    ap.add_argument("--literals-drafted", action="store_true",
+                    help="run the rules of a * the workload sent with a "
+                         "sitecustomize that drafts it as a line of its "
+                         "own; rules' two literal rows after log "
+                         "--refused's must go red")
     ap.add_argument("--keyed-everywhere", action="store_true",
                     help="give the broker a sitecustomize that keys a "
                          "request the inspector names keyless; keyed's "
@@ -4488,6 +5161,24 @@ def main():
     if args.keyed_everywhere:
         expected.append(
             "--keyed-everywhere: keyed's two keyless rows are expected red")
+    if args.without_decoded_reading:
+        expected.append(
+            "--without-decoded-reading: escape's row that the prefix's : "
+            "sent as %3A or %3a is refused is expected red")
+    if args.odd_addresses_read:
+        expected.append(
+            "--odd-addresses-read: address's rows that its other spellings, "
+            "as a Host and as an SNI, are refused are expected red")
+    if args.reload_keeps_relays:
+        expected.append(
+            "--reload-keeps-relays: reload's rows that a splice, a tunnel "
+            "and a download are closed, and the closed splice's record, "
+            "are expected red")
+    if args.literals_drafted:
+        expected.append(
+            "--literals-drafted: rules' rows that the draft holds the PUT "
+            "with a * as a comment and that the PUT beside it is still "
+            "refused are expected red")
     if args.without_autostart:
         expected.append(
             "--without-autostart: create's ls, the autostart rows and "

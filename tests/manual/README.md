@@ -376,6 +376,10 @@ python3 tests/manual/hut_rig.py --draft-unchecked   # must go red
 python3 tests/manual/hut_rig.py --unfiltered        # must go red
 python3 tests/manual/hut_rig.py --undrained         # must go red
 python3 tests/manual/hut_rig.py --keyed-everywhere  # must go red
+python3 tests/manual/hut_rig.py --without-decoded-reading  # must go red
+python3 tests/manual/hut_rig.py --odd-addresses-read  # must go red
+python3 tests/manual/hut_rig.py --reload-keeps-relays  # must go red
+python3 tests/manual/hut_rig.py --literals-drafted  # must go red
 python3 tests/manual/hut_rig.py --unhardened        # must go red
 python3 tests/manual/hut_rig.py --image-hosts       # must go red
 python3 tests/manual/hut_rig.py --keep              # leave the hut
@@ -426,13 +430,23 @@ The break flags change the fixture so:
   for any host;
 - `--undrained`: the inspector's refusals read no body;
 - `--keyed-everywhere`: the broker keys a request the inspector names
-  keyless.
+  keyless;
+- `--without-decoded-reading`: the inspector decodes no escape in a
+  path;
+- `--odd-addresses-read`: the inspector reads an address spelt
+  otherwise, in a Host or an SNI, as a name;
+- `--reload-keeps-relays`: the inspector's reload asks nothing of a
+  splice, a tunnel or a request already relaying;
+- `--literals-drafted`: the `rules` of a PUT holding a `*` drafts it as
+  a line of its own.
 
 The provider is brokered: the rig seals a key with `credential add`, the
 hut holds a placeholder, and the stub answers 200 only to the sealed
 key, which only the broker has, and 401 to anything else. Its
 `/slow/N/` path, with the key, is a download of N 64 KiB chunks 0.1 s
-apart, long enough for an `allow` to land in it.
+apart, long enough for an `allow` to land in it. Its `/upgrade/` path,
+offered an Upgrade, is answered 101, and it logs and echoes each line
+sent after it.
 
 **Rows**, in the order the rig runs them:
 
@@ -537,6 +551,31 @@ apart, long enough for an `allow` to land in it.
   made while `rules` asks returns, and the yes then writes nothing and
   says the policy changed: the `allow`'s rule stands, and the PUT the
   draft named is still refused.
+- **literal.** A PUT whose path holds a `*`, under a block of its own:
+  `log --refused` marks it `literal`; `rules` drafts it as a comment
+  marked `literal`, so the editor that makes its block line an allow
+  changes nothing and `rules` says the policy is unchanged, and a PUT
+  beside it is still refused.
+- **escape.** Under a GET block of `/escaped/a:b/*`, the `:` sent as
+  `%3A` or `%3a` is refused as readings decided differently and never
+  reaches the stub, while an escape beside it is served; `block` refuses
+  a rule path holding the escape and gives it decoded.
+- **address.** Under a policy allowing every host but a prefix of
+  127.0.0.2, with the rig listening on 127.0.0.2:80: a request naming it
+  outside the block is dialled there, the control; one under the block
+  is refused by its rule; the address spelt `127.2`, `2130706434`,
+  `0x7f.0.0.2` or `0177.0.0.2` is refused 400 as a Host and at the
+  ClientHello as an SNI, recorded with no upstream, and the listener
+  reads none of them. `block` refuses the host `127.2`.
+- **reload.** Under a policy splicing `localhost` and allowing the
+  provider unbrokered, as a tunnel needs: a splice and a tunnel past a
+  101, each held across a reload that still allows it, carry on; held
+  across one that does not, each is closed, its next request or line
+  never reaching the stub, and recorded `closed at a reload`, which `log
+  --refused` leaves out. Under the rig's policy again, a download
+  through the inspector begun before a block of its path is cut short,
+  its record `closed at a reload`; the loop's download, across an
+  allow, is its control. The inspector is the same throughout.
 - **record.** The rotation's timer is active with the pod and its run
   exited 0; the record padded past 32 MiB is moved aside by the
   manager's run of the rotation, and the next request's line is in a
