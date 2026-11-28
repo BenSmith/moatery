@@ -90,9 +90,11 @@ def _hut(name, dirs):
 
 @contextlib.contextmanager
 def _held(hut):
-    """The hut's directory, locked: one start or removal of a hut at a
-    time, so a start that waited on a removal finds no hut. A hut with
-    no directory has nothing to start."""
+    """The hut's directory, locked: one start, removal, or change to its
+    policy or request filters at a time, so a start that waited on a
+    removal finds no hut, and a change that waited on another reads what
+    that one wrote. Held across no editor or question, which would hold
+    every other up. A hut with no directory has nothing to hold."""
     try:
         fd = os.open(hut.config, os.O_RDONLY | os.O_DIRECTORY)
     except FileNotFoundError:
@@ -375,8 +377,7 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
         roots = _hut_writable(dirs) | {Path(os.path.realpath(m.source))
                                        for m in mounts if not m.readonly}
         with tempfile.TemporaryDirectory() as tmp:
-            _checked_filters(filters, policy, roots,
-                             Path(tmp, "request-filters.json"))
+            _checked_filters(filters, policy, roots, Path(tmp))
     settings = Settings(image=image, trust_path=trust_path,
                         home_path=home_path, uid=uid, gid=gid,
                         mounts=mounts, tool=tuple(tool), python=python,
@@ -1127,18 +1128,19 @@ def allow(name, host, *, methods, paths, credential=None, dirs,
           runner=run, pause=time.sleep):
     """Widen the hut's policy for HOST and apply it, keyed with
     `credential` if given. None if the policy allows it already."""
-    hut, settings = _inspected(name, dirs)
-    policy = _policy(hut.policy)
-    try:
-        host = document.host_name(host)
-        doc = document.allow(json.loads(hut.policy.read_text()), policy,
-                             host, methods, paths, credential)
-    except RuleRefused as exc:
-        raise HutError(f"allow: {exc}") from None
-    if doc is None:
-        return None
-    staged, broker = _checked(hut, document.dumps(doc), dirs)
-    applied = _apply_policy(hut, settings, staged, broker, runner, pause)
+    with _held(_hut(name, dirs)):
+        hut, settings = _inspected(name, dirs)
+        policy = _policy(hut.policy)
+        before = json.loads(hut.policy.read_text())
+        try:
+            host = document.host_name(host)
+            doc = document.allow(before, policy, host, methods, paths,
+                                 credential)
+        except RuleRefused as exc:
+            raise HutError(f"allow: {exc}") from None
+        if doc is None:
+            return None
+        applied = _put(hut, settings, doc, dirs, runner, pause)
     if credential is None:
         applied = applied._replace(
             keyless=policy_from_document(doc).credential_for(host))
@@ -1149,17 +1151,26 @@ def block(name, host, *, methods, paths, status=None, dirs, runner=run,
           pause=time.sleep):
     """Narrow the hut's policy for HOST, a name or a pattern, and apply
     it. None if the policy blocks it so already."""
-    hut, settings = _inspected(name, dirs)
-    policy = _policy(hut.policy)
-    try:
-        doc = document.block(json.loads(hut.policy.read_text()), policy,
-                             host, methods, paths, status)
-    except RuleRefused as exc:
-        raise HutError(f"block: {exc}") from None
-    if doc is None:
-        return None
+    with _held(_hut(name, dirs)):
+        hut, settings = _inspected(name, dirs)
+        policy = _policy(hut.policy)
+        try:
+            doc = document.block(json.loads(hut.policy.read_text()),
+                                 policy, host, methods, paths, status)
+        except RuleRefused as exc:
+            raise HutError(f"block: {exc}") from None
+        if doc is None:
+            return None
+        return _put(hut, settings, doc, dirs, runner, pause)
+
+
+def _put(hut, settings, doc, dirs, runner, pause):
+    """DOC checked, staged and applied as the policy of a hut held."""
     staged, broker = _checked(hut, document.dumps(doc), dirs)
-    return _apply_policy(hut, settings, staged, broker, runner, pause)
+    try:
+        return _apply_policy(hut, settings, staged, broker, runner, pause)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def edit_policy(name, *, dirs, environ, isatty, runner=run,
@@ -1167,28 +1178,47 @@ def edit_policy(name, *, dirs, environ, isatty, runner=run,
     """Open a copy of the hut's policy in the user's editor, and apply it
     once it loads. A copy that does not is opened again, if there is a
     terminal to ask on. None if it came back unchanged."""
-    hut, settings = _inspected(name, dirs)
-    original = hut.policy.read_text()
-    checked = _edited(hut.config / ".policy.json.edit", original,
+    hut, _settings = _inspected(name, dirs)
+    before = _as_it_is(hut)
+    checked = _edited(hut.config / ".policy.json.edit", before[0],
                       "the policy", lambda text: _checked(hut, text, dirs),
                       environ=environ, isatty=isatty, edit=edit, ask=ask)
     if checked is None:
         return None
     staged, broker = checked
-    _unchanged_since(hut, original, staged)
-    return _apply_policy(hut, settings, staged, broker, runner, pause)
+    with _unchanged(name, dirs, before, staged) as (hut, settings):
+        return _apply_policy(hut, settings, staged, broker, runner, pause)
 
 
-def _unchanged_since(hut, original, staged):
-    """Refuse, unstaging, if the policy on disk is no longer the one a
-    draft was made from: an `allow` or another edit while the editor was
-    open would be lost under it."""
-    if inspect_policy_digest(hut.policy.read_text()) != (
-            inspect_policy_digest(original)):
+def _as_it_is(hut):
+    """The hut's policy and its request filters (None without), which its
+    inspector reloads together, as they are on disk."""
+    return (hut.policy.read_text(),
+            hut.request_filters.read_text()
+            if hut.request_filters.exists() else None)
+
+
+@contextlib.contextmanager
+def _unchanged(name, dirs, before, staged):
+    """The hut, held, and its settings, as they are now, if its policy
+    and request filters are still BEFORE, what a draft was made from
+    and checked beside; refused if not, since a change while the editor
+    was open would be lost under the draft, or not load beside it.
+    STAGED, the draft checked, is gone after, moved into place or not."""
+    try:
+        with _held(_hut(name, dirs)):
+            hut, settings = _inspected(name, dirs)
+            now = _as_it_is(hut)
+            if now != before:
+                what = ("policy" if now[0] != before[0]
+                        else "request filters")
+                raise HutError(
+                    f"the {what} changed while the draft was open, by an "
+                    "allow or another edit; nothing was written, so run "
+                    "it again to start from the hut as it is")
+            yield hut, settings
+    finally:
         staged.unlink(missing_ok=True)
-        raise HutError("the policy changed while the draft was open, by "
-                       "an allow or another edit; nothing was written, so "
-                       "run it again to start from the policy as it is")
 
 
 def rules(name, narrow=None, *, dirs, environ, isatty, runner=run,
@@ -1197,7 +1227,7 @@ def rules(name, narrow=None, *, dirs, environ, isatty, runner=run,
     draft of rules; write the rules the edited draft spells, once they
     load, are replayed over the record and the user says yes. None if
     nothing was applied."""
-    hut, settings = _inspected(name, dirs)
+    hut, _settings = _inspected(name, dirs)
     # Its question is asked at a terminal, and only there.
     if not isatty:
         raise HutError("rules needs a terminal, to ask before it applies; "
@@ -1208,9 +1238,9 @@ def rules(name, narrow=None, *, dirs, environ, isatty, runner=run,
             narrow = rule_host(narrow)
         except ValueError as exc:
             raise HutError(f"rules: {exc}") from None
-    original = hut.policy.read_text()
+    before = _as_it_is(hut)
     try:
-        doc = json.loads(original)
+        doc = json.loads(before[0])
         policy = policy_from_document(doc)
     except ValueError as exc:
         raise HutError(f"policy: {exc}") from None
@@ -1231,10 +1261,7 @@ def rules(name, narrow=None, *, dirs, environ, isatty, runner=run,
             raise HutError(f"rules: {exc}") from None
         if new is None:
             return None
-        # Its own name: the question below waits on the user, and an
-        # allow or an edit meanwhile stages and unstages the policy's.
-        return _checked(hut, document.dumps(new), dirs,
-                        name=".rules.json.new")
+        return _checked(hut, document.dumps(new), dirs)
     checked = _edited(hut.config / ".rules.edit", text, "the policy",
                       check, environ=environ, isatty=isatty, edit=edit,
                       ask=ask)
@@ -1251,8 +1278,9 @@ def rules(name, narrow=None, *, dirs, environ, isatty, runner=run,
             write(line)
         if ask("apply? [y/N] ").strip().lower() not in ("y", "yes"):
             return None
-        _unchanged_since(hut, original, staged)
-        return _apply_policy(hut, settings, staged, broker, runner, pause)
+        with _unchanged(name, dirs, before, staged) as (hut, settings):
+            return _apply_policy(hut, settings, staged, broker, runner,
+                                 pause)
     finally:
         # Applied, it has been moved into place; otherwise it goes, an
         # interrupt at the question included.
@@ -1269,29 +1297,29 @@ def edit_request_filters(name, *, dirs, environ, isatty, runner=run,
     apply it once it loads beside the hut's policy, as edit_policy does.
     A hut without them starts from a document with none. None if it came
     back unchanged."""
-    hut, settings = _inspected(name, dirs)
-    original = (hut.request_filters.read_text()
-                if hut.request_filters.exists() else _NO_FILTERS)
-    staged = hut.config / ".request-filters.json.new"
+    hut, _settings = _inspected(name, dirs)
+    before = _as_it_is(hut)
 
     def check(text):
-        _checked_filters(text, _policy(hut.policy), _hut_writable(dirs),
-                         staged)
-        return staged
-    if _edited(hut.config / ".request-filters.json.edit", original,
-               "the request filters", check, environ=environ,
-               isatty=isatty, edit=edit, ask=ask) is None:
+        return _checked_filters(text, _policy(hut.policy),
+                                _hut_writable(dirs), hut.config)
+    staged = _edited(hut.config / ".request-filters.json.edit",
+                     _NO_FILTERS if before[1] is None else before[1],
+                     "the request filters", check, environ=environ,
+                     isatty=isatty, edit=edit, ask=ask)
+    if staged is None:
         return None
-    return _apply_filters(hut, settings, staged, dirs, runner, pause)
+    with _unchanged(name, dirs, before, staged) as (hut, settings):
+        return _apply_filters(hut, settings, staged, dirs, runner, pause)
 
 
-def _edited(draft, original, what, check, *, environ, isatty, edit, ask):
-    """What CHECK gives the text the user's editor leaves in DRAFT, a copy
-    of ORIGINAL, opened again while CHECK refuses it and there is a
-    terminal to ask on; None if it came back unchanged."""
+def _edited(named, original, what, check, *, environ, isatty, edit, ask):
+    """What CHECK gives the text the user's editor leaves in a copy of
+    ORIGINAL, named after NAMED, opened again while CHECK refuses it and
+    there is a terminal to ask on; None if it came back unchanged."""
     editor = shlex.split(environ.get("VISUAL") or environ.get("EDITOR")
                          or "vi")
-    _private(draft, original)
+    draft = _private_new(named.parent, named.name, original)
     try:
         while True:
             try:
@@ -1326,13 +1354,26 @@ def _private(path, text):
     os.chmod(path, 0o600)
 
 
-def _checked(hut, text, dirs, name=".policy.json.new"):
-    """The text staged beside the policy, as NAME, loaded as the inspector
-    will load it, and the broker it gives the hut; or raise, staging
-    nothing."""
-    staged = hut.config / name
+def _private_new(directory, name, text):
+    """TEXT in a new file of the user's alone in DIRECTORY, NAME and a
+    suffix no other file there has: two commands on one hut draft and
+    stage apart."""
+    fd, path = tempfile.mkstemp(prefix=f"{name}.", dir=directory)
     try:
-        _private(staged, text)
+        with os.fdopen(fd, "w") as handle:
+            handle.write(text)
+    except BaseException:
+        os.unlink(path)
+        raise
+    return Path(path)
+
+
+def _checked(hut, text, dirs):
+    """The text staged beside the policy, loaded as the inspector will
+    load it, and the broker it gives the hut; or raise, staging
+    nothing."""
+    staged = _private_new(hut.config, ".policy.json.new", text)
+    try:
         try:
             policy = load_policy(staged)
         except (OSError, ValueError) as exc:
@@ -1355,13 +1396,13 @@ def _checked(hut, text, dirs, name=".policy.json.new"):
     return staged, broker
 
 
-def _checked_filters(text, policy, roots, staged):
-    """The filter document TEXT staged at STAGED, loaded beside POLICY as
-    the inspector will load it, with no `run` in or reached through
+def _checked_filters(text, policy, roots, directory):
+    """The filter document TEXT staged in DIRECTORY, loaded beside POLICY
+    as the inspector will load it, with no `run` in or reached through
     ROOTS, where a hut can write and could replace the program; or
     raise, staging nothing."""
+    staged = _private_new(directory, ".request-filters.json.new", text)
     try:
-        _private(staged, text)
         try:
             filters = load_request_filters(staged, policy)
         except (OSError, ValueError) as exc:
@@ -1374,6 +1415,7 @@ def _checked_filters(text, policy, roots, staged):
     except BaseException:
         staged.unlink(missing_ok=True)
         raise
+    return staged
 
 
 # How long a reload has to show in the inspector's status file, which it

@@ -2869,6 +2869,77 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(raised, [])
         self.assertFalse(hut.config.exists())
 
+    def _free(self, hut):
+        """Whether nothing holds the hut's lock."""
+        fd = os.open(hut.config, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(fd)
+        return True
+
+    def test_a_policy_change_waits_on_another_and_reads_what_it_wrote(
+            self):
+        """Two at once would each write the policy they read, and the
+        later would drop the earlier's rules."""
+        for change in (commands.allow, commands.block):
+            with self.subTest(change.__name__):
+                hut, _ = self._create(change.__name__)
+                fd = self._locked(hut)
+                host = self._host()
+                thread, raised = self._behind(partial(
+                    change, change.__name__, "b.example", methods=[],
+                    paths=[], dirs=self.dirs, runner=host,
+                    pause=self.fail))
+                self.assertEqual(host.calls, [])
+                hut.policy.write_text(_document("* c.example * allow"))
+                os.close(fd)
+                thread.join(5)
+                self.assertEqual(raised, [])
+                rules = json.loads(hut.policy.read_text())["rules"]
+                self.assertEqual([r["host"] for r in rules],
+                                 ["c.example", "b.example"])
+
+    def test_a_draft_is_put_in_place_holding_the_hut_and_edited_without(
+            self):
+        """Held from the check that the hut is as the draft was made
+        from to its replacement, so no other change lands between; not
+        while the editor is open or the question waits, which would hold
+        every other change up."""
+        hut, _ = self._create()
+        self._requests(hut, (1, "GET", "a.example", "/x"))
+        seen, host = [], self._host()
+
+        def runner(argv, **kwargs):
+            seen.append(("runner", self._free(hut)))
+            return host(argv, **kwargs)
+
+        def editing(edit):
+            def run(argv):
+                seen.append(("editor", self._free(hut)))
+                return edit(argv)
+            return run
+
+        def asking(_question):
+            seen.append(("question", self._free(hut)))
+            return "y"
+        commands.edit_policy(
+            "agent", dirs=self.dirs, environ=self.env, isatty=False,
+            runner=runner,
+            edit=editing(self._editor(_document("* b.example * allow"))[0]),
+            ask=self.fail, pause=self.fail)
+        commands.rules(
+            "agent", dirs=self.dirs, environ=self.env, isatty=True,
+            runner=runner,
+            edit=editing(self._rewriter(self._set("/x", "allow"))),
+            ask=asking, pause=self.fail, write=lambda _line: None)
+        self.assertIn('"path": "/x"', hut.policy.read_text())
+        self.assertEqual(sorted(set(seen)), [("editor", True),
+                                             ("question", True),
+                                             ("runner", False)])
+
     def test_rm_home_removes_the_home_a_removed_hut_left(self):
         """Without it, the home a plain rm keeps could be removed only
         by hand, under podman unshare."""
@@ -3493,8 +3564,7 @@ with mock.patch.object(cli, "unit_netns", held):
                                     "no editor vi: set VISUAL or EDITOR"):
             self._edit(missing)
         self.assertEqual(hut.policy.read_text(), before)
-        self.assertNotIn(".policy.json.edit",
-                         [p.name for p in hut.config.iterdir()])
+        self.assertFalse(list(hut.config.glob(".*")))
 
     def test_at_a_terminal_a_policy_that_does_not_load_is_edited_again(self):
         hut, _ = self._create()
@@ -3609,8 +3679,7 @@ with mock.patch.object(cli, "unit_netns", held):
                       json.loads(hut.policy.read_text())["rules"])
         self.assertEqual(self._reloads(host), [hut.resolve_service,
                                                hut.inspect_service])
-        self.assertNotIn(".rules.edit",
-                         [p.name for p in hut.config.iterdir()])
+        self.assertFalse(list(hut.config.glob(".*")))
 
     def test_rules_writes_a_widened_line_and_never_a_broader_rule(self):
         hut, _ = self._create()
@@ -3749,7 +3818,7 @@ with mock.patch.object(cli, "unit_netns", held):
                        "action": "allow"}, between)
         self.assertNotIn("a.example", json.dumps(between))
         self.assertEqual(host.calls, [])
-        self.assertFalse((hut.config / ".rules.json.new").exists())
+        self.assertFalse(list(hut.config.glob(".*")))
 
     def test_rules_stages_apart_from_an_allow_while_it_asks(self):
         """An allow the loader refuses while rules waits at its question
@@ -3775,6 +3844,47 @@ with mock.patch.object(cli, "unit_netns", held):
             commands.Applied(True))
         self.assertIn('"path": "/x"', hut.policy.read_text())
 
+    def test_rules_stages_apart_from_another_rules_while_it_asks(self):
+        """A second rules answered no while the first waits at its
+        question takes its own draft and staged policy away, never the
+        first's, which is what the first writes."""
+        hut, _ = self._create()
+        self._requests(hut, (1, "GET", "a.example", "/x"),
+                       (1, "GET", "b.example", "/y"))
+
+        def answer(_question):
+            self.assertIsNone(self._rules(
+                self._rewriter(self._set("/y", "allow")), answers=("n",)))
+            return "y"
+        self.assertEqual(commands.rules(
+            "agent", dirs=self.dirs, environ=self.env, isatty=True,
+            runner=self._host(), edit=self._rewriter(self._set("/x",
+                                                               "allow")),
+            ask=answer, pause=self.fail, write=lambda _line: None),
+            commands.Applied(True))
+        rules = json.loads(hut.policy.read_text())["rules"]
+        self.assertIn({"method": "GET", "host": "a.example", "path": "/x",
+                       "action": "allow"}, rules)
+        self.assertNotIn("b.example", json.dumps(rules))
+        self.assertFalse(list(hut.config.glob(".*")))
+
+    def test_rules_writes_nothing_for_a_hut_removed_while_it_asks(self):
+        hut, _ = self._create()
+        self._requests(hut, (1, "GET", "a.example", "/x"))
+
+        def answer(_question):
+            commands.rm("agent", home=False, dirs=self.dirs,
+                        runner=FakeHost(self.home))
+            return "y"
+        host = self._host()
+        with self.assertRaisesRegex(commands.HutError, "^no hut agent$"):
+            commands.rules(
+                "agent", dirs=self.dirs, environ=self.env, isatty=True,
+                runner=host, edit=self._rewriter(self._set("/x", "allow")),
+                ask=answer, pause=self.fail, write=lambda _line: None)
+        self.assertEqual(host.calls, [])
+        self.assertFalse(hut.config.exists())
+
     def test_rules_interrupted_at_its_question_leaves_nothing(self):
         hut, _ = self._create()
         self._requests(hut, (1, "GET", "a.example", "/x"))
@@ -3794,6 +3904,20 @@ with mock.patch.object(cli, "unit_netns", held):
                           "policy.json", "prompt.sh", "resolve-static.json",
                           "seccomp.json"])
 
+    def test_network_policy_drafts_apart_from_another_opened_meanwhile(
+            self):
+        """A second opened while the first's editor is open, and left
+        unchanged, takes its own draft away, never the first's."""
+        hut, _ = self._create()
+
+        def edit(argv):
+            Path(argv[-1]).write_text(_document("* c.example * allow"))
+            self.assertIsNone(self._edit(self._editor(None)[0]))
+            return subprocess.CompletedProcess(argv, 0)
+        self.assertEqual(self._edit(edit), commands.Applied(True))
+        self.assertIn("c.example", hut.policy.read_text())
+        self.assertFalse(list(hut.config.glob(".*")))
+
     def test_network_policy_writes_nothing_over_a_policy_changed_meanwhile(
             self):
         hut, _ = self._create()
@@ -3809,7 +3933,7 @@ with mock.patch.object(cli, "unit_netns", held):
             self._edit(edit)
         self.assertIn("b.example", hut.policy.read_text())
         self.assertNotIn("c.example", hut.policy.read_text())
-        self.assertFalse((hut.config / ".policy.json.new").exists())
+        self.assertFalse(list(hut.config.glob(".*")))
 
     def test_the_command_line_takes_rules(self):
         from moathut import cli
@@ -4402,6 +4526,7 @@ class TestRequestFilters(unittest.TestCase):
     _reloads = TestCommands._reloads
     _restarts = TestCommands._restarts
     _host = TestCommands._host
+    _free = TestCommands._free
 
     def _program(self, path=None):
         path = path or self.home.parent / "filter"
@@ -4761,6 +4886,61 @@ class TestRequestFilters(unittest.TestCase):
                     "* pypi.org * allow", "* *.example.com * splice"))[0],
                 ask=self.fail, pause=self.fail),
             commands.Applied(True))
+
+    def test_a_draft_of_either_is_refused_over_the_other_changed_meanwhile(
+            self):
+        """The inspector reloads the pair, and a draft of one is checked
+        beside the other as it was: the other changed while the editor
+        was open might not load beside it."""
+        hut, _ = self._create(request_filters=self._document())
+        filters = json.dumps({"filters": [{"host": "*.example.com",
+                                           "run": str(self._program())}]})
+
+        def allowing(argv):
+            commands.allow("agent", "b.example", methods=[], paths=[],
+                           dirs=self.dirs, runner=self._host(),
+                           pause=self.fail)
+            Path(argv[-1]).write_text(filters)
+            return subprocess.CompletedProcess(argv, 0)
+        with self.assertRaisesRegex(commands.HutError,
+                                    "the policy changed while the draft"):
+            self._edit(allowing)
+        self.assertNotEqual(hut.request_filters.read_text(), filters)
+
+        def filtering(argv):
+            self._edit(self._editor(filters)[0])
+            Path(argv[-1]).write_text(_document("* c.example * allow"))
+            return subprocess.CompletedProcess(argv, 0)
+        with self.assertRaisesRegex(commands.HutError,
+                                    "the request filters changed while "
+                                    "the draft"):
+            commands.edit_policy(
+                "agent", dirs=self.dirs, environ=self.env, isatty=False,
+                runner=self._host(), edit=filtering, ask=self.fail,
+                pause=self.fail)
+        self.assertNotIn("c.example", hut.policy.read_text())
+        self.assertEqual(hut.request_filters.read_text(), filters)
+        self.assertFalse(list(hut.config.glob(".*")))
+
+    def test_an_edit_is_put_in_place_holding_the_hut_and_edited_without(
+            self):
+        hut, _ = self._create(request_filters=self._document())
+        text = json.dumps({"filters": [{"host": "*.example.com",
+                                        "run": str(self._program())}]})
+        seen, host = [], self._host()
+
+        def runner(argv, **kwargs):
+            seen.append(("runner", self._free(hut)))
+            return host(argv, **kwargs)
+        edit = self._editor(text)[0]
+
+        def editing(argv):
+            seen.append(("editor", self._free(hut)))
+            return edit(argv)
+        self.assertEqual(self._edit(editing, host=runner),
+                         commands.Applied(True))
+        self.assertEqual(sorted(set(seen)), [("editor", True),
+                                             ("runner", False)])
 
     def test_the_command_line_hands_both_on(self):
         from moathut import cli

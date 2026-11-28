@@ -314,11 +314,14 @@ rules would have done to it before they apply.
 - Each checks the edited document with the inspector's own loader
   (`moatery.inspect_policy.load_policy`), and the credentials its rules
   name as `create` does, before it replaces the file, so a mistake is an error
-  at the command and not a hut whose inspector will not start. `rules`
-  and `network-policy` write nothing if the document on disk changed
-  while the editor was open, by an `allow` or another edit, which would
-  be lost under the draft; run the command again to start from the
-  policy as it is. A policy that names a credential for the first time
+  at the command and not a hut whose inspector will not start. `rules`,
+  `network-policy` and `request-filters` write nothing if the policy or
+  the filters on disk changed while the editor was open, by an `allow`
+  or another edit, which would be lost under the draft or not load
+  beside it; run the command again to start from the hut as it is.
+  Changes to one hut are put in place one at a time: one waits while
+  another is, though none waits on an open editor or a question. A
+  policy that names a credential for the first time
   gains a broker, and one that names none loses it: the hut's units are
   written again. Then, if they are running, the inspector and the
   responder are reloaded ([POLICY.md](POLICY.md)): a request already
