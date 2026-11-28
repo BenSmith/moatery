@@ -238,19 +238,24 @@ def written(doc, text, original, all_groups):
     if not rules:
         return None
     doc = dict(doc)
-    tables = []
+    tables, keys = [], {}
     for table in doc.get("rules") or []:
         try:
-            key = parse_rule(table)[:3]
+            rule = parse_rule(table)
         except ValueError:
-            key = None
-        if key not in rules:
             tables.append(table)
+            continue
+        if rule[:3] not in rules:
+            tables.append(table)
+        elif rule.action == "allow" and rule.credential:
+            keys[rule[:3]] = rule.credential
     for (method, host, path), (_w, action, status) in rules.items():
         table = {"method": method, "host": host, "path": path,
                  "action": action}
         if action == "block" and status != BLOCK_STATUS:
             table["status"] = status
+        if action == "allow" and (method, host, path) in keys:
+            table["credential"] = keys[method, host, path]
         tables.append(table)
     doc["rules"] = tables
     return doc

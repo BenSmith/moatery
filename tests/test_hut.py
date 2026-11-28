@@ -1023,11 +1023,16 @@ class TestAllowDocument(unittest.TestCase):
             document.allow(self.DOC, self._load(self.DOC), "api.x",
                            ["GET"], ["/v2/*"], "other")
 
-    def test_a_keyless_allow_over_a_keyed_rule_drops_its_key(self):
-        """Its own method, host and path, written again without one."""
-        doc, after = self._allow("api.x", ["POST"], ["/v1/*"])
-        self.assertFalse(after.decide("POST", "api.x", "/v1/m").keyed)
-        self.assertEqual(after.credentials, ())
+    def test_a_keyless_allow_over_a_keyed_rule_keeps_its_key(self):
+        """Its own method, host and path, asked again without one, is an
+        allow already: dropping the key would end the brokering unasked.
+        The rules beside it are written keyless."""
+        self.assertIsNone(self._allow("api.x", ["POST"], ["/v1/*"])[0])
+        doc, after = self._allow("api.x", ["POST"], ["/v1/*", "/v3"])
+        self.assertIn({"method": "POST", "host": "api.x", "path": "/v1/*",
+                       "action": "allow", "credential": "k"}, doc["rules"])
+        self.assertTrue(after.decide("POST", "api.x", "/v1/m").keyed)
+        self.assertFalse(after.decide("POST", "api.x", "/v3").keyed)
 
     def test_under_tls_splice_it_says_to_write_a_splice(self):
         doc = policy_document("* pypi.org * splice", tls="splice")
@@ -1722,6 +1727,18 @@ class TestRulesDraft(unittest.TestCase):
         self.assertIsNone(hut_rules.written(doc, text, original, groups))
         edited = re.sub(r"(?m)^allow(?=.*/user)", "block", text)
         written = hut_rules.written(doc, edited, original, groups)
+        self.assertIn(doc["rules"][0], written["rules"])
+
+    def test_a_line_spelling_a_keyed_allow_keeps_its_key(self):
+        """A line changed to the method, host and path of a keyed allow
+        that has no line of its own rewrites that rule; written keyless,
+        it would take the key off a rule the draft never showed."""
+        policy = _policy(self, *self.KEYED)
+        groups = self._groups((1, "GET", "api.x", "/repos/a"))
+        _, original = hut_rules.draft(policy, groups)
+        doc = policy_document(*self.KEYED)
+        written = hut_rules.written(doc, "allow GET api.x /repos/*\n",
+                                    original, groups)
         self.assertIn(doc["rules"][0], written["rules"])
 
     def test_a_widened_keyed_line_is_written_keyless(self):
@@ -2948,17 +2965,19 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertIn("the rule is keyless: its requests go through the "
                       "broker without k", out.getvalue())
 
-    def test_a_keyless_allow_of_the_only_keyed_rule_says_nothing_keyless(
+    def test_a_keyless_allow_of_the_only_keyed_rule_keeps_it_brokered(
             self):
-        """Written over its own method, host and path, it leaves no rule
-        naming the credential, so the host is brokered no longer."""
+        """Asked over its own method, host and path, the keyed rule
+        stands, so the policy allows it already and nothing is written."""
         self._add()
-        self._create(policy=self._brokered())
+        hut, _ = self._create(policy=self._brokered())
+        before = hut.policy.read_text()
         applied = commands.allow(
             "agent", "api.x", methods=[], paths=["/v1/*"], dirs=self.dirs,
             runner=FakeHost(self.home, dirs=self.dirs,
                             listener_state="inactive"))
-        self.assertEqual(applied, commands.Applied(False))
+        self.assertIsNone(applied)
+        self.assertEqual(hut.policy.read_text(), before)
 
     def test_create_refuses_a_credential_sent_where_it_was_not_added_for(
             self):

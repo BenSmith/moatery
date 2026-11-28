@@ -34,7 +34,8 @@ def allow(doc, policy, host, methods=(), paths=(), credential=None):
     """The document with HOST allowed, or None if every rule asked for is
     an allow already. `doc` is the parsed document and `policy` the same
     document loaded; `host` is a host_name. With `credential`, the rules
-    are keyed with it; without, they are keyless, on a brokered host too.
+    are keyed with it; without, they are keyless, on a brokered host too,
+    but for a keyed allow asked for again, which keeps its key.
     """
     if policy.tls == "splice":
         raise RuleRefused(
@@ -74,7 +75,15 @@ def _written(doc, policy, host, methods, paths, action, status=None,
     wanted = [(m, host, p) for m in methods or ["*"]
               for p in paths or ["*"]]
     held = {rule[:3]: rule.said for rule in policy.rules}
-    if all(held.get(key) == (action, status, credential) for key in wanted):
+
+    def said(key):
+        if action == "allow" and credential is None:
+            was = held.get(key)
+            if was is not None and was[0] == "allow":
+                return was
+        return (action, status, credential)
+
+    if all(held.get(key) == said(key) for key in wanted):
         return None
     doc = json.loads(json.dumps(doc))
     tables = [table for table in doc.get("rules") or []
@@ -83,8 +92,9 @@ def _written(doc, policy, host, methods, paths, action, status=None,
         table = {"method": m, "host": h, "path": p, "action": action}
         if status not in (None, BLOCK_STATUS):
             table["status"] = status
-        if credential is not None:
-            table["credential"] = credential
+        keyed = said((m, h, p))[2]
+        if keyed is not None:
+            table["credential"] = keyed
         tables.append(table)
     doc["rules"] = tables
     return doc

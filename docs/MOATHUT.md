@@ -287,7 +287,8 @@ rules would have done to it before they apply.
   rules are keyed: the broker attaches the key to the requests they
   decide, every path included where no `--path` is given. Without it
   they are keyless, and on a brokered host it says so: their requests
-  go through the broker with no key. A host is keyed with one
+  go through the broker with no key. A keyed allow asked for again
+  without it keeps its key. A host is keyed with one
   credential, so another ID for a brokered host is refused. Under `tls`
   `"splice"` nothing is decrypted, so it is refused: a splice rule is
   written with `network-policy`. HOST is a name; a pattern is written
@@ -376,8 +377,9 @@ alone, deleted or folded writes nothing, and no line edits a broader
 rule that decides it, which would change every line under it: that is
 written with `network-policy`. A rule a line writes is keyless, so a
 credential is given only by `allow --credential` or `network-policy`; a
-line left alone keeps its rule, credential and all, and a keyed rule's
-own line changed to a block takes the key off. A line whose path holds `%2F` also writes
+line left alone keeps its rule, credential and all, as does a keyed
+allow a line spells again, and a keyed rule's own line changed to a
+block takes the key off. A line whose path holds `%2F` also writes
 the rule for its other reading. A line's rule may be another spelling
 of its path (`/X` for `/x/`), which its loose reading matches.
 
