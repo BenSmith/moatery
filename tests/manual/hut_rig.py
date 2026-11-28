@@ -2183,10 +2183,13 @@ def method_rows():
 
     blocked = hut("block", HUT, PROVIDER, "--method", "GET",
                   "--path", f"{READ_PREFIX}/*")
+    # An inspector the block restarted names it at its start.
+    held = await_(lambda: status_digest() == policy_digest(), 10)
     row("method: block writes a GET block on a prefix, and the inspector "
         "holds it",
-        blocked.returncode == 0 and status_digest() == policy_digest(),
-        f"rc={blocked.returncode} {blocked.stderr.strip()[-200:]!r}")
+        blocked.returncode == 0 and held,
+        f"rc={blocked.returncode} {blocked.stderr.strip()[-200:]!r}; "
+        f"the inspector {'holds' if held else 'does not hold'} it")
     path = f"{READ_PREFIX}/{os.urandom(8).hex()}"
     got = exec_in([*head, f"https://{PROVIDER}{path}"])
     ok, _rec, detail = split_refused(path, got.stdout.strip())
