@@ -1741,6 +1741,20 @@ class TestRulesDraft(unittest.TestCase):
                                     original, groups)
         self.assertIn(doc["rules"][0], written["rules"])
 
+    def test_a_prefix_ending_in_an_encoded_slash_is_refused_as_written(self):
+        """Its other reading is no rule's path, so the refusal names the
+        line's own and the form to write."""
+        doc = policy_document("* api.x * allow")
+        policy = policy_from_document(doc)
+        groups = self._groups((1, "GET", "api.x", "/a%2F"))
+        _, original = hut_rules.draft(policy, groups)
+        with self.assertRaises(ValueError) as caught:
+            hut_rules.written(doc, "block GET api.x /a%2F/*\n", original,
+                              groups)
+        self.assertRegex(str(caught.exception),
+                         r"^line 1: rule GET api\.x /a%2F/\*: .*"
+                         r"written '/a%2F'$")
+
     def test_a_widened_keyed_line_is_written_keyless(self):
         """A key is added only by allow --credential or network-policy:
         a line widened to a prefix under the keyed one writes a keyless

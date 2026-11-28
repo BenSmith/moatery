@@ -126,6 +126,14 @@ class TestLoadingCredentials(unittest.TestCase):
                 doc["rules"][0]["credential"] = value
                 self.assertIn("not a credential's id", refused(doc))
 
+    def test_an_id_that_is_not_a_token(self):
+        """The id is sent to the broker as a header's value."""
+        for value in ("clé", "a\r\nX-Other: 1", "a b", "gh:1"):
+            with self.subTest(value=value):
+                doc = policy_document("* a.example * allow")
+                doc["rules"][0]["credential"] = value
+                self.assertIn("header's value", refused(doc))
+
     def test_one_host_two_credentials(self):
         message = refused(policy_document(
             "GET a.example /x allow credential=x",

@@ -348,6 +348,23 @@ class TestReadingARule(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     rule_path(bad)
 
+    def test_a_path_that_is_not_ascii_gives_its_encoded_form(self):
+        """A request's head is ASCII, so a path spelt otherwise would
+        match nothing."""
+        for bad, form in (("/café", "'/caf%C3%A9'"),
+                          ("/café/*", "'/caf%C3%A9/*'")):
+            with self.subTest(path=bad):
+                with self.assertRaises(ValueError) as caught:
+                    rule_path(bad)
+                self.assertIn(form, str(caught.exception))
+
+    def test_a_prefix_whose_stem_ends_in_an_encoded_slash(self):
+        """Read split, every path under it has an empty segment, which is
+        refused before any rule is asked, so it is its stem alone."""
+        with self.assertRaises(ValueError) as caught:
+            rule_path("/a%2F/*")
+        self.assertIn("written '/a%2F'", str(caught.exception))
+
     def test_paths_that_are_written_as_they_are_read(self):
         for good in ("/", "/a", "/a/", "/a/*", "/ben/customs.git/*",
                      "/a%2Fb", "/a;b", "/~user", "*"):

@@ -546,6 +546,12 @@ def rule_path(value) -> str:
         return value
     if not value.startswith("/"):
         raise ValueError(f"path {value!r} is neither * nor begins with /")
+    if not value.isascii():
+        encoded = "".join(ch if ch.isascii() else urllib.parse.quote(ch)
+                          for ch in value)
+        raise ValueError(
+            f"path {value!r} is not ASCII, and a request sends its path "
+            f"percent-encoded; it is written {encoded!r}")
     for ch in value:
         if ch.isspace() or ch < " " or ch == "\x7f":
             raise ValueError(
@@ -577,6 +583,11 @@ def rule_path(value) -> str:
         raise ValueError(
             f"path {value!r} is not in the form a request is matched in; "
             f"it is written {_prefix(normal) if prefix else normal!r}")
+    if prefix and stem.endswith("%2F"):
+        raise ValueError(
+            f"path {value!r}: with its %2F read as /, every path under "
+            f"{stem!r} has an empty segment, which is refused before any "
+            f"rule is asked; it is written {stem!r}")
     return value
 
 
@@ -663,6 +674,11 @@ def _credential(value, action, host, where):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(
             f"{where}: credential {value!r} is not a credential's id")
+    if any(c not in HTTP_TOKEN_CHARS for c in value.strip()):
+        raise ValueError(
+            f"{where}: credential {value!r} is sent to the broker as a "
+            f"header's value, so it is letters, digits and "
+            f"!#$%&'*+-.^_`|~ only")
     if value.strip() == KEYLESS:
         raise ValueError(
             f"{where}: credential {KEYLESS!r} is the word the broker is "

@@ -117,6 +117,8 @@ A request's path is matched after percent-decoding of unreserved
 characters, dot-segment resolution and collapsing of duplicate slashes,
 and a rule's path must already be in that form: `/a/./b`, `/a//b` and
 `/%7Euser` are refused, each with the form to write (`/a/b`, `/~user`).
+A path that is not ASCII is refused too, with its percent-encoded form
+(`/caf%C3%A9` for `/café`), which is what a request sends.
 
 ## Which rule decides
 
@@ -220,7 +222,9 @@ The document is refused, naming the rule, for a `credential`:
   name someone wrote;
 - that differs from another rule's for the same host, since the broker
   holds one per host;
-- that is not a credential's id, or is `none`.
+- that is not a credential's id, or is `none`; an id is sent as
+  `Moat-Credential`'s value, so it is an HTTP token, letters, digits
+  and `` !#$%&'*+-.^_`|~ ``.
 
 A brokered host must be terminated and read, so there is no credential
 under `"tls": "splice"`, where every rule is a splice or a block, nor at
@@ -352,7 +356,9 @@ A path whose `%2F`, read as `/`, makes a dot or empty segment
 (`/v2/..%2Fadmin`, `/a%2F%2Fb`) is refused on every terminated host
 before any rule is asked, with the reason `unreadable request`, and
 the record has no host for it. An origin that splits on the slash
-resolves that segment again, to a path neither reading names.
+resolves that segment again, to a path neither reading names. So a
+prefix rule's stem does not end `%2F`, under which every path is
+refused so: `/a%2F/*` is written `/a%2F`.
 
 ### Other spellings of a path
 
