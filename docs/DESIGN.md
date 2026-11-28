@@ -258,11 +258,15 @@ What remains:
   file from the host's unless told `--hosts-file image`, and even then
   adds `host.containers.internal`, `host.docker.internal` and the
   container's or pod's own name. The placements here pass `--no-hosts`,
-  leaving the image's file as it is. The quadlet example's pod and
-  moathut's inspected hut also have the responder answer the pod's
-  name, its hostname, with loopback from a `--static` map, which an
-  image without glibc's myhostname would otherwise ask it like any
-  other.
+  leaving the image's file as it is.
+- The workload's own hostname is answered in the workload when its
+  image's `nsswitch.conf` lists glibc's `myhostname` before `dns`, as
+  Fedora's do: with the namespace's own addresses, never asking the
+  responder or being counted. Nothing leaves by it, and the name
+  carries nothing the workload chose. For an image without
+  `myhostname`, the quadlet example's pod and moathut's inspected hut
+  have the responder answer the pod's name with loopback from a
+  `--static` map, rather than with the inspector's address.
 
 ## Private addresses: the host's job, not moatery's
 

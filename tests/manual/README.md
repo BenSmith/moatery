@@ -481,10 +481,11 @@ apart, long enough for an `allow` to land in it.
   it are the user's. A `:ro` mount is at its DST, read-only. The host's
   hosts file is not the hut's, and neither are podman's own names:
   `host.containers.internal`, `host.docker.internal` and the hut's
-  name are not in its hosts file. The hut's own name resolves to an
-  address it can bind (glibc's myhostname may answer before DNS); asked
-  of the responder, it is 127.0.0.1 from the static map
-  (`queries.static` grows). `host.containers.internal` gets the
+  name are not in its hosts file. getaddrinfo of the hut's own name, as
+  a program in the hut asks it, is answered by the image's myhostname
+  with addresses the hut can bind, the responder not asked; asked of
+  the responder directly, as an image without myhostname would, it is
+  127.0.0.1 from the static map (`queries.static` grows). `host.containers.internal` gets the
   inspector's address and is counted in `unlisted_names`.
 - **network.** riglib's DNS rows, the silent drop, quic, and TCP 22
   dropped. The brokered host and the unlisted one, as the user and as

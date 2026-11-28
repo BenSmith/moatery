@@ -1827,16 +1827,22 @@ def home_rows(tag):
     row("hosts: podman's own names are not in the hut's hosts file",
         not podmans & {n for names in named for n in names},
         f"names in the hut's hosts file: {named}")
-    # glibc's myhostname module may answer the hostname before DNS, with
-    # the interface's address; either answer must be one the hut has.
-    bound = exec_in(["python3", "-c", SELF_BIND]).stdout.strip()
-    row("hosts: the hut's own name resolves to an address it can bind",
-        bound.startswith("bound ") and riglib.ANSWER not in bound,
-        f"{HUT}: {bound!r}")
     resolver = next((ln.split()[1] for ln in
                      exec_in(["cat", "/etc/resolv.conf"]).stdout.splitlines()
                      if ln.startswith("nameserver")), "169.254.1.1")
-    before = _static_count(_status_now())
+    # A fresh write first, so anything asked before the lookup is in it.
+    before = riglib.await_status(RESOLVE_STATUS.read_text, time.time()) or {}
+    asked = time.time()
+    got = exec_in(["python3", "-c", SELF_LOOKUP, HUT]).stdout.split()
+    say("hosts: waiting for the responder's next status write")
+    after = riglib.await_status(RESOLVE_STATUS.read_text, asked) or {}
+    who = _who_answered(got, named, _asked(before), _asked(after))
+    row("hosts: getaddrinfo of the hut's name in the hut is answered by "
+        "the image's myhostname, with addresses the hut can bind",
+        who == "myhostname",
+        f"{HUT}: {got}; answered by {who}; responder asked "
+        f"{_asked(before)} -> {_asked(after)}")
+    before = _static_count(after)
     asked = time.time()
     mapped = exec_in(["python3", "-c", riglib.DNS_LOOKUP, resolver, HUT,
                       "A", "udp"]).stdout.strip()
@@ -1844,7 +1850,8 @@ def home_rows(tag):
                              "host.containers.internal"]).stdout.split()[:1]
     say("hosts: waiting for the responder's next status write")
     after = riglib.await_status(RESOLVE_STATUS.read_text, asked) or {}
-    row("hosts: the responder answers the hut's name from its static map",
+    row("hosts: asked directly, as an image without myhostname would, the "
+        "responder answers the hut's name from its static map",
         mapped == "127.0.0.1" and _static_count(after) > before,
         f"A {HUT} to {resolver}: {mapped!r}; queries.static {before} -> "
         f"{_static_count(after)}")
@@ -1855,23 +1862,37 @@ def home_rows(tag):
         f"-> {host_internal}; unlisted_names={counted}")
 
 
-SELF_BIND = r"""
-import socket
-a = socket.gethostbyname(socket.gethostname())
-s = socket.socket()
-try:
-    s.bind((a, 0))
-    print("bound", a)
-except OSError as exc:
-    print(type(exc).__name__, a)
+# Each IPv4 address getaddrinfo gives the name, as bound:A or OSError:A.
+SELF_LOOKUP = r"""
+import socket, sys
+for a in sorted({ai[4][0] for ai in socket.getaddrinfo(
+        sys.argv[1], None, socket.AF_INET)}):
+    s = socket.socket()
+    try:
+        s.bind((a, 0))
+        print("bound:" + a)
+    except OSError as exc:
+        print(type(exc).__name__ + ":" + a)
 """
 
 
-def _status_now():
-    try:
-        return json.loads(RESOLVE_STATUS.read_text())
-    except (OSError, ValueError):
-        return {}
+def _who_answered(got, named, asked_before, asked_after):
+    """The hosts file if it names the hut; the responder if it was asked
+    and answered from its static map; myhostname if the responder was
+    not asked and every address is one the hut has."""
+    addrs = [a.split(":", 1)[1] for a in got]
+    if any(HUT in names for names in named):
+        return "the hosts file"
+    if asked_after > asked_before:
+        return ("the responder's static map" if addrs == ["127.0.0.1"]
+                else "the responder")
+    if addrs and all(a.startswith("bound:") for a in got):
+        return "myhostname"
+    return "nobody"
+
+
+def _asked(status):
+    return sum(status.get("queries", {}).values())
 
 
 def _static_count(status):
@@ -4087,8 +4108,9 @@ def main():
     ap.add_argument("--image-hosts", action="store_true",
                     help="give the inspected pod the image's hosts file "
                          "and its responder no static map; hosts' rows that "
-                         "podman's names are not in it and that the "
-                         "responder answers them must go red")
+                         "podman's names are not in it, that myhostname "
+                         "answers the hut's name and that the responder "
+                         "answers them must go red")
     ap.add_argument("--unfiltered", action="store_true",
                     help="give the inspector a sitecustomize that finds "
                          "no request filter for any host; filter's rows "
@@ -4210,8 +4232,8 @@ def main():
             "--unhardened: hardening's four rows are expected red")
     if args.image_hosts:
         expected.append(
-            "--image-hosts: hosts' three rows on podman's names and the "
-            "static map are expected red")
+            "--image-hosts: hosts' four rows on podman's names, who answers "
+            "the hut's name and the static map are expected red")
     if args.unfiltered:
         expected.append(
             "--unfiltered: filter's /rewrite, /refuse, /crash, /probe, "
