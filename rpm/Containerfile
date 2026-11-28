@@ -16,6 +16,8 @@ RUN dnf -y install python3 python3-rpm-macros openssl rpm-build just git \
 COPY --chown=build:build . /src
 USER build
 WORKDIR /src
+# A branch build's release suffix (just rpm); empty on main.
+ARG BRANCH_RELEASE=
 RUN just test && just rpm \
     && set -- rpmbuild/RPMS/noarch/moatery-*.rpm && test $# -eq 1 \
     && mv "$1" /home/build/moatery.rpm

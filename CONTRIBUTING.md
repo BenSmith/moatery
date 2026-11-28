@@ -81,7 +81,13 @@ pull request; `just rpm-image` runs `just test` too. The Forgejo one then
 publishes main's RPM to the forge's RPM registry (the `PKG_PUBLISH_TOKEN`
 secret, a token with package write access): one `just rpm-image` build
 per Fedora in `.packit.yaml`'s targets, in the group `fedora-<version>`,
-since the RPM installs into that Fedora's Python.
+since the RPM installs into that Fedora's Python. Dispatched on another
+branch, it publishes that branch's RPMs to `branch-<slug>-fedora-<version>`
+instead, the branch and commit in the release
+(`.forgejo/scripts/branch-names.sh`), for a hypervisor branch build to
+install; a push off main publishes nothing. The `prune branch RPMs`
+workflow, dispatched with the branch, deletes moatery's RPMs from those
+groups.
 
 `tests/__init__.py` puts the checkout root on `sys.path`; test modules
 import as `tests.<name>`, and `load_script()` imports the extension-less
