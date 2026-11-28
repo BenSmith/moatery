@@ -238,4 +238,8 @@ refused[].path
 refused[].overrides
 unlisted[].count
 unlisted[].name             a name asked for that no rule names
+dropped.quic                UDP to 443 the namespace dropped
+dropped.other               every other packet it dropped
 ```
+
+`dropped` is null with the hut not running.

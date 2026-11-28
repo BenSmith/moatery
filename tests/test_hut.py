@@ -1929,7 +1929,7 @@ class FakeHost:
                  unshare=True, broker=True, broker_state="active",
                  listeners=True, listener_state="active", dirs=None,
                  reloads=True, pod=False, pod_state="inactive", up=(),
-                 raced=False, stops=True):
+                 raced=False, stops=True, counted=(0, 0)):
         self.calls = []
         self.inputs = []
         self.state_root = state_root
@@ -1954,6 +1954,9 @@ class FakeHost:
         self.up = set(up)
         self.raced = raced
         self.stops = stops
+        # The packets the egress chain's rules counted: QUIC, and every
+        # one it dropped.
+        self.counted = counted
 
     def __call__(self, argv, *, input=None, check=True, env=None):
         self.calls.append(argv)
@@ -2019,6 +2022,14 @@ class FakeHost:
             out = "999\n"
         elif "nft list table" in line:
             code = 0 if self.rules else 1
+        elif "nft -j list table netdev moatery" in line:
+            out = json.dumps({"nftables": [
+                {"table": {"family": "netdev", "name": "moatery"}},
+                *({"rule": {"chain": "egress", "comment": comment,
+                            "expr": [{"counter": {"packets": n,
+                                                  "bytes": 100 * n}}]}}
+                  for comment, n in zip(("quic", "dropped"),
+                                        self.counted))]})
         elif "exec echo" in line:
             out = "/bin/bash\n"
         elif argv[:4] == ["podman", "unshare", "rm", "-rf"] and self.unshare:
@@ -4047,9 +4058,26 @@ with mock.patch.object(cli, "unit_netns", held):
                   reason=DROP_BLOCKED))))
         hut.resolve_status.write_text(json.dumps(
             {"unlisted_names": {"evil.example": 1}}))
-        self.assertEqual(commands.refused("agent", dirs=self.dirs),
+        self.assertEqual(commands.refused("agent", dirs=self.dirs,
+                                          runner=self._host()),
                          ([(1, "evil.example", DROP_BLOCKED, ())],
-                          [(1, "evil.example")]))
+                          [(1, "evil.example")], None))
+
+    def test_log_refused_counts_what_the_namespace_dropped(self):
+        """The egress chain's dropped counter holds its QUIC one too, so
+        the rest is the difference; with no pod running there is no
+        namespace to read, and with no rules nothing counts."""
+        self._create()
+        for host, drops in (
+                (self._host(pod=True, counted=(4, 7)), (4, 3)),
+                (self._host(pod=False, counted=(4, 7)), None),
+                (self._host(pod=True, rules=False), None)):
+            with self.subTest(drops=drops):
+                self.assertEqual(commands.refused(
+                    "agent", dirs=self.dirs, runner=host)[2], drops)
+        with self.assertRaisesRegex(netns.NetnsError, "egress counters"):
+            commands.refused("agent", dirs=self.dirs,
+                             runner=self._host(pod=True, counted=(4,)))
 
     def test_log_refused_reads_the_rotated_records_too(self):
         hut, _ = self._create()
@@ -4060,7 +4088,8 @@ with mock.patch.object(cli, "unit_netns", held):
         hut.record.write_text(refusal)
         record.rotate(hut.record, max_bytes=1)
         hut.record.write_text(refusal)
-        self.assertEqual(commands.refused("agent", dirs=self.dirs)[0],
+        self.assertEqual(commands.refused("agent", dirs=self.dirs,
+                                          runner=self._host())[0],
                          [(3, "evil.example", DROP_BLOCKED, ())])
 
     def test_a_rotation_has_the_inspector_reopen_the_record(self):
@@ -4129,7 +4158,7 @@ with mock.patch.object(cli, "unit_netns", held):
             said = "".join(c.args[0] for c in out.write.call_args_list)
             self.assertIn(words, said)
         with mock.patch.object(cli, "refused", return_value=(
-                [(3, "evil.example", DROP_BLOCKED, ())], [])), \
+                [(3, "evil.example", DROP_BLOCKED, ())], [], (2, 5))), \
                 mock.patch("sys.stdout") as out:
             cli.run_command(parse(["log", "agent", "--refused"]), tool=(),
                             environ=self.env, cwd=self.home, isatty=False)
@@ -4137,11 +4166,21 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertIn("evil.example  (blocked by rule)", said)
         self.assertIn("moathut allow agent HOST", said)
         self.assertNotIn("literal", said)
+        self.assertIn("namespace was made: 2 QUIC, 5 other\n", said)
+        with mock.patch.object(cli, "refused",
+                               return_value=([], [], (0, 0))), \
+                mock.patch("sys.stdout") as out:
+            cli.run_command(parse(["log", "agent", "--refused"]), tool=(),
+                            environ=self.env, cwd=self.home, isatty=False)
+        said = "".join(c.args[0] for c in out.write.call_args_list)
+        self.assertNotIn("dropped", said)
+        self.assertIn("its policy refuses nothing", said)
         # `--method '*' --path /admin/*` copied from the line would allow
         # every method under /admin.
         with mock.patch.object(cli, "refused", return_value=(
                 [(1, "a.example", DROP_BLOCKED, ("*", "/admin/*", ())),
-                 (1, "a.example", DROP_BLOCKED, ("GET", "/x", ()))], [])), \
+                 (1, "a.example", DROP_BLOCKED, ("GET", "/x", ()))], [],
+                None)), \
                 mock.patch("sys.stdout") as out:
             cli.run_command(parse(["log", "agent", "--refused"]), tool=(),
                             environ=self.env, cwd=self.home, isatty=False)
@@ -4743,8 +4782,12 @@ class TestRequestFilters(unittest.TestCase):
         hut.policy.write_text(_document("GET pypi.org /x block"))
         hut.resolve_status.write_text(json.dumps(
             {"unlisted_names": {"evil.example": 1}}))
-        doc = self._json(["log", "agent", "--refused", "--json"])
+        doc = self._json(["log", "agent", "--refused", "--json"],
+                         refused=partial(commands.refused,
+                                         runner=self._host(pod=True,
+                                                           counted=(1, 3))))
         _assert_paths(self, doc, status_paths("moathut log --json"))
+        self.assertEqual(doc["dropped"], {"quic": 1, "other": 2})
         self.assertIn({"count": 1, "host": "pypi.org",
                        "reason": DROP_BLOCKED, "method": "GET",
                        "path": "/x", "overrides": ["PUT"]},

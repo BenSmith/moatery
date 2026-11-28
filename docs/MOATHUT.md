@@ -226,6 +226,11 @@ rules would have done to it before they apply.
   decides every request to the name. A request answered 421 because a
   splice rule loaded since its session began now decides its name is
   left out too: the workload dials again, and that dial is spliced.
+  With the hut running, it first prints what the namespace's rules
+  dropped before the moat since the namespace was made, read from
+  their counters (`moathut/netns.py`, `drop_counts`): QUIC, and every
+  other packet that was not sent to the inspector or the responder,
+  which no record holds.
 - **explain** says what the hut's policy and request filters do with
   HOST: every rule whose host matches it, most specific first, then
   `default`; whether a rule whose host is not `*` names it, which is

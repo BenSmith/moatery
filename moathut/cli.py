@@ -265,7 +265,11 @@ def _applied(name, what, unchanged, applied, responder=True):
               f"--credential {applied.keyless}")
 
 
-def print_refused(name, rows, names):
+def print_refused(name, rows, names, drops):
+    if drops and any(drops):
+        quic, other = drops
+        print(f"dropped before the moat since the hut's namespace was "
+              f"made: {quic} QUIC, {other} other")
     if not rows and not names:
         print(f"hut {name}: its policy refuses nothing its record or its "
               "responder holds")

@@ -141,6 +141,22 @@ def rules_loaded(pid, runner=run):
                       check=False).returncode == 0 for table in TABLES)
 
 
+def drop_counts(pid, runner=run):
+    """The packets the egress chain has dropped, QUIC and the rest, since
+    the namespace's rules were loaded."""
+    out = runner(in_netns(pid, ["nft", "-j", "list", "table",
+                                *TABLES[1]])).stdout
+    counted = {}
+    for item in json.loads(out or "{}").get("nftables", []):
+        rule = item.get("rule") or {}
+        for expr in rule.get("expr", []):
+            if "counter" in expr:
+                counted[rule.get("comment")] = expr["counter"]["packets"]
+    if set(counted) != {"quic", "dropped"}:
+        raise NetnsError(f"unexpected egress counters {sorted(counted)}")
+    return counted["quic"], counted["dropped"] - counted["quic"]
+
+
 def exec_with_pid(pod, argv, runner=run, execv=os.execv):
     """Become `argv` with every PID word replaced by the pod's infra pid.
     An exec, not a child, so a Type=notify unit's main process is the

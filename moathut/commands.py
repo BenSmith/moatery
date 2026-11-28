@@ -36,8 +36,9 @@ from .credentials import CredentialError, brokering, describe
 from .document import RuleRefused
 from .explain import document as explain_document, report
 from .mounts import MountRefused, parse_mount, refuse
-from .netns import (NetnsError, connect, exec_with_pid, load_rules, make,
-                    netns_id, pod_pid, release, rules_loaded)
+from .netns import (NetnsError, connect, drop_counts, exec_with_pid,
+                    load_rules, make, netns_id, pod_pid, release,
+                    rules_loaded)
 from .paths import Hut, huts_root, credentials_root, described, sealed, \
     shares_root, valid_name
 from .process import CommandFailed, run
@@ -989,16 +990,30 @@ def ptyxis_remove(name, *, runner=run):
     return True
 
 
-def _unprotected(hut, runner):
-    """Whether its pod runs in a namespace without the rules."""
+def _running_pid(hut, runner):
+    """Its pod's infra pid, or None with no pod running."""
     if runner(["podman", "pod", "exists", hut.name],
               check=False).returncode != 0:
-        return False
+        return None
     try:
-        pid = pod_pid(hut.name, runner)
+        return pod_pid(hut.name, runner)
     except (CommandFailed, NetnsError):
-        return False
-    return not rules_loaded(pid, runner)
+        return None
+
+
+def _unprotected(hut, runner):
+    """Whether its pod runs in a namespace without the rules."""
+    pid = _running_pid(hut, runner)
+    return pid is not None and not rules_loaded(pid, runner)
+
+
+def _drops(hut, runner):
+    """(QUIC, other) its namespace's rules dropped, or None with no pod
+    running in them."""
+    pid = _running_pid(hut, runner)
+    if pid is None or not rules_loaded(pid, runner):
+        return None
+    return drop_counts(pid, runner)
 
 
 def _listed(dirs, runner):
@@ -1039,21 +1054,25 @@ def log(name, *, dirs, write=print, pause=time.sleep,
     record.follow(hut.record, write, pause=pause, fmt=fmt)
 
 
-def refused(name, *, dirs):
-    """The refusals in the hut's record its policy would still make, and
-    the names its workload asked for that no rule names."""
+def refused(name, *, dirs, runner=run):
+    """The refusals in the hut's record its policy would still make, the
+    names its workload asked for that no rule names, and what its
+    namespace dropped before the moat, None with the hut not running."""
     hut, _settings = _inspected(name, dirs)
     policy = _policy(hut.policy)
     docs = (doc for path in record.records(hut.record)
             for doc in record.lines(path))
     return (record.refusals(docs, policy),
-            record.unlisted(hut.resolve_status, policy))
+            record.unlisted(hut.resolve_status, policy),
+            _drops(hut, runner))
 
 
-def refused_document(rows, names):
+def refused_document(rows, names, drops):
     """What `refused` found, as a JSON object; null where the record
-    names no host or reason."""
+    names no host or reason, or for drops with the hut not running."""
     return {
+        "dropped": None if drops is None else
+        {"quic": drops[0], "other": drops[1]},
         "refused": [{"count": n,
                      "host": None if host == "-" else host,
                      "reason": None if reason == "-" else reason,
