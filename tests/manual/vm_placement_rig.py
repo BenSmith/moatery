@@ -10,6 +10,7 @@ whose listeners are inside the namespace:
     python3 tests/manual/vm_placement_rig.py --placement netns|sidecar
                                              [--loopback-answer]
                                              [--rules-after-boot]
+                                             [--image-hosts]
                                              [--keep] [--no-build]
 
   netns     netns_rig.py's host side: the broker a user unit, the
@@ -25,7 +26,9 @@ port. `--loopback-answer` (netns only) answers with the namespace's
 127.0.0.1 instead, which the guest takes for its own: request, unlisted
 and drop must go red. `--rules-after-boot` loads the rules when the
 probe reports `boot` instead of before `podman start`: boot must go red,
-and the probe's rows, sent after, may stay green.
+and the probe's rows, sent after, may stay green. `--image-hosts`
+creates the qemu container (netns) or the pod (sidecar) with
+`--hosts-file image`: both hosts rows must go red.
 
 The guest, the seed and the qemu image are vm_rig.py's; it needs what
 that rig needs (a KVM host, the guest qcow2), and the sidecar image
@@ -42,6 +45,9 @@ THE ROWS
   dns       the guest's queries, to its resolver over UDP and TCP and to
             another nameserver, are answered with the placement's
             address; an AAAA gets no records.
+  hosts     vm_rig.py's: the qemu container has no hosts file of
+            podman's, and its lookups of podman's names are the
+            responder's.
   egress    the guest's UDP sends return while the namespace's drop
             counter moves by them, from the probe's `boot`; the one to
             443 moves `quic`.
@@ -106,7 +112,7 @@ def container_pid(name):
 
 # --- netns -------------------------------------------------------------------
 
-def netns_up(secret, answer, build, rules):
+def netns_up(secret, answer, build, rules, image_hosts):
     riglib.mint_ca(netns_rig.STATE)
     riglib.write_bundle(ca_cert_path(netns_rig.STATE).read_text(),
                         netns_rig.BUNDLE)
@@ -120,7 +126,7 @@ def netns_up(secret, answer, build, rules):
     riglib.write_hosts_entry(netns_rig.HOSTS_MARK)
     riglib.start_stub(secret)
     netns_rig.start_broker()
-    create_qemu(["--network", "pasta", "--hosts-file", "image"])
+    create_qemu(["--network", "pasta", *riglib.hosts_args(image_hosts)])
     run(["podman", "init", CONTAINER])
     pid = container_pid(CONTAINER)
     say(f"  qemu container initialised (pid {pid})")
@@ -150,7 +156,7 @@ def netns_down():
 
 # --- sidecar -----------------------------------------------------------------
 
-def sidecar_up(secret, answer, build, rules):
+def sidecar_up(secret, answer, build, rules, image_hosts):
     riglib.make_stub_cert()
     riglib.write_policy(sidecar_rig.POLICY)
     sidecar_rig.create_secret(secret)
@@ -161,7 +167,7 @@ def sidecar_up(secret, answer, build, rules):
     riglib.write_hosts_entry(sidecar_rig.HOSTS_MARK)
     riglib.start_stub(secret)
     sidecar_rig.remove_pod()
-    sidecar_rig.create_pod()
+    sidecar_rig.create_pod(image_hosts)
     spid = sidecar_rig.start_sidecar()
     riglib.write_bundle(sidecar_rig.sidecar_file(
         f"{sidecar_rig.STATE_IN_SIDECAR}/ca/egress-ca.crt"),
@@ -270,6 +276,9 @@ def probe(ns_pid, qemu_pid, reports, secret, answer, reads, base,
     status = riglib.await_status(reads["resolve"], time.time())
     vm_rig.boot_rows(reports, {} if status is None
                      else status.get("unlisted_names", {}))
+    riglib.hosts_rows(
+        lambda argv: run(["podman", "exec", CONTAINER, *argv], check=False),
+        CONTAINER, answer, reads["resolve"])
 
     say("egress")
     udp = {r.get("port"): r.get("result")
@@ -355,6 +364,9 @@ def main():
     ap.add_argument("--rules-after-boot", action="store_true",
                     help="load the rules when the guest's probe reports "
                          "boot; boot must go red")
+    ap.add_argument("--image-hosts", action="store_true",
+                    help="create the qemu container or the pod with "
+                         "--hosts-file image; both hosts rows must go red")
     ap.add_argument("--guest-timeout", type=int, default=300)
     args = ap.parse_args()
 
@@ -384,7 +396,7 @@ def main():
     say(f"placement: {args.placement}, answer {answer}")
     try:
         ns_pid, qemu_pid = up(secret, answer, not args.no_build,
-                              not args.rules_after_boot)
+                              not args.rules_after_boot, args.image_hosts)
         say("guest (booting)")
         base = {}
 
@@ -413,6 +425,8 @@ def main():
         (args.loopback_answer,
          "--loopback-answer: request, unlisted and drop are expected red"),
         (args.rules_after_boot, "--rules-after-boot: boot is expected red"),
+        (args.image_hosts, "--image-hosts: both hosts rows are expected "
+                           "red"),
     ) if flag]
     return riglib.report("; ".join(expected) or None)
 

@@ -94,6 +94,7 @@ python3 tests/manual/host_rig.py --without-dns-redirect  # dns, filters red
 python3 tests/manual/host_rig.py --without-neighbour-discovery  # neighbour red
 python3 tests/manual/host_rig.py --broker-over-tcp  # the broker rows red
 python3 tests/manual/host_rig.py --rules-after-start  # first red
+python3 tests/manual/host_rig.py --image-hosts     # hosts red
 ```
 
 Runs as the user. Two host facts need `sudo`, and both are undone at
@@ -115,7 +116,14 @@ UDP and TCP and to a nameserver that does not exist, are answered with
 the loopback map; an AAAA gets no records; the provider's name is
 answered the same; the responder's status names the unlisted names and
 not the provider's. The container has no `--add-host`, so the request
-and unlisted rows resolve through the responder too. A filtered UDP
+and unlisted rows resolve through the responder too. Hosts: the
+container is created with `--no-hosts`, so none of the names podman
+writes into a hosts file it manages (`host.containers.internal`,
+`host.docker.internal`, the hostname, the container's name) is in its
+`/etc/hosts`, and getent's answer for each but the hostname, which
+glibc's myhostname answers, is the loopback map, counted in
+`unlisted_names`; `--image-hosts` creates it with `--hosts-file image`
+instead, and both rows go red. A filtered UDP
 send returns without error while the drop counter moves, and one to
 443 moves the `quic` counter too. HTTP/2: curl offering h2 gets 200
 over HTTP/1.1; HTTP/2's preface on the cleartext plane is recorded as
@@ -172,10 +180,11 @@ python3 tests/manual/netns_rig.py --without-netns-pid    # inspector red
 python3 tests/manual/netns_rig.py --without-dns-redirect # dns red
 python3 tests/manual/netns_rig.py --without-notify       # ready red
 python3 tests/manual/netns_rig.py --rules-after-start    # first red
+python3 tests/manual/netns_rig.py --image-hosts          # hosts red
 ```
 
-**Rows.** host_rig's premise, DNS, silent-drop, quic, request, broker,
-unlisted, origin, counter and system-store rows, and four of its
+**Rows.** host_rig's premise, DNS, hosts, silent-drop, quic, request,
+broker, unlisted, origin, counter and system-store rows, and four of its
 own. The inspector is
 up on the listeners it was handed, and their inodes are rows in the
 container's socket table and in none of the host's. Nothing listens on
@@ -214,6 +223,7 @@ python3 tests/manual/sidecar_rig.py --without-private-drop  # private red
 python3 tests/manual/sidecar_rig.py --without-dns-redirect  # dns red
 python3 tests/manual/sidecar_rig.py --without-neighbour-discovery  # neighbour red
 python3 tests/manual/sidecar_rig.py --shared-label   # label red
+python3 tests/manual/sidecar_rig.py --image-hosts    # hosts red
 python3 tests/manual/sidecar_rig.py --no-build       # reuse the last image
 ```
 
@@ -231,9 +241,11 @@ workload holds neither `CAP_NET_ADMIN` nor
 broker and the inspector as the two image users and the responder as the
 inspector's, and the supervising pid 1 holds no capability). host_rig's
 DNS rows, answered by the sidecar's responder with the pod's loopback;
-the unlisted row resolves through it too, while the provider's name is
-in the pod's hosts file, which the sidecar's dials need. host_rig's
-silent-drop and quic rows. The request (200; the real key arrived; the
+the pod is created with `--no-hosts`, so the request and unlisted rows
+resolve through it too, and host_rig's hosts rows hold for the
+workload. The provider's name is in a hosts file mounted into the
+sidecar alone, which its dials need. host_rig's silent-drop and quic
+rows. The request (200; the real key arrived; the
 workload's environment holds the placeholder only; the broker's log grew
 by one; the record says `forward` under the credential with `upstream`
 naming the socket path), and host_rig's system-store rows, as the
@@ -272,6 +284,7 @@ python3 tests/manual/vm_rig.py --without-rules  # must go red
 python3 tests/manual/vm_rig.py --without-dns-redirect  # dns red
 python3 tests/manual/vm_rig.py --without-neighbour-discovery  # dns red
 python3 tests/manual/vm_rig.py --rules-after-boot  # boot red
+python3 tests/manual/vm_rig.py --image-hosts    # hosts red
 python3 tests/manual/vm_rig.py --no-build       # reuse the last image
 python3 tests/manual/vm_rig.py --keep           # leave the container
 python3 tests/manual/vm_rig.py --image PATH --guest-timeout 600
@@ -291,7 +304,8 @@ container's; the guest's own nft tables hold none of ours; the neighbour
 table is flushed before the guest's first packet). The guest's UDP sends
 return while the container chain's `dropped` counter moves -- the guest's
 egress IS the container's. host_rig's DNS rows, asked from inside the
-guest. The silent-drop and quic rows. The request (200; the real key
+guest. host_rig's hosts rows, for the qemu container, the only reader of
+the hosts file podman manages: the guest reads its own. The silent-drop and quic rows. The request (200; the real key
 arrived; the response names the provider's server; the guest's
 environment holds the placeholder only; the broker's journal grew by one;
 the record says `forward` under the credential). The broker's rows, plus
@@ -312,6 +326,7 @@ python3 tests/manual/vm_placement_rig.py --placement sidecar  # builds
 python3 tests/manual/vm_placement_rig.py --placement netns --rules-after-boot
 python3 tests/manual/vm_placement_rig.py --placement netns \
     --loopback-answer                                       # must go red
+python3 tests/manual/vm_placement_rig.py --placement netns --image-hosts
 python3 tests/manual/vm_placement_rig.py --placement netns --no-build
 python3 tests/manual/vm_placement_rig.py --placement netns --keep
 ```
@@ -326,7 +341,8 @@ files are made first, writable by anyone, and its `/proc` is read through
 
 **Rows.** Premise (no `CAP_NET_ADMIN` in qemu's bounding set; the table is
 in the namespace; qemu holds `/dev/kvm`; the guest is a namespace of its
-own). DNS from the guest, answered with riglib.ANSWER. The guest's UDP
+own). DNS from the guest, answered with riglib.ANSWER. vm_rig's hosts
+rows; `--image-hosts` turns them red in either placement. The guest's UDP
 sends dropped and the one to 443 counted as quic. The request (200; the
 real key arrived; the record says `forward` under the credential; the
 guest holds the placeholder only). The unlisted row. A guest connect to

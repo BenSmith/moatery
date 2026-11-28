@@ -106,7 +106,7 @@ variables, trusts the CA too; that path is Fedora's, and
 ```
 T=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
 podman create --name example \
-    --network pasta:--map-host-loopback=169.254.1.3 --hosts-file image \
+    --network pasta:--map-host-loopback=169.254.1.3 --no-hosts \
     -v "$HOME/.config/moatery/bundle.pem:$T:ro,Z" \
     -e SSL_CERT_FILE=$T -e NODE_EXTRA_CA_CERTS=$T -e REQUESTS_CA_BUNDLE=$T \
     -e EXAMPLE_API_KEY=sk-placeholder \

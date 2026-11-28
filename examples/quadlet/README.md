@@ -20,10 +20,12 @@ and the responder's socket units are not used.
 | `example.container` | `~/.config/containers/systemd/` | the workload |
 | `moat-inspect-example.service` | `~/.config/systemd/user/` | the inspector, listeners in the pod |
 | `moat-resolve-example.service` | `~/.config/systemd/user/` | the responder, port in the pod |
+| `resolve-static.json` | `~/.config/moatery/` | the responder's answer for the pod's name |
 | `../systemd/moat-broker.service` | `~/.config/systemd/user/` | the broker |
 
 ```
 install -m 0755 moat-pod-netns ~/.local/bin/
+install -m 0644 resolve-static.json ~/.config/moatery/
 cp example.pod example.container ~/.config/containers/systemd/
 cp moat-inspect-example.service moat-resolve-example.service \
     ../systemd/moat-broker.service ~/.config/systemd/user/

@@ -253,7 +253,7 @@ def restore_privileged_ports():
 def write_hosts_entry(mark):
     """For host-side dials of the provider's name only. podman seeds a
     container's hosts file from this one, so every rig's container or pod
-    is created with `--hosts-file image`."""
+    is created with `--no-hosts` (hosts_args)."""
     global hosts_line_written
     sudo(["sh", "-c", f"printf '%s\\n' '127.0.0.1 {PROVIDER} # {mark}, "
                       "removed at teardown' >> /etc/hosts"])
@@ -264,6 +264,12 @@ def remove_hosts_entry():
     if hosts_line_written:
         sudo(["sed", "-i", f"/{hosts_line_written}/d", "/etc/hosts"],
              check=False)
+
+
+def hosts_args(image_hosts=False):
+    """No hosts file of podman's; or, under a rig's --image-hosts, the
+    image's, into which podman still writes its own names."""
+    return ["--hosts-file", "image"] if image_hosts else ["--no-hosts"]
 
 
 def start_stub(secret):
@@ -443,6 +449,42 @@ def dns_rows(ask, resolver, synthesised, read_status):
     row("dns: the responder counted the unlisted names, not the provider's",
         set(name.values()) <= set(counted) and PROVIDER not in counted,
         f"unlisted_names={counted}")
+
+
+PODMAN_HOSTS = ("host.containers.internal", "host.docker.internal")
+
+
+def hosts_rows(exec_in, own, synthesised, read_status):
+    """podman's names are not in the container's hosts file, and its
+    lookups of them are the responder's.
+
+    Into a hosts file it manages, the image's too, podman writes
+    PODMAN_HOSTS, the hostname and the container's name `own`; a name
+    answered there is never asked of the responder. `exec_in(argv)` runs
+    argv in the container. The hostname is not looked up: the image's
+    myhostname answers it before DNS, hosts file or none.
+    """
+    say("hosts")
+    hostname = exec_in(["cat", "/proc/sys/kernel/hostname"]).stdout.strip()
+    hosts = exec_in(["cat", "/etc/hosts"])
+    named = {n for ln in hosts.stdout.splitlines()
+             if not ln.lstrip().startswith("#") for n in ln.split()[1:]}
+    names = (*PODMAN_HOSTS, own)
+    present = sorted(named & {*names, hostname})
+    row("hosts: podman's names are not in the container's hosts file",
+        hosts.returncode == 0 and bool(hostname) and not present,
+        f"of {[*names, hostname]}, present: {present}")
+    asked = time.time()
+    got = {n: exec_in(["getent", "ahostsv4", n]).stdout.split()[:1]
+           for n in names}
+    say("hosts counters (waiting for the responder's next status write)")
+    status = await_status(read_status, asked) or {}
+    counted = status.get("unlisted_names", {})
+    row("hosts: the container's lookups of them are the responder's, "
+        "and counted",
+        all(a == [synthesised] for a in got.values())
+        and set(names) <= set(counted),
+        f"getent: {got}; unlisted_names={counted}")
 
 
 def report(expect_red=None):

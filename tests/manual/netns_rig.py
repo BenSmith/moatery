@@ -13,6 +13,7 @@ ordinary user, from a checkout:
                                         [--without-netns-pid]
                                         [--without-notify]
                                         [--rules-after-start]
+                                        [--image-hosts]
 
 The two host facts riglib needs sudo for are host_rig's, undone at teardown.
 
@@ -37,6 +38,8 @@ THE ROWS
             no records; the responder's status names the unlisted names and
             not the provider's. The container has no --add-host, so every
             request row below also resolved its name here.
+  hosts     host_rig's: the container has no hosts file of podman's, and
+            its lookups of podman's names are the responder's.
   host      nothing listens on the host's 127.0.0.1 at either plane: the
             user's dial and another uid's are refused. The control is the
             request row, which reaches the same planes from inside.
@@ -261,10 +264,10 @@ def stop_units():
 
 # --- the container -----------------------------------------------------------
 
-def create_container():
+def create_container(image_hosts):
     run(["podman", "rm", "-f", CONTAINER], check=False)
     run(["podman", "create", "--name", CONTAINER, "--network", "pasta",
-         "--hosts-file", "image",
+         *riglib.hosts_args(image_hosts),
          "-v", f"{BUNDLE}:{CA_BUNDLE_IN_CONTAINER}:ro,Z",
          "-e", f"SSL_CERT_FILE={CA_BUNDLE_IN_CONTAINER}",
          "-e", f"NODE_EXTRA_CA_CERTS={CA_BUNDLE_IN_CONTAINER}",
@@ -483,6 +486,8 @@ def probe(pid, dns, secret):
         lambda argv: in_netns(pid, ["python3", "-c", riglib.DNS_LOOKUP,
                                     *argv], check=False).stdout.strip(),
         dns, riglib.ANSWER, RESOLVE_STATUS.read_text)
+    riglib.hosts_rows(exec_in, CONTAINER, riglib.ANSWER,
+                      RESOLVE_STATUS.read_text)
 
     say("silent drop")
     before = chain_counter(pid, "dropped", "bytes")
@@ -628,6 +633,9 @@ def main():
     ap.add_argument("--rules-after-start", action="store_true",
                     help="load the rules two seconds after podman start; "
                          "first, silent and quic must go red")
+    ap.add_argument("--image-hosts", action="store_true",
+                    help="create the container with --hosts-file image; "
+                         "both hosts rows must go red")
     args = ap.parse_args()
 
     riglib.preflight(
@@ -657,7 +665,7 @@ def main():
         riglib.start_stub(secret)
         start_broker()
         say("container")
-        pid, dns = create_container()
+        pid, dns = create_container(args.image_hosts)
         if args.without_rules:
             say("  rules NOT loaded, as asked")
         elif not args.rules_after_start:
@@ -688,6 +696,8 @@ def main():
         (args.rules_after_start, "--rules-after-start: first is "
                                  "expected red"),
         (args.without_notify, "--without-notify: ready is expected red"),
+        (args.image_hosts, "--image-hosts: both hosts rows are expected "
+                           "red"),
     ) if flag]
     rc = riglib.report("; ".join(expected) or None)
     if rc:

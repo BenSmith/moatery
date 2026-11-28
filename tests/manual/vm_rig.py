@@ -14,6 +14,7 @@ an ordinary user, from a checkout:
                                        [--without-dns-redirect]
                                        [--rules-after-boot]
                                        [--without-neighbour-discovery]
+                                       [--image-hosts]
 
 Nothing here needs root except the two host facts every placement needs,
 undone at teardown (see riglib). It needs a KVM host, /dev/kvm readable
@@ -34,6 +35,9 @@ THE ROWS
             nameserver, are answered by moat-resolve with the map;
             an AAAA gets no records; the responder's status names the
             guest's names and not the provider's.
+  hosts     host_rig's, for the qemu container: it has no hosts file of
+            podman's, and its lookups of podman's names are the
+            responder's. The guest reads its own.
   boot      the guest's first traffic, chronyd's pool lookup and polls
             at boot, was in the rules' hands: its sources were never
             reached, and the responder counted the pool's name. The
@@ -403,14 +407,14 @@ def qemu_argv():
     ]
 
 
-def create_container(image):
+def create_container(image, image_hosts):
     run(["podman", "rm", "-f", CONTAINER], check=False)
     mounts = ["-v", f"{VM_DIR}:{VM}:Z"]
     if Path(image).resolve() != GUEST_IMAGE.resolve():
         mounts += ["-v", f"{image}:{VM}/guest.qcow2:ro,Z"]
     run(["podman", "create", "--name", CONTAINER,
          "--network", f"pasta:--map-host-loopback={LOOPBACK_MAP}",
-         "--hosts-file", "image",
+         *riglib.hosts_args(image_hosts),
          "--device", "/dev/kvm",
          *mounts,
          QEMU_IMAGE, *qemu_argv()], timeout=300)
@@ -588,6 +592,9 @@ def probe(pid, reports, secret, broker_before, neigh_empty, base):
             set(names) <= set(counted) and PROVIDER not in counted,
             f"unlisted_names={counted}")
     boot_rows(reports, counted)
+    riglib.hosts_rows(
+        lambda argv: run(["podman", "exec", CONTAINER, *argv], check=False),
+        CONTAINER, LOOPBACK_MAP, RESOLVE_STATUS.read_text)
 
     say("guest egress")
     udp = {r.get("port"): r.get("result")
@@ -730,6 +737,9 @@ def main():
     ap.add_argument("--rules-after-boot", action="store_true",
                     help="load the rules when the guest's probe reports "
                          "boot, not before podman start; boot must go red")
+    ap.add_argument("--image-hosts", action="store_true",
+                    help="create the container with --hosts-file image; "
+                         "both hosts rows must go red")
     args = ap.parse_args()
 
     if platform.machine() != "x86_64":
@@ -779,7 +789,7 @@ def main():
         write_units()
         start_units()
         say("container")
-        pid = create_container(args.image)
+        pid = create_container(args.image, args.image_hosts)
         def rules():
             load_rules(pid, not args.without_neighbour_discovery,
                        not args.without_dns_redirect)
@@ -824,6 +834,8 @@ def main():
         (args.without_neighbour_discovery,
          "--without-neighbour-discovery: dns, request, unlisted and "
          "counters are expected red"),
+        (args.image_hosts, "--image-hosts: both hosts rows are expected "
+                           "red"),
     ) if flag]
     rc = riglib.report("; ".join(expected) or None)
     if rc:

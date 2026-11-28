@@ -13,6 +13,7 @@ on the proving host as an ordinary user, from a checkout:
                                         [--without-dns-redirect]
                                         [--without-private-drop]
                                         [--shared-label]
+                                        [--image-hosts]
                                         [--no-build]
 
 The same two host facts as host_rig need sudo and are undone at teardown.
@@ -37,9 +38,13 @@ THE ROWS
             any other nameserver, are answered by the sidecar's
             moat-resolve with the pod's loopback, for names nothing
             resolves; an AAAA gets no records; the responder's status names
-            the unlisted names and not the provider's. The unlisted row
-            below also resolved its name here; the provider's name is in
-            the pod's hosts file, which the sidecar's dials need.
+            the unlisted names and not the provider's. The pod has no
+            hosts file, so every request row below also resolved its name
+            here; the provider's name is in the sidecar's own, which its
+            dials need.
+  hosts     host_rig's, for the workload: the pod has no hosts file of
+            podman's, and the workload's lookups of podman's names are the
+            responder's.
   silent    a filtered UDP send returns rc=0 while the egress chain's drop
             counter moves. The drop is a netdev egress hook, not an output
             filter: an output `policy drop` fails the send with EPERM, a
@@ -85,10 +90,10 @@ THE ROWS
 
 `--without-rules` loads no rules into the pod's netns. `premise`, `dns`,
 `silent`, `quic`, `request`, `neighbour`, `unlisted`, `private` and
-the lifecycle's request must go red: the workload's dial reaches the stub
-directly and refuses its certificate, which no bundle of the workload's
-carries, pasta's forwarder answers the names and does not know the
-unlisted one, and with no egress chain the counters are absent.
+the lifecycle's request must go red: pasta's forwarder answers the names,
+the provider's from the host's hosts file with 127.0.0.1, where nothing
+in the pod listens on 443, and does not know the unlisted one, and with
+no egress chain the counters are absent.
 `--without-dns-redirect` leaves the port-53 lines out of the redirect;
 the workload's queries go to pasta's forwarder, whose accept lines are
 the programs' alone, and `dns` and `unlisted` must go red.
@@ -153,6 +158,7 @@ INTERNAL_ACCEPT = (f"meta mark {OURS_MARK} ip daddr {LOOPBACK_MAP} "
                    f"tcp dport {riglib.PROVIDER_PORT} accept")
 
 POLICY = RIG / "sidecar-policy.json"
+SIDECAR_HOSTS = RIG / "sidecar-hosts"
 BUNDLE = RIG / "sidecar-bundle.pem"
 BUILD_LOG = RIG / "build.log"
 
@@ -183,26 +189,27 @@ def remove_pod():
     run(["podman", "volume", "rm", "-f", VOLUME], check=False)
 
 
-def create_pod():
-    """The provider's name resolves to the loopback-mapped address so the
-    sidecar's dials reach the stub on the host. The hosts file is the
-    pod's, so the workload reads it too, and its dial to that address is
-    what the redirect catches."""
+def create_pod(image_hosts=False):
     run(["podman", "pod", "create", "--name", POD,
          "--network", f"pasta:--map-host-loopback={LOOPBACK_MAP}",
-         "--hosts-file", "image", "--share-parent=false",
-         "--add-host", f"{PROVIDER}:{LOOPBACK_MAP}"])
+         *riglib.hosts_args(image_hosts), "--share-parent=false"])
 
 
 def start_sidecar(shared_label=False):
     """At a level of its own, which its files are labelled at, unless
-    `shared_label`: the pod's, the volume unlabelled."""
+    `shared_label`: the pod's, the volume unlabelled. Its hosts file is
+    its own, giving the provider's name the loopback-mapped address so
+    its dials reach the stub on the host; the pod's would answer the
+    workload too, which is the responder's to answer."""
     label = [] if shared_label else [
         "--security-opt", f"label=level:{SIDECAR_LEVEL}"]
+    SIDECAR_HOSTS.write_text(f"127.0.0.1 localhost\n::1 localhost\n"
+                             f"{LOOPBACK_MAP} {PROVIDER}\n")
     run(["podman", "create", "--pod", POD, "--name", SIDECAR,
          "--restart", "on-failure",
          "--cap-drop", "all",
          "--cap-add", "chown,dac_override,setgid,setuid", *label,
+         "-v", f"{SIDECAR_HOSTS}:/etc/hosts:ro,Z",
          "-v", f"{POLICY}:{POLICY_IN_SIDECAR}:ro,Z",
          "-v", f"{STUB_CERT}:{UPSTREAM_CA_IN_SIDECAR}:ro,Z",
          "-v", f"{VOLUME}:{STATE_IN_SIDECAR}"
@@ -579,6 +586,9 @@ def probe(sidecar_pid, workload_pid, secret, dns):
                               check=False).stdout.strip(),
         dns, riglib.ANSWER,
         lambda: sidecar_file(f"{STATE_IN_SIDECAR}/resolve-status.json"))
+    riglib.hosts_rows(
+        lambda argv: exec_in(WORKLOAD, argv), WORKLOAD, riglib.ANSWER,
+        lambda: sidecar_file(f"{STATE_IN_SIDECAR}/resolve-status.json"))
 
     say("silent drop")
     before = chain_counter(sidecar_pid, "dropped", "bytes")
@@ -808,6 +818,9 @@ def main():
     ap.add_argument("--shared-label", action="store_true",
                     help="the sidecar at the pod's level, its volume "
                          "unlabelled; both label rows must go red")
+    ap.add_argument("--image-hosts", action="store_true",
+                    help="create the pod with --hosts-file image; both "
+                         "hosts rows must go red")
     ap.add_argument("--no-build", action="store_true",
                     help=f"use the {SIDECAR_IMAGE} already built")
     args = ap.parse_args()
@@ -830,7 +843,7 @@ def main():
         riglib.start_stub(secret)
         say("pod")
         remove_pod()
-        create_pod()
+        create_pod(args.image_hosts)
         sidecar_pid = start_sidecar(args.shared_label)
         # The CA is the sidecar's, minted into its volume on this first
         # start; the workload's bundle is built from it.
@@ -863,6 +876,8 @@ def main():
          "--without-private-drop: private is expected red"),
         (args.shared_label,
          "--shared-label: both label rows are expected red"),
+        (args.image_hosts, "--image-hosts: both hosts rows are expected "
+                           "red"),
     ) if flag]
     rc = riglib.report("; ".join(expected) or None)
     if rc:

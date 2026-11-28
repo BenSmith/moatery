@@ -10,9 +10,9 @@
 # pod's slice unless podman finds its directory at the path it assumes,
 # and a slice systemd already has fails that start.
 #
-# The image's hosts file, not one seeded from the host's: a name in it
-# is never asked of the responder, and is dialled at the host's address
-# for it.
+# No hosts file: podman's, even from the image's, names the host and the
+# pod, and a name in it is never asked of the responder, which answers
+# the pod's name instead.
 
 [Unit]
 Wants=moat-inspect-example.service moat-resolve-example.service
@@ -22,7 +22,7 @@ PodName=example
 Network=pasta
 UserNS=keep-id
 ExitPolicy=continue
-PodmanArgs=--hosts-file=image --share-parent=false
+PodmanArgs=--no-hosts --share-parent=false
 
 [Service]
 ExecStartPost=%h/.local/bin/moat-pod-netns rules example

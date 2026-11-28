@@ -12,6 +12,7 @@ import re
 import unittest
 from pathlib import Path
 
+from moatery.resolve_policy import load_static
 from moathut.units import ANSWER, BROKER_HARDENING, LISTENER_HARDENING
 from tests import REPO_ROOT
 
@@ -72,11 +73,13 @@ class TestQuadletExample(unittest.TestCase):
                 self.assertIn(name, _keys(work, "Requires"))
                 self.assertIn(name, _keys(work, "After"))
 
-    def test_the_pod_keeps_the_hosts_file_of_the_image(self):
+    def test_the_pod_has_no_hosts_file(self):
         """podman seeds a pod's hosts file from the host's otherwise, and
-        a name in it never reaches the responder."""
-        self.assertIn("--hosts-file=image",
-                      _keys(QUADLET / "example.pod", "PodmanArgs"))
+        even from the image's writes its own names into it; a name in it
+        never reaches the responder."""
+        args = _keys(QUADLET / "example.pod", "PodmanArgs")
+        self.assertIn("--no-hosts", args)
+        self.assertNotIn("--hosts-file", args)
 
     def test_the_listeners_are_bound_to_the_pod_and_notify(self):
         """As Type=simple a unit is started when forked, and the
@@ -139,6 +142,21 @@ class TestQuadletExample(unittest.TestCase):
             with self.subTest(where=where):
                 self.assertEqual(
                     re.findall(r"--address (\S+)", text), [ANSWER])
+
+    def test_the_responder_answers_the_pods_name_with_loopback(self):
+        """The pod has no hosts file, so its name, the hostname, is the
+        responder's, and loopback as a hut's is: an image without
+        myhostname would get the address every name gets, which no
+        socket in the pod can bind. The README installs the map where
+        the unit reads it."""
+        (name,) = _keys(QUADLET / "example.pod", "PodName")
+        resolve = (QUADLET / LISTENERS[1]).read_text()
+        self.assertEqual(re.findall(r"--static (\S+)", resolve),
+                         ["%E/moatery/resolve-static.json"])
+        self.assertIn("resolve-static.json ~/.config/moatery/",
+                      (QUADLET / "README.md").read_text())
+        self.assertEqual(load_static(QUADLET / "resolve-static.json"),
+                         {name: ["127.0.0.1"]})
 
     def test_the_rules_are_the_netns_placements(self):
         design = DESIGN.read_text().split(

@@ -257,10 +257,12 @@ What remains:
 - A name in the workload's hosts file is never asked. podman seeds the
   file from the host's unless told `--hosts-file image`, and even then
   adds `host.containers.internal`, `host.docker.internal` and the
-  container's or pod's own name. The placements here pass
-  `--hosts-file image`; moathut's inspected pod passes `--no-hosts`
-  instead, and the responder answers the hut's name, its hostname,
-  with loopback from a `--static` map.
+  container's or pod's own name. The placements here pass `--no-hosts`,
+  leaving the image's file as it is. The quadlet example's pod and
+  moathut's inspected hut also have the responder answer the pod's
+  name, its hostname, with loopback from a `--static` map, which an
+  image without glibc's myhostname would otherwise ask it like any
+  other.
 
 ## Private addresses: the host's job, not moatery's
 
@@ -458,7 +460,7 @@ ExecStart=moat-resolve --name x --address 169.254.1.3 --policy … \
     --status …
 # 4. the container, created but not started
 podman create --name NAME \
-  --network pasta:--map-host-loopback=169.254.1.3 --hosts-file image \
+  --network pasta:--map-host-loopback=169.254.1.3 --no-hosts \
   -v bundle.pem:/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem:ro,Z \
   -e SSL_CERT_FILE=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
   -e NODE_EXTRA_CA_CERTS=… -e REQUESTS_CA_BUNDLE=… \
@@ -559,7 +561,7 @@ them all unnamed.
 # 1-2. as on the host: the policy, the credential, the CA, the bundle,
 #      and the broker's user unit
 # 3. the container, created but not started; plain pasta, no map
-podman create --name NAME --network pasta --hosts-file image \
+podman create --name NAME --network pasta --no-hosts \
   -v bundle.pem:/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem:ro,Z \
   -e SSL_CERT_FILE=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
   -e NODE_EXTRA_CA_CERTS=… -e REQUESTS_CA_BUNDLE=… \
@@ -694,7 +696,7 @@ other flag to the broker untouched.
 **The recipe.**
 
 ```
-podman pod create --name POD --hosts-file image --share-parent=false
+podman pod create --name POD --no-hosts --share-parent=false
 podman run -d --pod POD --name sidecar --restart on-failure \
     --cap-drop all --cap-add chown,dac_override,setgid,setuid \
     --security-opt label=level:s0:cA,cB \

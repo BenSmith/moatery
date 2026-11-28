@@ -12,6 +12,7 @@ sealed key. Run on the proving host as an ordinary user, from a checkout:
                                        [--without-dns-redirect]
                                        [--broker-over-tcp]
                                        [--rules-after-start]
+                                       [--image-hosts]
 
 Nothing here needs root except two host facts the rig cannot fake and
 undoes at teardown: a line in /etc/hosts pointing the provider's name at
@@ -33,6 +34,10 @@ THE ROWS
             records; the responder's status names the unlisted names and
             not the provider's. The container has no --add-host, so every
             request row below also resolved its name here.
+  hosts     the container has no hosts file of podman's: none of
+            host.containers.internal, host.docker.internal, its hostname
+            and its name is in /etc/hosts, and getent's answer for each
+            but the hostname is the loopback map, counted unlisted.
   silent    a filtered UDP send returns rc=0 while the egress chain's drop
             counter moves. The drop is a netdev egress hook, not an output
             filter: an output `policy drop` fails the send with EPERM, a
@@ -318,11 +323,11 @@ def stop_units():
 
 # --- the container -----------------------------------------------------------
 
-def create_container():
+def create_container(image_hosts):
     run(["podman", "rm", "-f", CONTAINER], check=False)
     run(["podman", "create", "--name", CONTAINER,
          "--network", f"pasta:--map-host-loopback={LOOPBACK_MAP}",
-         "--hosts-file", "image",
+         *riglib.hosts_args(image_hosts),
          "-v", f"{BUNDLE}:{CA_BUNDLE_IN_CONTAINER}:ro,Z",
          "-e", f"SSL_CERT_FILE={CA_BUNDLE_IN_CONTAINER}",
          "-e", f"NODE_EXTRA_CA_CERTS={CA_BUNDLE_IN_CONTAINER}",
@@ -536,6 +541,8 @@ def probe(pid, dns, secret, over_tcp):
         lambda argv: in_netns(pid, ["python3", "-c", riglib.DNS_LOOKUP,
                                     *argv], check=False).stdout.strip(),
         dns, LOOPBACK_MAP, RESOLVE_STATUS.read_text)
+    riglib.hosts_rows(exec_in, CONTAINER, LOOPBACK_MAP,
+                      RESOLVE_STATUS.read_text)
 
     say("silent drop")
     sent = in_netns(pid, ["python3", "-c", UDP_SEND, FILTERED_UDP[0],
@@ -1036,6 +1043,9 @@ def main():
     ap.add_argument("--rules-after-start", action="store_true",
                     help="load the rules two seconds after podman start; "
                          "first must go red")
+    ap.add_argument("--image-hosts", action="store_true",
+                    help="create the container with --hosts-file image; "
+                         "both hosts rows must go red")
     args = ap.parse_args()
 
     riglib.preflight(
@@ -1067,7 +1077,7 @@ def main():
         write_units(args.broker_over_tcp)
         start_units(args.broker_over_tcp)
         say("container")
-        pid, dns = create_container()
+        pid, dns = create_container(args.image_hosts)
         if args.without_rules:
             say("  rules NOT loaded, as asked")
         elif not args.rules_after_start:
@@ -1098,6 +1108,8 @@ def main():
          "expected red"),
         (args.broker_over_tcp, "--broker-over-tcp: the broker's no-TCP and "
                                "other-uid rows are expected red"),
+        (args.image_hosts, "--image-hosts: both hosts rows are expected "
+                           "red"),
     ) if flag]
     rc = riglib.report("; ".join(expected) or None)
     if rc:
