@@ -2855,9 +2855,26 @@ class TestCleartextAuthorisation(unittest.TestCase):
                 self.assertEqual(ups, [])
                 self.assertTrue(got.startswith(b"HTTP/1.1 " + status), got)
 
-    def test_an_ipv6_literal_authority_is_still_read(self):
-        self.assertEqual(host_from_authority("[2001:DB8::1]:80").host,
-                         "[2001:db8::1]")
+    def test_an_ipv6_literal_authority_is_refused(self):
+        for authority in ("[2001:db8::1]", "[2001:DB8::1]:80", "[::1",
+                          "[::ffff:10.0.0.1]"):
+            with self.subTest(authority=authority):
+                with self.assertRaisesRegex(RequestUnreadable,
+                                            "IPv6 literal"):
+                    host_from_authority(authority)
+
+    def test_a_block_of_an_address_holds_for_its_ipv6_mapping(self):
+        """[::ffff:10.0.0.1] is 10.0.0.1, which the block names and the
+        wildcard allow would otherwise decide: 400, never dialled."""
+        policy = make_policy("* 10.0.0.1 * block", "* * * allow",
+                             tls="inspect")
+        for host in (b"[::ffff:10.0.0.1]", b"[::ffff:a00:1]:80"):
+            with self.subTest(host=host):
+                _, got, ups = self._run(
+                    [], b"GET / HTTP/1.1\r\nHost: " + host + b"\r\n\r\n",
+                    [_OK], policy=policy)
+                self.assertEqual(ups, [])
+                self.assertTrue(got.startswith(b"HTTP/1.1 400"), got)
 
     def test_the_port_is_dropped_from_the_host_we_emit(self):
         _, _, ups = self._run(

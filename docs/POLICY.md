@@ -108,7 +108,9 @@ that nest, so the patterns matching one request always rank in a line:
   spelling the resolver reads as an address (`127.1`, `2130706433`,
   `0x7f.0.0.1`, `0177.0.0.1`) is refused, in a rule and in a request,
   since a rule for one spelling would leave the address open by the
-  others.
+  others. No rule names an IPv6 address, and a request whose `Host`
+  is one (`[2001:db8::1]`) is refused: only a wildcard would decide
+  it, and `[::ffff:10.0.0.1]` is the IPv4 address a block names.
 - **path**: exact, or a prefix ending `/*`, which matches the prefix's
   directory and everything under it (`/ben/customs.git/*` matches
   `/ben/customs.git` and `/ben/customs.git/info/refs`, not
@@ -554,7 +556,8 @@ it is not an open network:
   which is what a client sends when it dials an address, is refused with
   the reason `no server name`. On port 80 an IPv4 address in `Host` is
   a name `default` decides, and the inspector dials it. One spelt other
-  than as four decimal numbers is refused ("Patterns").
+  than as four decimal numbers is refused, as is an IPv6 address
+  ("Patterns").
 - **Private destinations are reached.** The inspector dials whatever an
   allowed name resolves to, local network included
   ([DESIGN.md](DESIGN.md), "Private addresses"). A firewall rule on

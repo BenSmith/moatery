@@ -13,7 +13,6 @@ redirect's `Location` are reduced the same way to the one name policy is
 matched against.
 """
 
-import ipaddress
 from typing import NamedTuple
 
 from .inspect_document import (
@@ -100,51 +99,32 @@ class Authority(NamedTuple):
 def host_from_authority(authority, scheme=SCHEME_HTTP):
     """The name and port in an authority, or raise."""
     if authority.startswith("["):
-        end = authority.find("]")
-        if end == -1:
-            raise RequestUnreadable(
-                f"authority {authority!r} opens a bracketed literal and never "
-                "closes it")
-        host, rest = authority[:end + 1], authority[end + 1:]
-        if rest and not rest.startswith(":"):
-            raise RequestUnreadable(
-                f"authority {authority!r} has trailing bytes after its "
-                "bracketed literal")
-        port = rest[1:]
-    elif authority.count(":") > 1:
+        # No rule can name an IPv6 address, so only a wildcard would decide
+        # one, and [::ffff:a.b.c.d] is an IPv4 address a block names.
+        raise RequestUnreadable(
+            f"authority {authority!r} is an IPv6 literal, which no rule "
+            "can name")
+    if authority.count(":") > 1:
         raise RequestUnreadable(
             f"authority {authority!r} has several colons and no brackets, so "
             "where its port begins is a guess")
-    else:
-        host, _, port = authority.partition(":")
+    host, _, port = authority.partition(":")
     host = normalize_hostname(host)
     if not host:
         raise RequestUnreadable(f"authority {authority!r} names no host")
-    if host.startswith("["):
-        # An IPv6 address and nothing else, and no scope id: `%` carries
-        # whatever follows it.
-        try:
-            if "%" in host:
-                raise ValueError(host)
-            ipaddress.IPv6Address(host[1:-1])
-        except ValueError:
-            raise RequestUnreadable(
-                "the authority's bracketed literal is not an IPv6 "
-                "address") from None
-    else:
-        ch = hostname_bad_character(host)
-        if ch is not None:
-            raise RequestUnreadable(
-                f"the authority carries {ch!r}, which no host name is "
-                "spelled with")
-        if hostname_empty_label(host):
-            raise RequestUnreadable(
-                f"authority {authority!r} has an empty label")
-        address = hostname_odd_address(host)
-        if address is not None:
-            raise RequestUnreadable(
-                f"authority {authority!r} is the address {address} spelt "
-                "otherwise, which a rule naming the address would not match")
+    ch = hostname_bad_character(host)
+    if ch is not None:
+        raise RequestUnreadable(
+            f"the authority carries {ch!r}, which no host name is "
+            "spelled with")
+    if hostname_empty_label(host):
+        raise RequestUnreadable(
+            f"authority {authority!r} has an empty label")
+    address = hostname_odd_address(host)
+    if address is not None:
+        raise RequestUnreadable(
+            f"authority {authority!r} is the address {address} spelt "
+            "otherwise, which a rule naming the address would not match")
     # A plane only ever dials its own port, so an authority naming another
     # describes a destination neither end is on.
     if port not in ("", str(scheme.port)):

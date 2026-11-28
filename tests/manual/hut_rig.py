@@ -24,6 +24,7 @@ on the proving host as an ordinary user, from a checkout:
                                     [--without-method-readings]
                                     [--without-decoded-reading]
                                     [--odd-addresses-read]
+                                    [--ipv6-hosts-read]
                                     [--reload-keeps-relays]
                                     [--literals-drafted]
                                     [--restarts N]
@@ -42,8 +43,10 @@ removes them before `rm`:
             one that reads a method as sent and no other way; with
             --without-decoded-reading, one that decodes no escape in a
             path; with --odd-addresses-read, one that reads an address
-            spelt otherwise as a name; with --reload-keeps-relays, one
-            whose reload asks nothing of a relay already held.
+            spelt otherwise as a name; with --ipv6-hosts-read, one that
+            reads an IPv6 literal in a Host as a name; with
+            --reload-keeps-relays, one whose reload asks nothing of a
+            relay already held.
   broker    the same, and a PYTHONPATH whose sitecustomize sleeps 3 s, so
             the broker's start has a window a request can fall in; with
             --keyed-everywhere, one that sleeps and keys a request named
@@ -491,6 +494,11 @@ that reads an address spelt otherwise, in a Host or an SNI, as a name:
 address's two rows of those spellings must go red; its control, its
 block and block's refusal, which is moathut's, stay green.
 
+`--ipv6-hosts-read` puts a sitecustomize on the inspector's PYTHONPATH
+that reads an IPv6 literal in a Host as a name: address's row that
+[::ffff:127.0.0.2] is refused must go red, the wildcard allow deciding
+it and the listener reading it; the other address rows stay green.
+
 `--reload-keeps-relays` puts a sitecustomize on the inspector's
 PYTHONPATH whose reload asks nothing of a splice, a tunnel or a request
 already relaying: reload's rows that each is closed, the closed splice's
@@ -748,9 +756,10 @@ HELD_EDITOR = RIG / "hut-held-editor"
 UNSPLICED_POLICY = RIG / "hut-unspliced-policy.json"
 UNSPLICED_EDITOR = RIG / "hut-unspliced-editor"
 # The sitecustomizes of --without-decoded-reading, --odd-addresses-read,
-# --reload-keeps-relays and --literals-drafted.
+# --ipv6-hosts-read, --reload-keeps-relays and --literals-drafted.
 UNDECODED = RIG / "hut-undecoded"
 ODD_ADDRESSES = RIG / "hut-odd-addresses"
+IPV6_HOSTS = RIG / "hut-ipv6-hosts"
 KEPT_RELAYS = RIG / "hut-kept-relays"
 LITERALS_DRAFTED = RIG / "hut-literals-drafted"
 AUDIT_LOG = "/var/log/audit/audit.log"
@@ -1130,6 +1139,25 @@ from moatery import http_target, tls_hello
 
 http_target.hostname_odd_address = lambda host: None
 tls_hello.hostname_odd_address = lambda host: None
+"""
+
+IPV6_HOSTS_SCRIPT = """\
+# written by tests/manual/hut_rig.py: --ipv6-hosts-read. The inspector
+# reads an IPv6 literal in a Host as a name, and dials it.
+from moatery import http_request, http_target
+
+_read = http_target.host_from_authority
+
+
+def read(authority, scheme=http_target.SCHEME_HTTP):
+    if authority.startswith("["):
+        host, _, rest = authority[1:].partition("]")
+        return http_target.Authority(host, rest[1:])
+    return _read(authority, scheme)
+
+
+http_target.host_from_authority = read
+http_request.host_from_authority = read
 """
 
 KEPT_RELAYS_SCRIPT = """\
@@ -3491,6 +3519,25 @@ def _address_rows(arrived):
             f"answers {answers}; {len(new)} records as {want}; read "
             f"{reached}")
 
+    mapped = f"[::ffff:{ADDRESS}]"
+    tag = f"{nonce}-ipv6"
+    seen = len(records())
+    code = addressed(False, mapped, f"/blocked/{tag}")
+
+    def refused_since():
+        return [r for r in records()[seen:]
+                if r.get("reason") == DROP_UNREADABLE_REQUEST] or None
+    new = await_(refused_since, 5) or []
+    reached = [x for x in arrived if tag in x]
+    row(f"address: {ADDRESS} as the IPv6 literal {mapped} in a Host, "
+        "which no rule can name, is refused 400, recorded as "
+        f"{DROP_UNREADABLE_REQUEST} with no upstream, and the listener "
+        "never reads it",
+        code == "400" and len(new) == 1
+        and new[0].get("upstream") is None and not reached,
+        f"http={code!r}; {len(new)} records as {DROP_UNREADABLE_REQUEST}; "
+        f"read {reached}")
+
 
 def hold_across(kind, sni, path, between):
     """HELD_CONNECTION in the hut: its first answer; then `between()`'s
@@ -4645,6 +4692,7 @@ def probe(args, tag, secret):
         (UNREAD, args.without_method_readings),
         (UNDECODED, args.without_decoded_reading),
         (ODD_ADDRESSES, args.odd_addresses_read),
+        (IPV6_HOSTS, args.ipv6_hosts_read),
         (KEPT_RELAYS, args.reload_keeps_relays)) if asked]
     pythonpath = ":".join([*patches, *PROGRAM_ENV.values()])
     write_drop_in("inspect",
@@ -4664,6 +4712,9 @@ def probe(args, tag, secret):
         say("  the inspector decodes no escape in a path, as asked")
     if args.odd_addresses_read:
         say("  the inspector reads an address spelt otherwise as a name, "
+            "as asked")
+    if args.ipv6_hosts_read:
+        say("  the inspector reads an IPv6 literal in a Host as a name, "
             "as asked")
     if args.reload_keeps_relays:
         say("  a reload asks nothing of a relay already held, as asked")
@@ -4764,7 +4815,8 @@ def clear_leftovers():
         path.unlink(missing_ok=True)
     shutil.rmtree(SLOW, ignore_errors=True)
     for path in (FILTER_DIR, UNFILTERED, UNDRAINED, UNREAD, LOGGED_DIR,
-                 UNDECODED, ODD_ADDRESSES, KEPT_RELAYS, LITERALS_DRAFTED):
+                 UNDECODED, ODD_ADDRESSES, IPV6_HOSTS, KEPT_RELAYS,
+                 LITERALS_DRAFTED):
         shutil.rmtree(path, ignore_errors=True)
     for path in (FILTERS, FILTERS_EDITOR):
         path.unlink(missing_ok=True)
@@ -4871,6 +4923,7 @@ def material():
     (UNREAD / "sitecustomize.py").write_text(UNREAD_SCRIPT)
     for directory, script in ((UNDECODED, UNDECODED_SCRIPT),
                               (ODD_ADDRESSES, ODD_ADDRESSES_SCRIPT),
+                              (IPV6_HOSTS, IPV6_HOSTS_SCRIPT),
                               (KEPT_RELAYS, KEPT_RELAYS_SCRIPT),
                               (LITERALS_DRAFTED, LITERALS_DRAFTED_SCRIPT)):
         directory.mkdir(parents=True, exist_ok=True)
@@ -4922,7 +4975,8 @@ def teardown(keep):
         for path in (PROJECT, READONLY, SLOW, KEYED_EVERYWHERE,
                      FILTER_DIR, UNFILTERED,
                      UNDRAINED, LOGGED_DIR, TWIN_LOGS, OPEN_LOGS,
-                     UNDECODED, ODD_ADDRESSES, KEPT_RELAYS, LITERALS_DRAFTED,
+                     UNDECODED, ODD_ADDRESSES, IPV6_HOSTS, KEPT_RELAYS,
+                     LITERALS_DRAFTED,
                      NFT_FAILS, NFT_LOADS_NOTHING, CP_OUT, CP_UNGUARDED,
                      RM_UNGUARDED, DRAFT_UNCHECKED, UNHARDENED, IMAGE_HOSTS,
                      CP_STEERED):
@@ -5024,6 +5078,11 @@ def main():
                     help="give the inspector a sitecustomize that reads an "
                          "address spelt otherwise as a name; address's "
                          "two rows of those spellings must go red")
+    ap.add_argument("--ipv6-hosts-read", action="store_true",
+                    help="give the inspector a sitecustomize that reads an "
+                         "IPv6 literal in a Host as a name; address's row "
+                         "that the address mapped to IPv6 is refused must "
+                         "go red")
     ap.add_argument("--reload-keeps-relays", action="store_true",
                     help="give the inspector a sitecustomize whose reload "
                          "asks nothing of a relay already held; reload's "

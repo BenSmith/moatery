@@ -378,6 +378,7 @@ python3 tests/manual/hut_rig.py --undrained         # must go red
 python3 tests/manual/hut_rig.py --keyed-everywhere  # must go red
 python3 tests/manual/hut_rig.py --without-decoded-reading  # must go red
 python3 tests/manual/hut_rig.py --odd-addresses-read  # must go red
+python3 tests/manual/hut_rig.py --ipv6-hosts-read   # must go red
 python3 tests/manual/hut_rig.py --reload-keeps-relays  # must go red
 python3 tests/manual/hut_rig.py --literals-drafted  # must go red
 python3 tests/manual/hut_rig.py --unhardened        # must go red
@@ -435,6 +436,8 @@ The break flags change the fixture so:
   path;
 - `--odd-addresses-read`: the inspector reads an address spelt
   otherwise, in a Host or an SNI, as a name;
+- `--ipv6-hosts-read`: the inspector reads an IPv6 literal in a Host
+  as a name, and dials it;
 - `--reload-keeps-relays`: the inspector's reload asks nothing of a
   splice, a tunnel or a request already relaying;
 - `--literals-drafted`: the `rules` of a PUT holding a `*` drafts it as
@@ -566,7 +569,9 @@ sent after it.
   is refused by its rule; the address spelt `127.2`, `2130706434`,
   `0x7f.0.0.2` or `0177.0.0.2` is refused 400 as a Host and at the
   ClientHello as an SNI, recorded with no upstream, and the listener
-  reads none of them. `block` refuses the host `127.2`.
+  reads none of them. As the IPv6 literal `[::ffff:127.0.0.2]` in a
+  Host, which no rule can name, it is refused 400 the same.
+  `block` refuses the host `127.2`.
 - **reload.** Under a policy splicing `localhost` and allowing the
   provider unbrokered, as a tunnel needs: a splice and a tunnel past a
   101, each held across a reload that still allows it, carry on; held
