@@ -83,8 +83,8 @@ def build_parser():
     p = sub.add_parser("log", help="follow a hut's record")
     p.add_argument("name")
     p.add_argument("--json", action="store_true",
-                   help="print each record line as the inspector wrote "
-                        "it, or --refused's findings, as JSON")
+                   help="print each record line's object, or "
+                        "--refused's findings, as JSON")
     p.add_argument("--refused", action="store_true",
                    help="instead, what the record holds that the hut's "
                         "policy still blocks, and the names asked for "

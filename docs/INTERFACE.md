@@ -179,7 +179,7 @@ rules[].default             true for the default
 listed                      a rule whose host is not * names it
 reads_https                 its requests over https are read
 may_allow                   a request to it could be allowed
-tls.connection              terminated, spliced or closed after its ClientHello
+tls.connection              what its ClientHello leads to: terminated, spliced or closed
 tls.by                      the rule deciding every request to it, null where they are decided one by one
 credential                  null, or the credential its keyed rules name
 credential.id
@@ -225,9 +225,9 @@ huts[].unprotected          its namespace has no moatery rules
 
 ## moathut log --json
 
-`moathut log NAME --json` prints each record line as the inspector wrote
-it ([LOGGING.md](LOGGING.md), "The record"). With `--refused` it prints
-one object:
+`moathut log NAME --json` prints each record line's object as JSON, one
+to a line, its keys those the inspector wrote ([LOGGING.md](LOGGING.md),
+"The record"). With `--refused` it prints one object:
 
 ```
 refused[].count
