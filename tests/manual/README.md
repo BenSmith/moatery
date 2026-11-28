@@ -351,7 +351,8 @@ another port at the answered address times out. The counters.
 ## hut_rig.py — a moathut hut, through its command line
 
 `docs/MOATHUT.md`: `moathut credential add`, `create`, `enter`, `cp`,
-`log`, `allow`, `network-policy`, `request-filters`, `stop` and `rm`,
+`log`, `explain`, `allow`, `block`, `rules`, `network-policy`,
+`request-filters`, `stop` and `rm`,
 the hut's units run by the user's manager and quadlet, the namespace its
 netns unit holds, the netns placement's rules and listeners in it, the
 hut's broker and its request filter.
@@ -371,6 +372,7 @@ python3 tests/manual/hut_rig.py --without-autostart  # must go red
 python3 tests/manual/hut_rig.py --uninspected-ruled  # must go red
 python3 tests/manual/hut_rig.py --cp-unguarded      # must go red
 python3 tests/manual/hut_rig.py --rm-unguarded      # must go red
+python3 tests/manual/hut_rig.py --draft-unchecked   # must go red
 python3 tests/manual/hut_rig.py --unfiltered        # must go red
 python3 tests/manual/hut_rig.py --undrained         # must go red
 python3 tests/manual/hut_rig.py --keyed-everywhere  # must go red
@@ -413,6 +415,8 @@ The break flags change the fixture so:
   side;
 - `--rm-unguarded`: `rm` and the `enter` that races it run without
   `rm`'s lock, second stop and letting go;
+- `--draft-unchecked`: the `rules` an `allow` races puts its draft in
+  place with no check that the hut is as the draft was made from;
 - `--unhardened`: the listeners' and the broker's units are written
   with none of their hardening;
 - `--image-hosts`: the inspected pod is given the image's hosts file,
@@ -510,6 +514,8 @@ apart, long enough for an `allow` to land in it.
   and that the unlisted host is not admitted, and the inspector does
   the same; with the policy changed on disk and not reloaded, it says
   the inspector holds another, and once restored, nothing of it.
+  `--json` decides the PUT and the GET as the inspector does, and with
+  the policy changed on disk its `inspector_differs` names the policy.
 - **loop.** `log --refused` counts the unlisted host's 403s and names it
   among the responder's unlisted names; `allow` lists it and reloads
   the listeners, restarting nothing, and the inspector's status file
@@ -525,6 +531,12 @@ apart, long enough for an `allow` to land in it.
   inspector killed is started again, and nothing else is; stopped, the
   workload runs on, and `enter` starts it again. `log` follows a
   request just made, and SIGINT ends it with status 0 and no traceback.
+- **rules.** At a terminal, a refused PUT is a block line in the draft;
+  made an allow, it is replayed over the record, written on yes with
+  the listeners reloaded, and the PUT then reaches the stub. An `allow`
+  made while `rules` asks returns, and the yes then writes nothing and
+  says the policy changed: the `allow`'s rule stands, and the PUT the
+  draft named is still refused.
 - **record.** The rotation's timer is active with the pod and its run
   exited 0; the record padded past 32 MiB is moved aside by the
   manager's run of the rotation, and the next request's line is in a
