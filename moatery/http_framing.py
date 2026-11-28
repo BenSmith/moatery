@@ -586,12 +586,13 @@ def status_phrase(status):
         return ""
 
 
-def http_response(status, reason, *, close):
+def http_response(status, reason, *, close, head_only=False):
     """One refusal of ours, as an origin would write it: the status line,
     a `Date`, and the reason phrase as the whole body.
 
     A 204 or 205 has no body, and a 204 no `Content-Length` (RFC 9110
-    §8.6, §15.3.6).
+    §8.6, §15.3.6). An answer to HEAD keeps the body's headers and leaves
+    the body out.
     """
     body = f"{reason}\n".encode() if reason and status not in (
         204, 205) else b""
@@ -603,7 +604,7 @@ def http_response(status, reason, *, close):
             f"{kind}{length}"
             f"Connection: {'close' if close else 'keep-alive'}\r\n"
             "\r\n")
-    return head.encode("ascii") + body
+    return head.encode("ascii") + (b"" if head_only else body)
 
 
 def drain(client, framing):
@@ -619,13 +620,14 @@ def drain(client, framing):
     return True
 
 
-def send_response(conn, status, reason, *, close):
+def send_response(conn, status, reason, *, close, head_only=False):
     """Write one refusal to the guest, and nothing about why.
 
     The body is the status phrase: a sentence of ours would tell the guest
     its egress is mediated. `Date` is there because every origin sends one.
     """
     try:
-        conn.sendall(http_response(status, reason, close=close))
+        conn.sendall(http_response(status, reason, close=close,
+                                   head_only=head_only))
     except OSError:
         pass

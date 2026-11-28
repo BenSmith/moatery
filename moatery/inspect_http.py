@@ -252,18 +252,21 @@ def _serve_filtered(insp, client, conn, where, upstreams, rec, req, policy,
     except RequestUnreadable as exc:
         insp.drop(where, DROP_UNREADABLE_REQUEST, exc, host=req.host,
                   rec=rec, answered=400)
-        send_response(conn, 400, "Bad Request", close=True)
+        send_response(conn, 400, "Bad Request", close=True,
+                      head_only=req.method == "HEAD")
         return False
     except BodyTooLarge as exc:
         # The rest of the body is unread, so the connection ends here.
         insp.drop(where, DROP_NOT_FILTERABLE, exc, host=req.host, rec=rec,
                   answered=413)
-        send_response(conn, 413, "Content Too Large", close=True)
+        send_response(conn, 413, "Content Too Large", close=True,
+                      head_only=req.method == "HEAD")
         return False
     except BudgetSpent as exc:
         insp.drop(where, DROP_FILTER_UNAVAILABLE, exc, host=req.host,
                   rec=rec, answered=503, budget="spent")
-        send_response(conn, 503, "Service Unavailable", close=True)
+        send_response(conn, 503, "Service Unavailable", close=True,
+                      head_only=req.method == "HEAD")
         return False
     outcome = run_filter(
         run, body, filter_env(where.cid, where.seq, req, len(body)),
@@ -399,13 +402,15 @@ def _forward(insp, client, conn, where, upstreams, rec, req, policy,
         # has already gone up.
         insp.drop(where, DROP_CLIENT_CERT, exc, host=req.host, rec=rec,
                   answered=502)
-        send_response(conn, 502, "Bad Gateway", close=True)
+        send_response(conn, 502, "Bad Gateway", close=True,
+                      head_only=req.method == "HEAD")
         return False
     except _HeadRefused as exc:
         # Nothing of the answer has reached the guest, so it can be told.
         insp.drop(where, DROP_RELAY_FAILED, exc, host=req.host, rec=rec,
                   answered=502)
-        send_response(conn, 502, "Bad Gateway", close=True)
+        send_response(conn, 502, "Bad Gateway", close=True,
+                      head_only=req.method == "HEAD")
         return False
     except (RequestUnreadable, OSError) as exc:
         # Overwrites the `forward` set above. `status` survives if a head
@@ -568,7 +573,8 @@ def _answer_read(conn, req, status, reason):
     """Answer a request whose body has been read whole. True if the
     connection lives: there is nothing left of it to drain."""
     keep = not req.wants_close
-    send_response(conn, status, reason, close=not keep)
+    send_response(conn, status, reason, close=not keep,
+                  head_only=req.method == "HEAD")
     return keep
 
 
@@ -582,7 +588,8 @@ def _spliced_since(insp, client, conn, where, rec, req, decision):
               host=req.host, rec=rec, answered=421, method=req.method)
     if not req.expects_continue:
         drain(client, req.framing)
-    send_response(conn, 421, "Misdirected Request", close=True)
+    send_response(conn, 421, "Misdirected Request", close=True,
+                  head_only=req.method == "HEAD")
     return False
 
 
@@ -599,5 +606,6 @@ def _refuse(client, conn, req, status, reason):
         keep = False
     else:
         keep = drain(client, req.framing) and not req.wants_close
-    send_response(conn, status, reason, close=not keep)
+    send_response(conn, status, reason, close=not keep,
+                  head_only=req.method == "HEAD")
     return keep

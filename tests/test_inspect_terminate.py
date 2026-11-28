@@ -1245,7 +1245,8 @@ class TestARuleDecidesBeforeAnythingIsSent(TerminationCase):
             request=b"HEAD /admin/x HTTP/1.1\r\nHost: localhost\r\n"
                     b"Connection: close\r\n\r\n")
         self.assertIsNone(error)
-        assert_bare_refusal(self, response, 403, "Forbidden")
+        assert_bare_refusal(self, response, 403, "Forbidden",
+                            to_head=True)
         self.assertEqual(origin.requests, [],
                          "a HEAD a GET rule blocks reached the origin")
         self.assertIn('rule_split="GET localhost /admin/*"', out.getvalue())

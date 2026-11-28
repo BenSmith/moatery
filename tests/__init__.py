@@ -95,12 +95,14 @@ def script_env(**overrides):
     return env
 
 
-def assert_bare_refusal(case, response, status, phrase):
+def assert_bare_refusal(case, response, status, phrase, *,
+                        to_head=False):
     """`response` is one refusal of ours that says nothing about us.
 
     Checked field by field against what an origin's own refusal looks like:
     the status line, a `Date`, no `Server`, and the reason phrase as the whole
     body. Anything more in the body is a sentence of ours reaching the guest.
+    An answer to HEAD (`to_head`) has no body.
     """
     head, sep, body = response.partition(b"\r\n\r\n")
     case.assertTrue(sep, f"no complete head in {response!r}")
@@ -109,7 +111,7 @@ def assert_bare_refusal(case, response, status, phrase):
     names = {line.split(b":", 1)[0].strip().lower() for line in lines[1:]}
     case.assertIn(b"date", names)
     case.assertNotIn(b"server", names)
-    case.assertEqual(body, f"{phrase}\n".encode())
+    case.assertEqual(body, b"" if to_head else f"{phrase}\n".encode())
 
 
 @contextlib.contextmanager

@@ -3231,6 +3231,20 @@ class TestCleartextPerRequest(unittest.TestCase):
         self.assertIn(b"200 OK", got)
         self.assertIn(b"403 Forbidden", got)
 
+    def test_a_refused_head_gets_no_body_on_a_kept_connection(self):
+        """A HEAD answer carries no body, whatever its Content-Length says.
+        A refusal that sent one would be read by the guest as the start of
+        its next response."""
+        _, got, _ = self._run(
+            ["a.example"],
+            b"HEAD /one HTTP/1.1\r\nHost: denied.example\r\n\r\n"
+            b"GET /two HTTP/1.1\r\nHost: a.example\r\n\r\n",
+            [_OK])
+        refusal, rest = got.split(b"\r\n\r\n", 1)
+        self.assertIn(b"403 Forbidden", refusal)
+        self.assertIn(b"Content-Length: 10", refusal)
+        self.assertTrue(rest.startswith(b"HTTP/1.1 200"), rest[:40])
+
     def test_an_http_10_request_never_reuses_its_upstream(self):
         """rebuild_request tells the origin `Connection: close` for an
         HTTP/1.0 request -- deliberately, because speaking 1.1 upstream on a
