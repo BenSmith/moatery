@@ -140,13 +140,22 @@ class TestPublishedStatusPaths(unittest.TestCase):
 
 
 def _assert_paths(case, doc, paths):
+    """Each path is in `doc`; a key ending `[]` is a list, the path going
+    on into its first element."""
     for path in paths:
         with case.subTest(path=".".join(path)):
             cur = doc
             for key in path:
-                case.assertIsInstance(cur, dict)
-                case.assertIn(key, cur)
-                cur = cur[key]
+                listed = key.endswith("[]")
+                key = key.removesuffix("[]")
+                if key:
+                    case.assertIsInstance(cur, dict)
+                    case.assertIn(key, cur)
+                    cur = cur[key]
+                if listed:
+                    case.assertIsInstance(cur, list)
+                    case.assertTrue(cur)
+                    cur = cur[0]
 
 
 class TestPublishedResolverStatusPaths(unittest.TestCase):

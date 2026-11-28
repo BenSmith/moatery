@@ -116,10 +116,10 @@ _moathut() {
                 return
             fi ;;
         log)
-            options="--refused"
+            options="--refused --json"
             ((n == 0)) && names=$(_moathut_huts) ;;
         explain)
-            options="--method --path --override"
+            options="--method --path --override --json"
             ((n == 0)) && names=$(_moathut_huts) ;;
         allow)
             options="--method --path --credential"
@@ -135,6 +135,8 @@ _moathut() {
         ptyxis)
             options="--remove"
             ((n == 0)) && names=$(_moathut_huts) ;;
+        ls)
+            options="--json" ;;
         credential)
             case ${pos[1]} in
                 "") names="add ls rm" ;;

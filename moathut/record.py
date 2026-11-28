@@ -124,10 +124,11 @@ def format_line(doc):
     return text
 
 
-def follow(path, write, *, last=20, pause=time.sleep, interval=0.5):
+def follow(path, write, *, last=20, pause=time.sleep, interval=0.5,
+           fmt=format_line):
     """Write the record's last lines, then each line as it is written,
-    until interrupted. A record rotated away is followed into the new
-    one from its start."""
+    until interrupted, each through `fmt`. A record rotated away is
+    followed into the new one from its start."""
     handle, inode, partial, first = None, None, b"", True
     try:
         while True:
@@ -141,7 +142,7 @@ def follow(path, write, *, last=20, pause=time.sleep, interval=0.5):
                 inode, partial = os.fstat(handle.fileno()).st_ino, b""
                 if first:
                     for doc in _tail(handle, last):
-                        write(format_line(doc))
+                        write(fmt(doc))
                     first = False
             chunk = handle.read()
             if chunk:
@@ -149,7 +150,7 @@ def follow(path, write, *, last=20, pause=time.sleep, interval=0.5):
                 for raw in complete:
                     doc = _parse(raw)
                     if doc is not None:
-                        write(format_line(doc))
+                        write(fmt(doc))
                 continue
             try:
                 now = os.stat(path)
@@ -181,8 +182,8 @@ def _tail(handle, count):
 def refusals(docs, policy):
     """(count, host, reason, request) for each refusal in the record that
     the policy would still make, the most frequent first. `request` is
-    the method and path of a request a rule blocked, and its overrides,
-    and empty for every other reason. A line naming `rule_split` is a
+    (method, path, overrides) of a request a rule blocked, and () for
+    every other reason. A line naming `rule_split` is a
     split, whatever its reason says. A rule's block is asked of the
     policy on disk again: a request by `decide`, a connection blocked at
     its ClientHello by `sole`, or by `may_allow` where its requests are
@@ -193,7 +194,7 @@ def refusals(docs, policy):
             continue
         host, reason = doc.get("host"), doc.get("reason") or "-"
         method, path = doc.get("method"), doc.get("path")
-        request = ""
+        request = ()
         if reason in _DECIDED or doc.get("rule_split"):
             if not host:
                 continue
@@ -201,8 +202,7 @@ def refusals(docs, policy):
                 named = overrides(doc)
                 if not policy.decide(method, host, path, named).blocked:
                     continue
-                request = f"{method} {path}" + (
-                    f" override={','.join(named)}" if named else "")
+                request = (method, path, named)
             else:
                 sole = policy.sole(host)
                 if sole is None:

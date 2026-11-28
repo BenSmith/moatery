@@ -5,8 +5,9 @@ What moatery keeps stable for a program built on it: one that runs
 `moat-resolve`, imports the names below (to write a policy the
 inspector will accept, say, or to lay out a CA where the inspector
 looks for it) and reads the inspector's and the responder's status
-files into its own metrics. `tests/test_interface.py` holds the three
-lists to the code.
+files into its own metrics, or reads moathut's JSON.
+`tests/test_interface.py` and `tests/test_hut.py` hold the lists to the
+code.
 
 ## Imported names
 
@@ -155,3 +156,86 @@ written_at                  when the file was written
 
 `--static PATH` is a JSON object of name to a list of address strings,
 read once at start, and refused whole, at start, over anything else.
+
+## moathut explain --json
+
+`moathut explain NAME HOST --json` prints one object, the report's
+answers; a `[]` path is each element of a list. `request` is null unless
+`--method`, `--path` or `--override` is given, and `request.decision`
+null when the request is `refused` unparsed. A rule is named as the
+record names it (`rule`), and `rules[].name` is the key `tls.by`,
+`readings[].rules` and `decision.rule` are looked up by.
+
+```
+host                        the name, normalised
+rules[].name                each rule matching it, most specific first, then the default
+rules[].method
+rules[].host
+rules[].path
+rules[].action              allow, block or splice
+rules[].status              a block's status, else null
+rules[].credential          a keyed allow's credential, else null
+rules[].default             true for the default
+listed                      a rule whose host is not * names it
+reads_https                 its requests over https are read
+may_allow                   a request to it could be allowed
+tls.connection              terminated, spliced or closed after its ClientHello
+tls.by                      the rule deciding every request to it, null where they are decided one by one
+credential                  null, or the credential its keyed rules name
+credential.id
+credential.error            why the broker cannot attach it, else null
+filter                      null, or the request filter its bodies go through
+filter.run
+internal_expected           the policy's internal_expected patterns naming it
+inspector_differs           of policy and request_filters, those whose digest the running inspector differs in
+request
+request.method
+request.path
+request.overrides
+request.refused             why the request cannot be parsed, else null
+request.readings[].method   each reading decide asks of
+request.readings[].path
+request.readings[].loose
+request.readings[].note     get_not_consulted, head_outranked or null
+request.readings[].rules    the matching rules' names, most specific first
+request.readings[].decides  the first of them, else null
+request.decision            for http, and for https where reads_https
+request.decision.action     allow, block, or splice: forwarded over http
+request.decision.status
+request.decision.reason     a block's drop reason
+request.decision.rule       the rule deciding the request as sent
+request.decision.rule_split another deciding another reading, else null
+request.decision.credential
+request.decision.keyed
+```
+
+## moathut ls --json
+
+`moathut ls --json` prints one object, a hut to an element of `huts`:
+
+```
+huts[].name
+huts[].state                its unit's state, as systemctl says it
+huts[].image
+huts[].seccomp              its profile's name, null for its own
+huts[].autostart
+huts[].inspected            false for network-policy none
+huts[].unprotected          its namespace has no moatery rules
+```
+
+## moathut log --json
+
+`moathut log NAME --json` prints each record line as the inspector wrote
+it ([LOGGING.md](LOGGING.md), "The record"). With `--refused` it prints
+one object:
+
+```
+refused[].count
+refused[].host              null where the line names none
+refused[].reason
+refused[].method            a request a rule blocked, else null
+refused[].path
+refused[].overrides
+unlisted[].count
+unlisted[].name             a name asked for that no rule names
+```

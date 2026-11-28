@@ -34,7 +34,7 @@ from . import rules as hut_rules
 from .archive import ArchiveRefused
 from .credentials import CredentialError, brokering, describe
 from .document import RuleRefused
-from .explain import report
+from .explain import document as explain_document, report
 from .mounts import MountRefused, parse_mount, refuse
 from .netns import (NetnsError, connect, exec_with_pid, load_rules, make,
                     netns_id, pod_pid, release, rules_loaded)
@@ -1000,25 +1000,42 @@ def _unprotected(hut, runner):
     return not rules_loaded(pid, runner)
 
 
-def ls(*, dirs, runner=run):
-    rows = []
+def _listed(dirs, runner):
+    """(hut, settings, its unit's state, whether it is unprotected) for
+    each hut."""
     for hut, settings in _huts(dirs):
         state = runner(["systemctl", "--user", "is-active", hut.service],
                        check=False).stdout.strip() or "unknown"
-        rows.append((hut.name, state, settings.image)
-                    + ((f"seccomp:{settings.seccomp or 'own'}",)
-                       if settings.seccomp != seccomp.DEFAULT else ())
-                    + (("autostart",) if settings.autostart else ())
-                    + (() if settings.inspected
-                       else (f"network-policy:{NO_POLICY}",))
-                    + (("unprotected",) if settings.inspected
-                       and _unprotected(hut, runner) else ()))
-    return rows
+        yield (hut, settings, state,
+               settings.inspected and _unprotected(hut, runner))
 
 
-def log(name, *, dirs, write=print, pause=time.sleep):
+def ls(*, dirs, runner=run):
+    return [(hut.name, state, settings.image)
+            + ((f"seccomp:{settings.seccomp or 'own'}",)
+               if settings.seccomp != seccomp.DEFAULT else ())
+            + (("autostart",) if settings.autostart else ())
+            + (() if settings.inspected
+               else (f"network-policy:{NO_POLICY}",))
+            + (("unprotected",) if unprotected else ())
+            for hut, settings, state, unprotected in _listed(dirs, runner)]
+
+
+def ls_document(*, dirs, runner=run):
+    """What `ls` says, as a JSON object. `seccomp` is null for the hut's
+    own profile."""
+    return {"huts": [
+        {"name": hut.name, "state": state, "image": settings.image,
+         "seccomp": settings.seccomp or None,
+         "autostart": settings.autostart, "inspected": settings.inspected,
+         "unprotected": unprotected}
+        for hut, settings, state, unprotected in _listed(dirs, runner)]}
+
+
+def log(name, *, dirs, write=print, pause=time.sleep,
+        fmt=record.format_line):
     hut, _settings = _inspected(name, dirs)
-    record.follow(hut.record, write, pause=pause)
+    record.follow(hut.record, write, pause=pause, fmt=fmt)
 
 
 def refused(name, *, dirs):
@@ -1032,11 +1049,25 @@ def refused(name, *, dirs):
             record.unlisted(hut.resolve_status, policy))
 
 
+def refused_document(rows, names):
+    """What `refused` found, as a JSON object; null where the record
+    names no host or reason."""
+    return {
+        "refused": [{"count": n,
+                     "host": None if host == "-" else host,
+                     "reason": None if reason == "-" else reason,
+                     "method": request[0] if request else None,
+                     "path": request[1] if request else None,
+                     "overrides": list(request[2]) if request else []}
+                    for n, host, reason, request in rows],
+        "unlisted": [{"count": n, "name": name} for n, name in names]}
+
+
 def explain(name, host, *, method=None, path=None, overrides=(), dirs,
-            runner=run):
+            runner=run, as_json=False):
     """What the hut's policy and request filters do with HOST, and with a
-    request to it if `method`, `path` or `overrides` is given, as
-    lines."""
+    request to it if `method`, `path` or `overrides` is given, as lines,
+    or as `explain.document` says it with `as_json`."""
     hut, _settings = _inspected(name, dirs)
     policy = _policy(hut.policy)
     if hut.request_filters.exists():
@@ -1064,8 +1095,7 @@ def explain(name, host, *, method=None, path=None, overrides=(), dirs,
             credentials.read(dirs, credential)
         except CredentialError as exc:
             credential_error = str(exc)
-    lines = report(policy, host, method, path, overrides=tuple(overrides),
-                   credential_error=credential_error)
+    older = []
     # What is on disk is what a running inspector holds once it reloads.
     if _state(hut.inspect_service, runner) == "active":
         try:
@@ -1075,14 +1105,21 @@ def explain(name, host, *, method=None, path=None, overrides=(), dirs,
         if isinstance(status, dict):
             older = [what for what, key, digest in (
                 ("policy", INSPECT_DIGEST_KEY, policy.digest),
-                ("request filters", REQUEST_FILTERS_DIGEST_KEY,
+                ("request_filters", REQUEST_FILTERS_DIGEST_KEY,
                  policy.request_filters.digest))
                 if key in status and status[key] != digest]
-            if older:
-                lines.append(f"  inspector   holds other "
-                             f"{' and '.join(older)} than the hut's on "
-                             "disk, which this reads; it enforces these "
-                             "once it reloads")
+    if as_json:
+        return explain_document(policy, host, method, path,
+                                overrides=tuple(overrides),
+                                credential_error=credential_error) | {
+            "inspector_differs": older}
+    lines = report(policy, host, method, path, overrides=tuple(overrides),
+                   credential_error=credential_error)
+    if older:
+        said = " and ".join(w.replace("_", " ") for w in older)
+        lines.append(f"  inspector   holds other {said} than the hut's on "
+                     "disk, which this reads; it enforces these once it "
+                     "reloads")
     return lines
 
 

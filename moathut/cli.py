@@ -2,6 +2,7 @@
 
 import argparse
 import getpass
+import json
 import os
 import signal
 import sys
@@ -10,9 +11,10 @@ from pathlib import Path
 from .commands import (DEFAULT_IMAGE, DEFAULT_LIBEXEC, HutError, allow,
                        block, cp, create, credential_add, credential_ls,
                        credential_rm, edit_policy, edit_request_filters,
-                       enter, explain, log, ls, ptyxis_add, ptyxis_remove,
-                       refused, rm, rules, stop, unit_exec, unit_netns,
-                       unit_rotate, unit_sudoers)
+                       enter, explain, log, ls, ls_document, ptyxis_add,
+                       ptyxis_remove, refused, refused_document, rm,
+                       rules, stop, unit_exec, unit_netns, unit_rotate,
+                       unit_sudoers)
 from .netns import NetnsError
 from .paths import user_dirs
 from .process import CommandFailed
@@ -80,6 +82,9 @@ def build_parser():
     p.add_argument("destination", metavar="DEST")
     p = sub.add_parser("log", help="follow a hut's record")
     p.add_argument("name")
+    p.add_argument("--json", action="store_true",
+                   help="print each record line as the inspector wrote "
+                        "it, or --refused's findings, as JSON")
     p.add_argument("--refused", action="store_true",
                    help="instead, what the record holds that the hut's "
                         "policy still blocks, and the names asked for "
@@ -96,6 +101,8 @@ def build_parser():
                    metavar="METHOD",
                    help="judge a request whose method override header "
                         "names METHOD; repeatable")
+    p.add_argument("--json", action="store_true",
+                   help="print the answer as JSON")
     p = sub.add_parser("allow", help="write an allow rule for a host, or a "
                                      "method or path on it; its listeners "
                                      "reload")
@@ -149,7 +156,9 @@ def build_parser():
     p.add_argument("--home", action="store_true",
                    help="remove its home too, or the home a hut removed "
                         "without --home left")
-    sub.add_parser("ls", help="list the huts")
+    p = sub.add_parser("ls", help="list the huts")
+    p.add_argument("--json", action="store_true",
+                   help="print the huts as JSON")
     p = sub.add_parser("ptyxis", help="a Ptyxis profile that opens the hut "
                                       "with moathut enter")
     p.add_argument("name")
@@ -264,8 +273,12 @@ def print_refused(name, rows, names):
         width = max(len(host) for _n, host, _reason, _req in rows)
         print("refused, and refused by the policy now:")
         for n, host, reason, request in rows:
-            print(f"  {n:>6}  {host:<{width}}  "
-                  + (f"{request}  " if request else "") + f"({reason})")
+            said = ""
+            if request:
+                method, path, named = request
+                said = f"{method} {path}" + (
+                    f" override={','.join(named)}" if named else "") + "  "
+            print(f"  {n:>6}  {host:<{width}}  {said}({reason})")
     if names:
         print("names asked for that no rule names:")
         for n, host in names:
@@ -304,18 +317,23 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
     elif args.command == "cp":
         cp(args.source, args.destination, dirs=dirs)
     elif args.command == "log" and args.refused:
-        print_refused(args.name, *refused(args.name, dirs=dirs))
+        found = refused(args.name, dirs=dirs)
+        if args.json:
+            print(json.dumps(refused_document(*found), indent=2))
+        else:
+            print_refused(args.name, *found)
     elif args.command == "log":
         try:
             log(args.name, dirs=dirs,
-                write=lambda line: print(line, flush=True))
+                write=lambda line: print(line, flush=True),
+                **({"fmt": json.dumps} if args.json else {}))
         except KeyboardInterrupt:
             pass
     elif args.command == "explain":
-        for line in explain(args.name, args.host, method=args.method,
-                            path=args.path, overrides=args.override,
-                            dirs=dirs):
-            print(line)
+        said = explain(args.name, args.host, method=args.method,
+                       path=args.path, overrides=args.override, dirs=dirs,
+                       as_json=args.json)
+        print(json.dumps(said, indent=2) if args.json else "\n".join(said))
     elif args.command == "allow":
         _applied(args.name, f"{args.host} allowed"
                  + (f", keyed with {args.credential}" if args.credential
@@ -359,6 +377,8 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
         ptyxis_add(args.name, dirs=dirs)
         print(f"Ptyxis profile 'moathut {args.name}' written; new tabs "
               "from it enter the hut")
+    elif args.command == "ls" and args.json:
+        print(json.dumps(ls_document(dirs=dirs), indent=2))
     elif args.command == "ls":
         rows = ls(dirs=dirs)
         for row in rows:

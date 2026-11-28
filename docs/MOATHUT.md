@@ -53,8 +53,9 @@ moathut create NAME (--network-policy FILE | --like HUT)
                    [--autostart] [--dry-run]
 moathut enter NAME [--root] [--preserve-fds N] [-- COMMAND...]
 moathut cp SRC... DEST
-moathut log NAME [--refused]
+moathut log NAME [--refused] [--json]
 moathut explain NAME HOST [--method M] [--path P] [--override M]...
+                [--json]
 moathut allow NAME HOST [--method M]... [--path P]... [--credential ID]
 moathut block NAME HOST [--method M]... [--path P]... [--status N]
 moathut rules NAME [HOST]
@@ -68,9 +69,12 @@ moathut credential rm ID
 moathut stop NAME
 moathut rm NAME [--home]
 moathut ptyxis NAME [--remove]
-moathut ls
+moathut ls [--json]
 moathut --version
 ```
+
+`--json` prints what `explain`, `ls` and `log` report as JSON, under
+the promise and with the keys in [INTERFACE.md](INTERFACE.md).
 
 **create** writes the hut's files (below), mints its CA with
 `moat-mint-ca`, builds its bundle, and runs `systemctl --user

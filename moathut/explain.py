@@ -217,3 +217,90 @@ def _request(policy, host, method, path, unread, overrides=()):
                      "is closed after its ClientHello")
     lines.append(f"              over http: {verdict}")
     return lines
+
+
+def _rule(rule):
+    return {"name": rule.name, "method": rule.method, "host": rule.host,
+            "path": rule.path, "action": rule.action, "status": rule.status,
+            "credential": rule.credential, "default": rule.default}
+
+
+def _decision(decision):
+    return {"action": decision.action, "status": decision.status,
+            "reason": decision.reason, "rule": decision.rule.name,
+            "rule_split": decision.rule_split and decision.rule_split.name,
+            "credential": decision.credential, "keyed": decision.keyed}
+
+
+def _tls(policy, sole):
+    """How a ClientHello for the name is decided, as `_hello` says it:
+    what becomes of the connection, and the rule deciding every request
+    to the name, if one does."""
+    if sole is None:
+        connection = "terminated"
+    elif sole.action == "splice":
+        connection = "spliced"
+    elif sole.action == "block" and policy.tls == "splice":
+        connection = "closed"
+    else:
+        connection = "terminated"
+    return {"connection": connection,
+            "by": None if sole is None else sole.name}
+
+
+# The notes `_readings` gives, as the document names them.
+_NOTES = {GET_NOT_CONSULTED: "get_not_consulted",
+          HEAD_OUTRANKED: "head_outranked"}
+
+
+def _request_document(policy, host, method, path, unread, overrides):
+    readable = unread is None
+    req, decision, verdict = _judge(policy, host, method, path,
+                                    SCHEME_HTTPS if readable
+                                    else SCHEME_HTTP, overrides)
+    doc = {"method": method, "path": path,
+           "overrides": list(req.overrides if req else overrides),
+           "refused": None if req else verdict.split(": ", 1)[1],
+           "readings": [], "decision": None}
+    if req is None:
+        return doc
+    for m, label, matching, note in _readings(policy, req):
+        loose = label.startswith("loosely ")
+        doc["readings"].append({
+            "method": m, "path": label.removeprefix("loosely "),
+            "loose": loose, "note": _NOTES.get(note),
+            "rules": [r.name for r in matching or ()],
+            "decides": matching[0].name if matching else None})
+    doc["decision"] = _decision(decision)
+    return doc
+
+
+def document(policy, host, method=None, path=None, *, overrides=(),
+             credential_error=None):
+    """What `report` says, as a JSON object: the same Policy methods
+    asked, so the two agree."""
+    matching = sorted((r for r in policy.rules if host_matches(r.host, host)),
+                      key=lambda r: r.rank, reverse=True)
+    sole = policy.sole(host)
+    spliced = sole is not None and sole.action == "splice"
+    readable = not spliced and policy.tls == "inspect"
+    credential = policy.credential_for(host)
+    run = policy.request_filters.filter_for(host)
+    doc = {
+        "host": host,
+        "rules": [_rule(r) for r in matching + [policy.default]],
+        "listed": policy.listed(host),
+        "reads_https": readable,
+        "may_allow": policy.may_allow(host),
+        "tls": _tls(policy, sole),
+        "credential": {"id": credential, "error": credential_error}
+        if credential else None,
+        "filter": None if run is None else {"run": run},
+        "internal_expected": [p for p in policy.internal_expected
+                     if hostname_match(host, (p,))],
+        "request": None}
+    if method is not None or path is not None or overrides:
+        doc["request"] = _request_document(
+            policy, host, method or "GET", path or "/",
+            None if readable else sole, tuple(overrides))
+    return doc

@@ -8,6 +8,7 @@ provides is one systemd drops without a word. The programs' flags are
 parsed by the programs' own parsers, so a flag renamed there fails here.
 """
 
+import contextlib
 import fcntl
 import io
 import ipaddress
@@ -43,7 +44,7 @@ from moatery.resolve_policy import load_static
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY
 from moathut import commands, document, netns, record, seccomp
 from moathut import rules as hut_rules
-from moathut.explain import report
+from moathut.explain import document as explain_document, report
 from moathut.cli import main, parse
 from moathut.credentials import (Broker, Credential, CredentialError,
                                      brokering, describe)
@@ -1133,6 +1134,26 @@ class TestExplain(unittest.TestCase):
     def _report(self, host, method=None, path=None, doc=None):
         return "\n".join(report(self._policy(doc), host, method, path))
 
+    def test_the_document_says_what_becomes_of_the_connection(self):
+        """`tls.by` is the rule `sole` names, and a splice decides a
+        request over http with its own action: forwarded."""
+        splice = policy_document("* pypi.org * splice", tls="splice")
+        for host, doc, want in (
+                ("pypi.org", None, ("terminated", "* pypi.org *")),
+                ("api.x", None, ("terminated", None)),
+                ("nothing.example", None, ("terminated", "default")),
+                ("files.pythonhosted.org", None,
+                 ("spliced", "* *.pythonhosted.org *")),
+                ("evil.example", splice, ("closed", "default"))):
+            with self.subTest(host=host):
+                said = explain_document(self._policy(doc), host)
+                self.assertEqual(
+                    (said["tls"]["connection"], said["tls"]["by"]), want)
+        said = explain_document(self._policy(), "files.pythonhosted.org",
+                                "GET", "/x")
+        self.assertFalse(said["reads_https"])
+        self.assertEqual(said["request"]["decision"]["action"], "splice")
+
     def test_a_host_a_pattern_allows(self):
         said = self._report("api.github.com", "DELETE", "/repos")
         self.assertIn("rules       1 matches it, most specific first, then "
@@ -1436,9 +1457,9 @@ class TestRecordReading(unittest.TestCase):
             _line(host=None, decision="blocked", reason="not TLS"),
             _line(host="pypi.org", decision="allowed", status=200)]
         self.assertEqual(record.refusals(docs, policy), [
-            (3, "evil.example", DROP_BLOCKED, ""),
-            (1, "-", "not TLS", ""),
-            (1, "api.y", DROP_BLOCKED, "POST /p")])
+            (3, "evil.example", DROP_BLOCKED, ()),
+            (1, "-", "not TLS", ()),
+            (1, "api.y", DROP_BLOCKED, ("POST", "/p", ()))])
 
     def test_a_connection_blocked_where_requests_are_decided_one_by_one(self):
         """A name with no rule deciding all of it has no `sole`: its
@@ -1452,14 +1473,15 @@ class TestRecordReading(unittest.TestCase):
                 _line(host="open.example", decision="blocked",
                       reason=DROP_BLOCKED, rule="* open.example *")]
         self.assertEqual(record.refusals(docs, policy), [
-            (1, "shut.example", DROP_BLOCKED, "")])
+            (1, "shut.example", DROP_BLOCKED, ())])
 
     def test_a_split_still_made(self):
         policy = _policy(self, "* a.example /a/* allow")
         docs = [_line(host="a.example", method="GET", path="/a%2Fb",
                       decision="blocked", reason=DROP_READINGS_SPLIT)]
         self.assertEqual(record.refusals(docs, policy), [
-            (1, "a.example", DROP_READINGS_SPLIT, "GET /a%2Fb")])
+            (1, "a.example", DROP_READINGS_SPLIT,
+             ("GET", "/a%2Fb", ()))])
 
     def test_an_override_is_asked_of_the_policy_again(self):
         policy = _policy(self, "* a.example * allow",
@@ -1472,7 +1494,7 @@ class TestRecordReading(unittest.TestCase):
                       method_override=["PUT"])]
         self.assertEqual(record.refusals(docs, policy), [
             (1, "a.example", DROP_READINGS_SPLIT,
-             "POST /r/x override=DELETE")])
+             ("POST", "/r/x", ("DELETE",)))])
 
     def test_a_split_is_asked_again_whatever_its_reason(self):
         """`rule_split` names a split, so the policy can be asked whether
@@ -1482,7 +1504,8 @@ class TestRecordReading(unittest.TestCase):
                       decision="blocked", reason="readings split",
                       rule="default", rule_split="* a.example /a/*")]
         self.assertEqual(record.refusals(docs, policy), [
-            (1, "a.example", "readings split", "GET /a%2Fb")])
+            (1, "a.example", "readings split",
+             ("GET", "/a%2Fb", ()))])
         after = _policy(self, "* a.example * allow")
         self.assertEqual(record.refusals(docs, after), [])
 
@@ -3746,7 +3769,7 @@ with mock.patch.object(cli, "unit_netns", held):
         hut.resolve_status.write_text(json.dumps(
             {"unlisted_names": {"evil.example": 1}}))
         self.assertEqual(commands.refused("agent", dirs=self.dirs),
-                         ([(1, "evil.example", DROP_BLOCKED, "")],
+                         ([(1, "evil.example", DROP_BLOCKED, ())],
                           [(1, "evil.example")]))
 
     def test_log_refused_reads_the_rotated_records_too(self):
@@ -3759,7 +3782,7 @@ with mock.patch.object(cli, "unit_netns", held):
         record.rotate(hut.record, max_bytes=1)
         hut.record.write_text(refusal)
         self.assertEqual(commands.refused("agent", dirs=self.dirs)[0],
-                         [(3, "evil.example", DROP_BLOCKED, "")])
+                         [(3, "evil.example", DROP_BLOCKED, ())])
 
     def test_a_rotation_has_the_inspector_reopen_the_record(self):
         hut, _ = self._create()
@@ -3827,7 +3850,7 @@ with mock.patch.object(cli, "unit_netns", held):
             said = "".join(c.args[0] for c in out.write.call_args_list)
             self.assertIn(words, said)
         with mock.patch.object(cli, "refused", return_value=(
-                [(3, "evil.example", DROP_BLOCKED, "")], [])), \
+                [(3, "evil.example", DROP_BLOCKED, ())], [])), \
                 mock.patch("sys.stdout") as out:
             cli.run_command(parse(["log", "agent", "--refused"]), tool=(),
                             environ=self.env, cwd=self.home, isatty=False)
@@ -4357,6 +4380,94 @@ class TestRequestFilters(unittest.TestCase):
                 hut.request_filters.read_text())}))
         self.assertNotIn("inspector", "\n".join(commands.explain(
             "agent", "pypi.org", dirs=self.dirs, runner=self._host())))
+
+    def _json(self, words, **patches):
+        """moathut WORDS, run through the command line with `patches` on
+        it, its stdout parsed."""
+        from moathut import cli
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                (mock.patch.multiple(cli, **patches) if patches
+                 else contextlib.nullcontext()):
+            cli.run_command(parse(words), tool=(), environ=self.env,
+                            cwd=self.home, isatty=False)
+        return json.loads(out.getvalue())
+
+    def test_explain_json_has_every_published_path(self):
+        """A program reads these, and a key renamed would read as absent;
+        `report`'s text is left as it was."""
+        from tests.test_interface import _assert_paths, status_paths
+        run = self._program()
+        hut, _ = self._create(request_filters=self._document(run))
+        hut.policy.write_text(_document(
+            "* *.example.com * allow",
+            "POST api.example.com /v1/* allow credential=k",
+            internal_expected=["*.example.com"]))
+        hut.status.write_text(json.dumps({INSPECT_DIGEST_KEY: "older"}))
+        words = ["explain", "agent", "api.example.com", "--method", "POST",
+                 "--path", "/v1/x", "--override", "PUT"]
+        with mock.patch.object(commands, "_state", return_value="active"):
+            doc = self._json(words + ["--json"])
+            text = self._text(words)
+        _assert_paths(self, doc,
+                      status_paths("moathut explain --json"))
+        self.assertEqual(doc["inspector_differs"], ["policy"])
+        self.assertEqual(doc["request"]["decision"] | {"reason": None}, {
+            "action": "block", "status": 403, "reason": None,
+            "rule": "POST api.example.com /v1/*",
+            "rule_split": "* *.example.com *", "credential": None,
+            "keyed": False})
+        self.assertEqual(doc["credential"]["id"], "k")
+        self.assertEqual(doc["filter"], {"run": str(run)})
+        self.assertEqual(doc["tls"], {"connection": "terminated",
+                                      "by": None})
+        self.assertEqual(text, "\n".join(commands.explain(
+            "agent", "api.example.com", method="POST", path="/v1/x",
+            overrides=["PUT"], dirs=self.dirs,
+            runner=self._host())) + "\n")
+
+    def _text(self, words):
+        from moathut import cli
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            cli.run_command(parse(words), tool=(), environ=self.env,
+                            cwd=self.home, isatty=False)
+        return out.getvalue()
+
+    def test_ls_and_log_json_have_every_published_path(self):
+        from tests.test_interface import _assert_paths, status_paths
+        hut, _ = self._create()
+        host = self._host()
+        _assert_paths(self, self._json(
+            ["ls", "--json"],
+            ls_document=partial(commands.ls_document, runner=host)),
+            status_paths("moathut ls --json"))
+        hut.record.write_text("".join(json.dumps(d) + "\n" for d in (
+            _line(host="evil.example", decision="blocked",
+                  reason=DROP_BLOCKED),
+            _line(host="pypi.org", method="GET", path="/x",
+                  decision="blocked", reason=DROP_BLOCKED,
+                  method_override=["PUT"]))))
+        hut.policy.write_text(_document("GET pypi.org /x block"))
+        hut.resolve_status.write_text(json.dumps(
+            {"unlisted_names": {"evil.example": 1}}))
+        doc = self._json(["log", "agent", "--refused", "--json"])
+        _assert_paths(self, doc, status_paths("moathut log --json"))
+        self.assertIn({"count": 1, "host": "pypi.org",
+                       "reason": DROP_BLOCKED, "method": "GET",
+                       "path": "/x", "overrides": ["PUT"]},
+                      doc["refused"])
+
+        def stop(_seconds):
+            raise KeyboardInterrupt
+        from moathut import cli
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                mock.patch.object(cli, "log",
+                                  partial(commands.log, pause=stop)):
+            cli.run_command(parse(["log", "agent", "--json"]), tool=(),
+                            environ=self.env, cwd=self.home, isatty=False)
+        self.assertEqual([json.loads(line) for line in
+                          out.getvalue().splitlines()],
+                         [json.loads(line) for line in
+                          hut.record.read_text().splitlines()])
 
     def test_a_relative_document_is_read_from_the_working_directory(self):
         self._document(name="home/rel.json")
