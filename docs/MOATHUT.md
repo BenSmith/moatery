@@ -553,8 +553,9 @@ for `example.container`, `moathut-NAME-inspect.service` and
 `-resolve.service` for the example's two listener units, and
 `-broker.service` for `moat-broker.service`; and one the example does
 not have, `moathut-NAME-netns.service`, the namespace's. The pod has
-`UserNS=keep-id` and `--hosts-file=image`, so the host's hosts file
-does not answer the workload's names, and no cgroup of its own. The
+`UserNS=keep-id`, no cgroup of its own, and `--no-hosts`, so no hosts
+file answers the workload's names: the responder answers each, and the
+hut's own name, the pod's hostname, from `resolve-static.json`. The
 units differ from the example's in these ways:
 
 - The namespace is not the pod's. The namespace's unit makes it
