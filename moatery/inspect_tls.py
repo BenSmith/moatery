@@ -263,6 +263,7 @@ def _bump_answer(tls_conn, status, phrase):
     which can overtake the status.
     """
     stream = _Stream(tls_conn)
+    req = None
     try:
         head = stream.read_head()
         req = parse_request(head, SCHEME_HTTPS) if head else None
@@ -271,7 +272,8 @@ def _bump_answer(tls_conn, status, phrase):
             drain(stream, req.framing)
     except (RequestUnreadable, OSError):
         pass
-    send_response(tls_conn, status, phrase, close=True)
+    send_response(tls_conn, status, phrase, close=True,
+                  head_only=req is not None and req.method == "HEAD")
 
 
 def wrap_guest(conn, leaf):
