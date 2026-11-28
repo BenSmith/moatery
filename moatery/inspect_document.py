@@ -138,8 +138,8 @@ def loosen_path(path):
 
     Origins split on all three: `/a/`, `/a;v=1` and `/A` are `/a` to
     some and other paths to the rest. A request's loose reading is
-    matched against its rules' loose paths, so a rule cannot be stepped
-    around by spelling the path another way.
+    matched against its rules' loose paths, so none of the three steps
+    around a rule.
     """
     segments = (segment.replace("%3B", ";").partition(";")[0]
                 for segment in path.split("/"))
