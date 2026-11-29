@@ -6,8 +6,8 @@ What moatery keeps stable for a program built on it: one that runs
 inspector will accept, say, or to lay out a CA where the inspector
 looks for it) and reads the inspector's and the responder's status
 files into its own metrics, or reads moathut's JSON.
-`tests/test_interface.py` and `tests/test_hut.py` hold the lists to the
-code.
+`tests/test_interface.py`, `tests/test_inspect_explain.py` and
+`tests/test_hut.py` hold the lists to the code.
 
 ## Imported names
 
@@ -38,6 +38,7 @@ moatery.inspect_document  INSPECT_DIGEST_KEY RULE_ACTIONS Rule
                           hostname_control_character hostname_match
                           inspect_policy_digest matching_rules
                           normalise_path normalize_hostname
+moatery.inspect_explain   document report
 moatery.inspect_policy    Policy policy_from_document
 moatery.request_filter    REQUEST_FILTERS_DIGEST_KEY
                           load_request_filters
@@ -50,7 +51,17 @@ and raises `ValueError` for one the inspector would refuse. Of the
 `Policy` it returns, a program may use `tls`, `rules`, `default`,
 `credentials`, `decide`, `may_allow` and `sole`. Of the `Decision` that
 `decide` returns, it may read `action`, `status`, `rule`, `rule_split`,
-`reason`, `credential` and `keyed`.
+`reason`, `credential` and `keyed`. Of a `Rule`, it may read `name`,
+`rank`, `method`, `host`, `path`, `action`, `status`, `credential` and
+`default`.
+
+`inspect_explain.report(policy, host, method=None, path=None, *,
+overrides=(), credential_error=None)` says what the policy does with
+one host, and with one request to it when `method`, `path` or
+`overrides` is given, as lines for a person; their wording is not
+promised. `inspect_explain.document`, with the same arguments, says it
+as an object whose keys are promised below. Both take `host` as
+`normalize_hostname` returns it, and do not normalise it themselves.
 
 Some of these are unused inside moatery (`clear_status`, `leaf_dir`,
 `denial_dir`); they are here for such a program and are not dead code.
@@ -158,14 +169,17 @@ written_at                  when the file was written
 `--static PATH` is a JSON object of name to a list of address strings,
 read once at start, and refused whole, at start, over anything else.
 
-## moathut explain --json
+## inspect_explain.document and moathut explain --json
 
-`moathut explain NAME HOST --json` prints one object, the report's
-answers; a `[]` path is each element of a list. `request` is null unless
-`--method`, `--path` or `--override` is given, and `request.decision`
-null when the request is `refused` unparsed. A rule is named as the
-record names it (`rule`), and `rules[].name` is the key `tls.by`,
-`readings[].rules` and `decision.rule` are looked up by.
+`inspect_explain.document` returns one object, the report's answers;
+`moathut explain NAME HOST --json` prints it for the hut's policy, with
+`inspector_differs` added: that key is the command's alone, since the
+function never sees a running inspector. A `[]` path is each element of
+a list. `request` is null unless a method, a path or an override is
+given, and `request.decision` null when the request is `refused`
+unparsed. A rule is named as the record names it (`rule`), and
+`rules[].name` is the key `tls.by`, `readings[].rules` and
+`decision.rule` are looked up by.
 
 ```
 host                        the name, normalised

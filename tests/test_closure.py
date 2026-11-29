@@ -4,7 +4,8 @@ nothing in it knows what a workload is.
 
 There is no other side here to hold a line against: every module in the
 package must be reachable from moat-broker, moat-inspect,
-moat-resolve or moat-netns-listen, and no closure may reach anything
+moat-resolve or moat-netns-listen, or be one docs/INTERFACE.md
+publishes that moathut imports, and no closure may reach anything
 but the package and the standard library. The
 workload-side property survives as absences -- no TOML reader, no passwd
 lookup, no address or path derivation -- because a copy of one of those
@@ -149,10 +150,17 @@ class TestThePackageIsTheClosure(unittest.TestCase):
 
     def test_every_module_is_reachable_from_an_entrypoint(self):
         """A module nothing imports is either dead or a program with no
-        entrypoint; both are wrong here."""
+        entrypoint; both are wrong here. One the programs leave out is
+        kept for a program built on moatery only where it is published
+        and moathut, the one such program here, imports it."""
+        from tests.test_interface import published
         mods = _lib_modules()
         reachable = (_closure(BROKER, mods) | _closure(INSPECTOR, mods)
                      | _closure(RESOLVER, mods) | _closure(NETNS_LISTEN, mods))
+        _, _, hut_lib, _ = _hut_closure()
+        kept = {m.removeprefix("moatery.") for m in published()} & hut_lib
+        for name in kept - reachable:
+            reachable |= {name} | _closure(mods[name], mods)
         self.assertEqual(sorted(set(mods) - reachable), [])
 
     def test_the_closures_reach_only_moatery_and_the_stdlib(self):
@@ -228,23 +236,29 @@ def _hut_imports(path):
     return hut, lib, other
 
 
+def _hut_closure():
+    """(moathut's modules, those bin/moathut reaches, the moatery modules
+    they import, every other top-level name they import)."""
+    mods = {p.stem: p for p in HUT_LIB.glob("*.py")
+            if p.stem != "__init__"}
+    seen, lib, other = set(), set(), set()
+    todo = [HUT]
+    while todo:
+        hut, used, rest = _hut_imports(todo.pop())
+        lib |= used
+        other |= rest
+        for name in hut - seen:
+            seen.add(name)
+            todo.append(mods[name])
+    return mods, seen, lib, other
+
+
 class TestTheHutStandsBeside(unittest.TestCase):
     """moathut is a host layout over the programs. It may import the
     package; nothing in the package or the programs imports it."""
 
     def _closure(self):
-        mods = {p.stem: p for p in HUT_LIB.glob("*.py")
-                if p.stem != "__init__"}
-        seen, lib, other = set(), set(), set()
-        todo = [HUT]
-        while todo:
-            hut, used, rest = _hut_imports(todo.pop())
-            lib |= used
-            other |= rest
-            for name in hut - seen:
-                seen.add(name)
-                todo.append(mods[name])
-        return mods, seen, lib, other
+        return _hut_closure()
 
     def test_every_hut_module_is_reachable_from_moathut(self):
         mods, seen, _, _ = self._closure()

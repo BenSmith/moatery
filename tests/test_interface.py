@@ -90,8 +90,11 @@ class TestPublishedInterface(unittest.TestCase):
                                     f"not defined")
 
     def test_the_policy_members_named_are_defined(self):
-        """The prose names the Policy and Decision members a program may
-        use; each is in the prose and defined."""
+        """The prose names the Policy, Decision and Rule members a program
+        may use, each class in a sentence of its own; each member is in
+        its class's sentence and defined. The classes share member names,
+        so the prose as a whole would hold a name dropped from one."""
+        from moatery.inspect_document import Rule
         from moatery.inspect_policy import Decision, Policy
         prose = INTERFACE.read_text().split("## Imported names\n", 1)[1]
         prose = prose.split("\n## ", 1)[0]
@@ -99,10 +102,15 @@ class TestPublishedInterface(unittest.TestCase):
                 (Policy, ("tls", "rules", "default", "credentials",
                           "decide", "may_allow", "sole")),
                 (Decision, ("action", "status", "rule", "rule_split",
-                            "reason", "credential", "keyed"))):
+                            "reason", "credential", "keyed")),
+                (Rule, ("name", "rank", "method", "host", "path", "action",
+                        "status", "credential", "default"))):
+            said = re.search(rf"Of (?:the|a)\s+`{cls.__name__}`[^.]*\.",
+                             prose)
+            self.assertIsNotNone(said, cls.__name__)
             for member in members:
                 with self.subTest(cls=cls.__name__, member=member):
-                    self.assertIn(f"`{member}`", prose)
+                    self.assertIn(f"`{member}`", said.group(0))
                     self.assertTrue(hasattr(cls, member))
 
 

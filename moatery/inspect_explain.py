@@ -1,18 +1,18 @@
-"""What a hut's policy and request filters do with one host, and with one
-request to it, decided by the inspector's own parser and Policy methods."""
+"""What a policy and its request filters do with one host, and with one
+request to it, decided by the inspector's own parser and Policy methods:
+`report` as lines for a person, `document` as a JSON object."""
 
-from moatery.http_framing import RequestUnreadable
-from moatery.http_request import parse_request
-from moatery.http_target import SCHEME_HTTP, SCHEME_HTTPS
-from moatery.inspect_document import (host_matches, loosen_path,
-                                      method_readings)
-from moatery.inspect_policy import readings
-from moatery.request_filter import FILTER_BODY_MAX
+from .http_framing import RequestUnreadable
+from .http_request import parse_request
+from .http_target import SCHEME_HTTP, SCHEME_HTTPS
+from .inspect_document import host_matches, loosen_path, method_readings
+from .inspect_policy import readings
+from .request_filter import FILTER_BODY_MAX
 
 
 def _action(rule):
-    """A rule's action as `moathut rules` shows it: a block with its
-    status, and a keyed allow with its credential."""
+    """A rule's action: a block with its status, and a keyed allow with
+    its credential."""
     if rule.action == "block":
         return f"block {rule.status}"
     if rule.credential:
@@ -65,7 +65,7 @@ def _hello(policy, host, sole):
                else "")]
 
 
-# What explain says of the GET a HEAD reads as, when a HEAD rule decides
+# What the report says of the GET a HEAD reads as, when a HEAD rule decides
 # it alone, and when the HEAD rule is the less specific.
 GET_NOT_CONSULTED = "GET not consulted: decided by its own HEAD rule"
 HEAD_OUTRANKED = "HEAD rule outranked by GET rule"

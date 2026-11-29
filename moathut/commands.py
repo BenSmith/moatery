@@ -24,6 +24,7 @@ from moatery.broker_profiles import (BROKER_DEFAULT_AUTH_FORMAT,
 from moatery.inspect_document import (INSPECT_DIGEST_KEY,
                                       inspect_policy_digest)
 from moatery.inspect_document import host_matches, rule_host
+from moatery.inspect_explain import document as explain_document, report
 from moatery.inspect_policy import load_policy, policy_from_document
 from moatery.request_filter import (REQUEST_FILTERS_DIGEST_KEY,
                                     load_request_filters)
@@ -34,7 +35,6 @@ from . import rules as hut_rules
 from .archive import ArchiveRefused
 from .credentials import CredentialError, brokering, describe
 from .document import RuleRefused
-from .explain import document as explain_document, report
 from .mounts import MountRefused, parse_mount, refuse
 from .netns import (NetnsError, connect, drop_counts, exec_with_pid,
                     load_rules, make, netns_id, pod_pid, release,
@@ -1141,7 +1141,7 @@ def explain(name, host, *, method=None, path=None, overrides=(), dirs,
             runner=run, as_json=False):
     """What the hut's policy and request filters do with HOST, and with a
     request to it if `method`, `path` or `overrides` is given, as lines,
-    or as `explain.document` says it with `as_json`."""
+    or as `inspect_explain.document` says it with `as_json`."""
     hut, _settings = _inspected(name, dirs)
     policy = _policy(hut.policy)
     if hut.request_filters.exists():
