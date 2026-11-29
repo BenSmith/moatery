@@ -1157,6 +1157,10 @@ def explain(name, host, *, method=None, path=None, overrides=(), dirs,
     if path is not None and not path.startswith("/"):
         raise HutError(f"explain: --path {path!r} is a request's path, "
                        "which begins with /")
+    for flag, value in (("--method", method), ("--path", path)):
+        if value is not None and ("\r" in value or "\n" in value):
+            raise HutError(f"explain: {flag} {value!r} is part of one "
+                           "request line, on one line")
     for m in overrides:
         if not m.strip(" ,"):
             raise HutError(f"explain: --override {m!r} names no method")

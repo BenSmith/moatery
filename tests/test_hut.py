@@ -4021,6 +4021,11 @@ with mock.patch.object(cli, "unit_netns", held):
                     commands.HutError, words):
                 commands.explain("agent", name, path=path, overrides=over,
                                  dirs=self.dirs, runner=host)
+        for asked in ({"path": "/v1\r\nX-A: b"}, {"method": "GET\nX-A: b"}):
+            with self.subTest(**asked), self.assertRaisesRegex(
+                    commands.HutError, "on one line"):
+                commands.explain("agent", "pypi.org", dirs=self.dirs,
+                                 runner=host, **asked)
         from moathut import cli
         with mock.patch("sys.stdout") as out, \
                 mock.patch.object(commands, "_state",
