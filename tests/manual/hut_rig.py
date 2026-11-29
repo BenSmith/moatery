@@ -325,7 +325,8 @@ THE ROWS
             CA rows ok, and the provider serves a request. With the
             policy changed on disk and not reloaded it exits 1, the
             policy row naming the reload, while the inspector still
-            refuses the PUT; with the inspector's unit stopped and the
+            refuses the PUT, and reloaded as it says, the PUT is
+            served; with the inspector's unit stopped and the
             hut up it exits 1 naming the unit, and the workload's HTTPS
             fails. Started again, it exits 0 and a request is served.
   stop      every unit inactive, the timer too, no pod, no container, the
@@ -2649,19 +2650,29 @@ def doctor_rows():
     doc["rules"] = [*doc["rules"], _allow_rule(PROVIDER, "PUT", CREDENTIAL)]
     put_path = f"/doctor/put/{nonce}"
     policy.write_text(json.dumps(doc, indent=2) + "\n")
+    reload = ["systemctl", "--user", "reload", INSPECT_SERVICE]
     try:
         rc, doc = doctor_json()
         code = body_request(f"https://{PROVIDER}{put_path}", "PUT", 1)
+        # The remedy doctor names, run: the disk's policy allows the PUT,
+        # so the row failed on a difference that mattered.
+        run(reload, check=False)
+        await_(doctor_json_passing, 30)
+        reloaded = body_request(f"https://{PROVIDER}{put_path}/reloaded",
+                                "PUT", 1)
     finally:
         policy.write_bytes(kept)
+        run(reload, check=False)
+        await_(doctor_json_passing, 30)
     verdict, said = doctor_rows_of(doc).get(("policy", None), ("", ""))
+    ok, detail = served(f"{put_path}/reloaded", reloaded)
     row("doctor: with the policy changed on disk and not reloaded, it "
         "fails the policy row, naming the reload, and the inspector still "
-        "refuses the PUT",
+        "refuses the PUT; reloaded as it says, the PUT is served",
         rc == 1 and verdict == "fail"
         and f"systemctl --user reload {INSPECT_SERVICE}" in said
-        and code == "403" and not stub_saw(put_path),
-        f"rc={rc}; http={code!r}; {verdict} {said!r}; "
+        and code == "403" and not stub_saw(put_path) and ok,
+        f"rc={rc}; http={code!r}; {verdict} {said!r}; reloaded {detail}; "
         f"{doc.get('unparsed', '')!r}")
 
     run(["systemctl", "--user", "stop", INSPECT_SERVICE], check=False)
