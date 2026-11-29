@@ -16,8 +16,9 @@ from moatery.inspect_policy import readings
 from .document import kept_keys
 from .record import overrides as line_overrides
 
-# How many of one host's groups under one rule a draft shows; the rest
-# fold into one `#` line, which writes nothing.
+# How many of one host's groups under one rule a whole draft shows; the
+# rest fold into one `#` line, which writes nothing. A draft narrowed to
+# a host shows every line.
 FOLD = 20
 
 # What follows `n` on a line whose group has overrides.
@@ -144,13 +145,15 @@ def draft(policy, all_groups, narrow=None):
         action, names = decided(policy, g)
         by_rule[(g.host, names[:1])].append((g, action, names))
     keep = set()
+    fold = FOLD if narrow is None else None
     for (host, names), members in by_rule.items():
         members = sorted(members, key=lambda m: -m[0].n)
-        keep.update(m[0] for m in members[:FOLD])
-        if len(members) > FOLD:
+        keep.update(m[0] for m in members[:fold])
+        if fold is not None and len(members) > fold:
             folded[host].append(
                 f"# {len(members) - FOLD} more under "
                 f"{names[0] if names else 'their own requests'}")
+    any_folded = bool(folded)
     for g in shown:
         if g not in keep:
             continue
@@ -196,6 +199,9 @@ def draft(policy, all_groups, narrow=None):
     if any(g.overrides for g in shown if g in keep):
         lines.append("# A line with override= is decided with those methods")
         lines.append("# too, but writes a rule for the method as sent alone.")
+    if any_folded:
+        lines.append("# A `# N more` line writes nothing; the draft for")
+        lines.append("# one host, moathut rules NAME HOST, shows every line.")
     if any(g.literal for g in shown if g in keep):
         lines.append(f"# A line ending {LITERAL} holds a * or - the workload")
         lines.append("# sent, which a rule reads as any, so it writes")

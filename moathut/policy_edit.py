@@ -139,12 +139,14 @@ def _unchanged(name, dirs, before, staged):
         staged.unlink(missing_ok=True)
 
 
-def rules(name, narrow=None, *, dirs, environ, isatty, runner=run,
-          edit=subprocess.run, ask=input, pause=time.sleep, write=print):
+def rules(name, narrow=None, *, since=None, dirs, environ, isatty,
+          runner=run, edit=subprocess.run, ask=input, pause=time.sleep,
+          write=print, now=time.time):
     """Open the hut's record, grouped by method, host and path, as a
     draft of rules; write the rules the edited draft spells, once they
     load, are replayed over the record and the user says yes. None if
-    nothing was applied."""
+    nothing was applied. `since`, a window such as `7d`, limits the
+    record to its last lines, the replay included."""
     hut, _settings = inspected_hut(name, dirs)
     # Its question is asked at a terminal, and only there.
     if not isatty:
@@ -156,19 +158,29 @@ def rules(name, narrow=None, *, dirs, environ, isatty, runner=run,
             narrow = rule_host(narrow)
         except ValueError as exc:
             raise HutError(f"rules: {exc}") from None
+    start = None
+    if since is not None:
+        try:
+            start = now() - record.window(since)
+        except ValueError as exc:
+            raise HutError(f"rules: --since {exc}") from None
     before = _as_it_is(hut)
     try:
         doc = json.loads(before[0])
         policy = policy_from_document(doc)
     except ValueError as exc:
         raise HutError(f"policy: {exc}") from None
-    grouped = hut_rules.groups(doc for path in record.records(hut.record)
-                               for doc in record.lines(path))
+    docs = (doc for path in record.records(hut.record)
+            for doc in record.lines(path))
+    if start is not None:
+        docs = record.since(docs, start)
+    grouped = hut_rules.groups(docs)
     shown = grouped if narrow is None else [
         g for g in grouped if host_matches(narrow, g.host)]
     if not shown:
         write(f"hut {name}: its record holds no request"
-              + ("" if narrow is None else f" to {narrow}"))
+              + ("" if narrow is None else f" to {narrow}")
+              + ("" if since is None else f" in the last {since}"))
         return None
     text, drafted = hut_rules.draft(policy, grouped, narrow)
 

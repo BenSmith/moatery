@@ -58,7 +58,7 @@ moathut explain NAME HOST [--method M] [--path P] [--override M]...
                 [--json]
 moathut allow NAME HOST [--method M]... [--path P]... [--credential ID]
 moathut block NAME HOST [--method M]... [--path P]... [--status N]
-moathut rules NAME [HOST]
+moathut rules NAME [HOST] [--since WINDOW]
 moathut network-policy NAME
 moathut request-filters NAME
 moathut credential add ID [--host HOST]... [--env VARIABLE]
@@ -393,9 +393,9 @@ refused as an `internal destination`.
 
 ### moathut rules
 
-`moathut rules NAME [HOST]` reads every record file the hut keeps,
-groups their lines by method, host, path and the methods a line's
-override headers and `_method` named, and opens the groups in
+`moathut rules NAME [HOST] [--since WINDOW]` reads every record file
+the hut keeps, groups their lines by method, host, path and the methods
+a line's override headers and `_method` named, and opens the groups in
 `$VISUAL`, `$EDITOR` or `vi`, one line each, as `network-policy` opens
 the document:
 
@@ -429,9 +429,13 @@ block     GET     resources.jetbrains.com             /storage/fus/config/v4/FUS
   across every record file. For each host and the rule that decides its
   lines, the 20 with the most lines are shown and the rest fold into
   one `#` line, such as `# 312 more under * files.pythonhosted.org
-  /packages/*`.
+  /packages/*`, which writes nothing.
 - HOST, a name or a `*.` pattern, narrows the draft to the lines whose
-  host it matches.
+  host it matches, and shows every one of them: nothing folds.
+- `--since WINDOW`, a count of minutes, hours, days or weeks (`90m`,
+  `12h`, `7d`, `2w`), reads only the lines written in that window, so
+  requests the workload no longer makes neither draft lines nor show
+  in the replay. A line without a readable `ts` is left out.
 - A request can carry a `*` or `-` that a rule spelt with its words
   reads as any: a method `*` or `-`, a host `-`, or a path such as
   `/admin/*`, which is a prefix in a rule. Its line begins `# ` and

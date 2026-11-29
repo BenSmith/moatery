@@ -2,8 +2,10 @@
 it is written, the refusals the hut's policy still makes, and its
 rotation."""
 
+import datetime
 import gzip
 import json
+import re
 import os
 import shutil
 import time
@@ -83,6 +85,34 @@ def lines(path):
             doc = _parse(raw)
             if doc is not None:
                 yield doc
+
+
+# A --since window: a count of minutes, hours, days or weeks.
+_WINDOW = re.compile(r"([1-9][0-9]*)([mhdw])")
+_UNIT = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
+
+
+def window(text):
+    """A window such as `90m`, `12h`, `7d` or `2w`, in seconds, or
+    ValueError."""
+    found = _WINDOW.fullmatch(text)
+    if found is None:
+        raise ValueError(f"{text!r} is not a window such as 90m, 12h, 7d "
+                         "or 2w")
+    return int(found[1]) * _UNIT[found[2]]
+
+
+def since(docs, start):
+    """The lines written at or after `start`, epoch seconds; a line
+    without a readable `ts` is not known to be, so is left out."""
+    for doc in docs:
+        ts = doc.get("ts")
+        try:
+            at = datetime.datetime.fromisoformat(ts).timestamp()
+        except (TypeError, ValueError):
+            continue
+        if at >= start:
+            yield doc
 
 
 def _parse(raw):

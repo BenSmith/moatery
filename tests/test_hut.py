@@ -9,6 +9,7 @@ parsed by the programs' own parsers, so a flag renamed there fails here.
 """
 
 import contextlib
+import datetime
 import fcntl
 import io
 import ipaddress
@@ -1184,6 +1185,27 @@ def _line(**fields):
     return doc
 
 
+class TestRecordWindow(unittest.TestCase):
+    def test_a_window_is_a_count_of_minutes_hours_days_or_weeks(self):
+        self.assertEqual([record.window(w) for w in
+                          ("90m", "12h", "7d", "2w")],
+                         [5400, 43200, 604800, 1209600])
+        for bad in ("", "7", "d", "0d", "07d", "7 d", "-7d", "7y", "1.5h"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(
+                    ValueError, "not a window"):
+                record.window(bad)
+
+    def test_since_keeps_the_lines_at_or_after_the_start(self):
+        start = datetime.datetime(2026, 9, 30, 1, 2, 3, 456000,
+                                  datetime.UTC).timestamp()
+        docs = [_line(host="a"), _line(host="b", ts="2026-09-30T01:02:03.455Z"),
+                _line(host="c", ts="2026-10-01T00:00:00.000Z"),
+                _line(host="d", ts=None), _line(host="e", ts="soon"),
+                _line(host="f", ts=7)]
+        self.assertEqual([d["host"] for d in record.since(docs, start)],
+                         ["a", "c"])
+
+
 class TestRecordRotation(unittest.TestCase):
     def setUp(self):
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1486,6 +1508,19 @@ class TestRulesDraft(unittest.TestCase):
         self.assertNotRegex(text, r"(?m)\s/p/[012]\s")
         self.assertRegex(text, r"(?m)\s/p/22\s")
         self.assertIn("# 3 more under * files.example /p/*\nblock", text)
+        self.assertIn("moathut rules NAME HOST, shows every line", text)
+
+    def test_a_draft_narrowed_to_a_host_shows_every_line(self):
+        """A `# N more` line writes nothing, so a draft that folds can't
+        say what every request should get; narrowed to a host, it can."""
+        groups = self._groups(*((i + 1, "GET", "files.example", f"/p/{i}")
+                                for i in range(23)))
+        policy = _policy(self, "* files.example /p/* allow")
+        text, original = hut_rules.draft(policy, groups, "files.example")
+        self.assertRegex(text, r"(?m)\s/p/0\s")
+        self.assertNotIn("more under", text)
+        self.assertNotIn("shows every line", text)
+        self.assertEqual(len(original), 23)
 
     def test_a_keyed_host_line_says_the_key(self):
         """A host line agrees with the request lines under it: a pattern
@@ -3618,10 +3653,10 @@ with mock.patch.object(cli, "unit_netns", held):
         return edit
 
     def _rules(self, edit, *, answers=("y",), host=None, narrow=None,
-               written=None, isatty=True):
+               written=None, isatty=True, **window):
         answers = list(answers)
         return policy_edit.rules(
-            "agent", narrow, dirs=self.dirs, environ=self.env,
+            "agent", narrow, **window, dirs=self.dirs, environ=self.env,
             isatty=isatty, runner=host or self._host(), edit=edit,
             ask=lambda _q: answers.pop(0), pause=self.fail,
             write=(written.append if written is not None
@@ -3768,6 +3803,33 @@ with mock.patch.object(cli, "unit_netns", held):
                          [["3", "GET"], ["1", "GET"]])
         with self.assertRaisesRegex(huts.HutError, "rules: host"):
             self._rules(self.fail, narrow="a.*.example")
+
+    def test_rules_since_drafts_and_replays_only_the_window(self):
+        hut, _ = self._create()
+        old = _line(host="old.example", method="GET", path="/",
+                    decision="blocked", reason=DROP_BLOCKED)
+        new = dict(old, host="new.example", ts="2026-10-07T00:00:00.000Z")
+        hut.record.write_text(json.dumps(old) + "\n" + json.dumps(new)
+                              + "\n")
+        at = datetime.datetime(2026, 10, 8, tzinfo=datetime.UTC).timestamp()
+        seen, written = [], []
+
+        def widen(text):
+            return re.sub(r"(?m)^block\s+GET\s+new\.example\s+/\s.*$",
+                          "allow GET * /", text)
+        self._rules(self._rewriter(widen, seen=seen), written=written,
+                    since="2d", now=lambda: at)
+        self.assertIn("new.example", seen[0])
+        self.assertNotIn("old.example", seen[0])
+        self.assertEqual([w.split()[2] for w in written], ["new.example/"])
+        written.clear()
+        self.assertIsNone(self._rules(self.fail, written=written,
+                                      since="90m", now=lambda: at))
+        self.assertEqual(written, ["hut agent: its record holds no request "
+                                   "in the last 90m"])
+        with self.assertRaisesRegex(huts.HutError,
+                                    "rules: --since '7' is not a window"):
+            self._rules(self.fail, since="7")
 
     def test_rules_with_no_request_opens_nothing(self):
         self._create()
@@ -3921,9 +3983,11 @@ with mock.patch.object(cli, "unit_netns", held):
 
     def test_the_command_line_takes_rules(self):
         from moathut import cli
-        args = parse(["rules", "agent", "*.example.com"])
-        self.assertEqual((args.name, args.host), ("agent", "*.example.com"))
+        args = parse(["rules", "agent", "*.example.com", "--since", "7d"])
+        self.assertEqual((args.name, args.host, args.since),
+                         ("agent", "*.example.com", "7d"))
         self.assertIsNone(parse(["rules", "agent"]).host)
+        self.assertIsNone(parse(["rules", "agent"]).since)
         with mock.patch.object(cli, "rules",
                                return_value=Applied(True)) as run, \
                 mock.patch("sys.stdout") as out:
@@ -3931,6 +3995,7 @@ with mock.patch.object(cli, "unit_netns", held):
                             isatty=True)
         self.assertEqual(run.call_args.args, ("agent", "*.example.com"))
         self.assertTrue(run.call_args.kwargs["isatty"])
+        self.assertEqual(run.call_args.kwargs["since"], "7d")
         said = "".join(c.args[0] for c in out.write.call_args_list)
         self.assertIn("hut agent: rules written", said)
 

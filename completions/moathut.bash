@@ -36,7 +36,8 @@ _moathut_takes_value() {
         --network-policy | --image | --mount | --seccomp | --like | \
             --request-filters | --method | --path | --host | --env | \
             --auth-header | --auth-format | --placeholder-prefix | \
-            --preserve-fds | --status | --credential | --override)
+            --preserve-fds | --status | --credential | --override | \
+            --since)
             return 0 ;;
     esac
     return 1
@@ -83,7 +84,7 @@ _moathut() {
                 OPTIONS" -- "$cur"))
             return ;;
         --image | --path | --host | --env | --auth-header | --auth-format | \
-            --placeholder-prefix | --status)
+            --placeholder-prefix | --status | --since)
             return ;;
     esac
 
@@ -127,7 +128,10 @@ _moathut() {
         block)
             options="--method --path --status"
             ((n == 0)) && names=$(_moathut_huts) ;;
-        rules | network-policy | request-filters | stop)
+        rules)
+            options="--since"
+            ((n == 0)) && names=$(_moathut_huts) ;;
+        network-policy | request-filters | stop)
             ((n == 0)) && names=$(_moathut_huts) ;;
         rm)
             options="--home"

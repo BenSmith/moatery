@@ -147,7 +147,10 @@ def build_parser():
     p.add_argument("name")
     p.add_argument("host", nargs="?",
                    help="only the requests to this host, or a *.SUFFIX "
-                        "pattern")
+                        "pattern, every one of them shown")
+    p.add_argument("--since", metavar="WINDOW",
+                   help="only the requests of the last WINDOW, such as "
+                        "90m, 12h, 7d or 2w")
     p = sub.add_parser("network-policy",
                        help="edit a hut's policy in $EDITOR; its "
                             "listeners reload")
@@ -392,8 +395,8 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
                        paths=args.path, status=args.status, dirs=dirs))
     elif args.command == "rules":
         _applied(args.name, "rules written", "policy unchanged",
-                 rules(args.name, args.host, dirs=dirs, environ=environ,
-                       isatty=isatty))
+                 rules(args.name, args.host, since=args.since, dirs=dirs,
+                       environ=environ, isatty=isatty))
     elif args.command == "network-policy":
         _applied(args.name, "policy replaced", "policy unchanged",
                  edit_policy(args.name, dirs=dirs, environ=environ,

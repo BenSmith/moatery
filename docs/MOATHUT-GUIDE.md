@@ -351,9 +351,12 @@ block     GET     resources.jetbrains.com  /storage/fus/config/v4/FUS/PY.json  1
 Change a line's action (`allow`, `block`, a status such as `202` for a
 block the client should take as success, or `splice`), or widen its
 host to `*.SUFFIX`, its path to `PREFIX/*` or any of the three to `-`
-for any, and save. Each changed line is written as a rule. Before
-anything is written you see which requests in the record would be
-decided differently, and are asked to apply. A hut you don't yet know
+for any, and save. Each changed line is written as a rule. A host with
+many paths under one rule shows its 20 busiest and folds the rest into
+a `# N more` line; `moathut rules work HOST` shows every one, and
+`--since 7d` reads only the last week of the record. Before anything
+is written you see which requests in the record would be decided
+differently, and are asked to apply. A hut you don't yet know
 the needs of can start with `"default": {"action": "allow"}`; its
 record then holds everything it sent, `rules` writes a rule for what it
 should keep, and `network-policy` then sets `default` to `block`.
