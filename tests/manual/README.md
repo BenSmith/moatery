@@ -352,7 +352,7 @@ another port at the answered address times out. The counters.
 
 `docs/MOATHUT.md`: `moathut credential add`, `create`, `enter`, `cp`,
 `log`, `explain`, `allow`, `block`, `rules`, `network-policy`,
-`request-filters`, `stop` and `rm`,
+`request-filters`, `doctor`, `stop` and `rm`,
 the hut's units run by the user's manager and quadlet, the namespace its
 netns unit holds, the netns placement's rules and listeners in it, the
 hut's broker and its request filter.
@@ -586,6 +586,13 @@ sent after it.
   through the inspector begun before a block of its path is cut short,
   its record `closed at a reload`; the loop's download, across an
   allow, is its control. The inspector is the same throughout.
+- **doctor.** A healthy hut exits 0, its policy and CA rows ok, and
+  serves a request. With the policy changed on disk and not reloaded
+  it exits 1, the policy row naming the reload, while the inspector
+  still refuses the PUT; reloaded as it says, the PUT is served. With
+  the inspector's unit stopped and the hut up it exits 1 naming the
+  unit, and the workload's HTTPS fails; started again, it exits 0 and
+  a request is served.
 - **record.** The rotation's timer is active with the pod and its run
   exited 0; the record padded past 32 MiB is moved aside by the
   manager's run of the rotation, and the next request's line is in a

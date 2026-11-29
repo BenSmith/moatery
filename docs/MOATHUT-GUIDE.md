@@ -642,6 +642,13 @@ gets no warning.
 
 ## When things go wrong
 
+**Start with `moathut doctor work`.** It checks each part the hut needs
+working (its units, its namespace's rules, the policy its inspector
+enforces, its CA, its keys, and refusals that point at a cause) and
+says what to run for each that isn't. It changes nothing; without a
+name it checks every hut. [MOATHUT.md](MOATHUT.md), "Commands", says
+what each row means.
+
 **A command fails.** The command prints what went wrong, and usually
 the `journalctl --user -u ...` line to run for the details.
 
