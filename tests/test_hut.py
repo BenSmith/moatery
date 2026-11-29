@@ -41,12 +41,15 @@ from moatery.inspect_document import INSPECT_DIGEST_KEY, inspect_policy_digest
 from moatery.inspect_policy import load_policy, policy_from_document
 from moatery.resolve_policy import load_static
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY
-from moathut import commands, document, netns, record, seccomp
+from moathut import (credential_commands, document, huts, lifecycle,
+                     netns, policy_edit, process, record, seccomp,
+                     transfer, unit_commands, views)
 from moathut import rules as hut_rules
 from moathut.cli import main, parse
 from moathut.credentials import (Broker, Credential, CredentialError,
                                      brokering, describe)
 from moathut.mounts import Mount, MountRefused, parse_mount, refuse
+from moathut.policy_edit import Applied
 from moathut.paths import (Hut, huts_root, credentials_root, described,
                                protected, sealed, user_dirs, valid_name)
 from moathut.units import (ALL_CAPABILITIES, ANSWER, BROKER_HARDENING,
@@ -62,7 +65,7 @@ def setUpModule():
     tmp = tempfile.TemporaryDirectory()
     enforce = Path(tmp.name) / "enforce"
     enforce.write_text("1")
-    patch = mock.patch.object(commands, "SELINUX_ENFORCE", enforce)
+    patch = mock.patch.object(huts, "SELINUX_ENFORCE", enforce)
     patch.start()
     unittest.addModuleCleanup(patch.stop)
     unittest.addModuleCleanup(tmp.cleanup)
@@ -647,7 +650,7 @@ class TestCredentials(unittest.TestCase):
         values = dict(credential="k", hosts=["API.x.com:443", "api.x.com"],
                       env="K", auth_header="Authorization",
                       auth_format="Bearer {secret}", fiction="fake",
-                      secret="sk-real", reserved=commands.RESERVED)
+                      secret="sk-real", reserved=credential_commands.RESERVED)
         values.update(over)
         return describe(values.pop("credential"), values.pop("hosts"),
                         values.pop("env"), values.pop("auth_header"),
@@ -1795,7 +1798,7 @@ class FakeHost:
         elif argv[:4] == ["podman", "unshare", "rm", "-rf"] and self.unshare:
             shutil.rmtree(argv[-1], ignore_errors=True)
         if check and code:
-            raise commands.CommandFailed(line)
+            raise process.CommandFailed(line)
         return subprocess.CompletedProcess(argv, code, out, "")
 
 
@@ -1877,7 +1880,7 @@ class TestCommands(unittest.TestCase):
         self.policy.write_text(_document("* pypi.org * allow"))
         host_bundle = root / "system.pem"
         host_bundle.write_text("SYSTEM CAS\n")
-        patcher = mock.patch.object(commands, "HOST_BUNDLES",
+        patcher = mock.patch.object(lifecycle, "HOST_BUNDLES",
                                     (str(host_bundle),))
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -1885,7 +1888,7 @@ class TestCommands(unittest.TestCase):
     def _create(self, name="agent", host=None, policy=None, mounts=(),
                 autostart=False, **kwargs):
         host = host or FakeHost(self.home)
-        hut = commands.create(
+        hut = lifecycle.create(
             name, policy or self.policy, "img", list(mounts),
             dirs=self.dirs, tool=("/py", "/cb"), python="/py",
             libexec="/lx", pythonpath=None, uid=1000, gid=1000,
@@ -1894,7 +1897,7 @@ class TestCommands(unittest.TestCase):
         return hut, host
 
     def _like(self, name, other, **kwargs):
-        return commands.create(
+        return lifecycle.create(
             name, None, None, [], dirs=self.dirs, tool=("/py", "/cb"),
             python="/py", libexec="/lx", pythonpath=None, uid=1000,
             gid=1000, cwd=self.home, environ=self.env, like=other,
@@ -1919,8 +1922,8 @@ class TestCommands(unittest.TestCase):
         del doc["seccomp"]
         self.assertEqual(Settings.from_json(json.dumps(doc)).seccomp,
                          "strict")
-        self.assertEqual(commands.ls(dirs=self.dirs,
-                                     runner=FakeHost(self.home))[0][3:], ())
+        self.assertEqual(views.ls(dirs=self.dirs,
+                                  runner=FakeHost(self.home))[0][3:], ())
 
     def test_a_hut_can_run_under_debug_or_a_profile_of_its_own(self):
         """Its own is copied in, and what becomes of the file after is
@@ -1936,7 +1939,7 @@ class TestCommands(unittest.TestCase):
                          '{"defaultAction": "SCMP_ACT_ALLOW"}\n')
         self.assertEqual(_keys(own.container_file.read_text(),
                                "SeccompProfile"), [str(own.seccomp)])
-        rows = commands.ls(dirs=self.dirs, runner=FakeHost(self.home))
+        rows = views.ls(dirs=self.dirs, runner=FakeHost(self.home))
         self.assertEqual([r[3:] for r in rows],
                          [("seccomp:debug",), ("seccomp:own",)])
 
@@ -1950,7 +1953,7 @@ class TestCommands(unittest.TestCase):
             if text is not None:
                 self._own_profile(text)
             with self.subTest(text=text), \
-                    self.assertRaisesRegex(commands.HutError, said):
+                    self.assertRaisesRegex(huts.HutError, said):
                 self._create(profile=given)
             self.assertFalse(Hut("agent", self.dirs).config.exists())
 
@@ -1979,15 +1982,15 @@ class TestCommands(unittest.TestCase):
         under; one of its own is kept."""
         hut, _ = self._create()
         hut.seccomp.write_text("{}\n")
-        commands.enter("agent", ["id"], root=False, dirs=self.dirs,
-                       cwd=self.home, environ=self.env, isatty=False,
-                       runner=FakeHost(self.home), execvp=lambda f, a: None)
+        lifecycle.enter("agent", ["id"], root=False, dirs=self.dirs,
+                        cwd=self.home, environ=self.env, isatty=False,
+                        runner=FakeHost(self.home), execvp=lambda f, a: None)
         self.assertEqual(hut.seccomp.read_text(), seccomp.render("strict"))
         self._own_profile()
         own, _ = self._create("own", profile="mine.json")
-        commands.enter("own", ["id"], root=False, dirs=self.dirs,
-                       cwd=self.home, environ=self.env, isatty=False,
-                       runner=FakeHost(self.home), execvp=lambda f, a: None)
+        lifecycle.enter("own", ["id"], root=False, dirs=self.dirs,
+                        cwd=self.home, environ=self.env, isatty=False,
+                        runner=FakeHost(self.home), execvp=lambda f, a: None)
         self.assertEqual(own.seccomp.read_text(),
                          '{"defaultAction": "SCMP_ACT_ALLOW"}\n')
 
@@ -1995,12 +1998,12 @@ class TestCommands(unittest.TestCase):
         hut, _ = self._create()
         doc = json.loads(hut.settings.read_text())
         hut.settings.write_text(json.dumps({**doc, "seccomp": "lax"}))
-        with self.assertRaisesRegex(commands.HutError,
+        with self.assertRaisesRegex(huts.HutError,
                                     "hut agent: no seccomp profile 'lax'"):
-            commands.enter("agent", ["id"], root=False, dirs=self.dirs,
-                           cwd=self.home, environ=self.env, isatty=False,
-                           runner=FakeHost(self.home),
-                           execvp=lambda f, a: None)
+            lifecycle.enter("agent", ["id"], root=False, dirs=self.dirs,
+                            cwd=self.home, environ=self.env, isatty=False,
+                            runner=FakeHost(self.home),
+                            execvp=lambda f, a: None)
 
     def test_the_command_line_hands_the_profile_on(self):
         from moathut import cli
@@ -2014,7 +2017,7 @@ class TestCommands(unittest.TestCase):
 
     def test_a_dry_run_shows_a_profile_of_the_huts_own(self):
         self._own_profile()
-        written = commands.create(
+        written = lifecycle.create(
             "agent", self.policy, "img", [], dirs=self.dirs,
             tool=("/py", "/cb"), python="/py", libexec="/lx",
             pythonpath=None, uid=1000, gid=1000, cwd=self.home,
@@ -2028,7 +2031,7 @@ class TestCommands(unittest.TestCase):
     def test_each_hut_runs_at_a_level_no_other_hut_has(self):
         """A hut like another is given its own."""
         picks = iter([[5, 3], [3, 5], [9, 7]])
-        with mock.patch.object(commands, "_sample",
+        with mock.patch.object(huts, "_sample",
                                lambda population, k: next(picks)):
             hut, _ = self._create()
             twin = self._like("twin", "agent")
@@ -2045,12 +2048,12 @@ class TestCommands(unittest.TestCase):
         doc = json.loads(hut.settings.read_text())
         del doc["level"]
         hut.settings.write_text(json.dumps(doc))
-        with mock.patch.object(commands, "_sample",
+        with mock.patch.object(huts, "_sample",
                                lambda population, k: [8, 4]):
-            commands.enter("agent", ["id"], root=False, dirs=self.dirs,
-                           cwd=self.home, environ=self.env, isatty=False,
-                           runner=FakeHost(self.home),
-                           execvp=lambda f, a: None)
+            lifecycle.enter("agent", ["id"], root=False, dirs=self.dirs,
+                            cwd=self.home, environ=self.env, isatty=False,
+                            runner=FakeHost(self.home),
+                            execvp=lambda f, a: None)
         self.assertEqual(
             Settings.from_json(hut.settings.read_text()).level, "s0:c4,c8")
         self.assertEqual(_keys(hut.container_file.read_text(),
@@ -2065,7 +2068,7 @@ class TestCommands(unittest.TestCase):
             Settings.from_json(hut.settings.read_text()).autostart)
         self.assertIn("WantedBy=default.target",
                       hut.container_file.read_text())
-        rows = commands.ls(dirs=self.dirs, runner=FakeHost(self.home))
+        rows = views.ls(dirs=self.dirs, runner=FakeHost(self.home))
         self.assertEqual(rows[0][3:], ("autostart",))
         doc = json.loads(hut.settings.read_text())
         del doc["autostart"]
@@ -2122,7 +2125,7 @@ class TestCommands(unittest.TestCase):
         linked = self.home.parent / "linked"
         linked.symlink_to(self.home)
         env = {**self.env, "HOME": str(linked)}
-        hut = commands.create(
+        hut = lifecycle.create(
             "agent", self.policy, "img", ["~/projects/p"],
             dirs=user_dirs(env), tool=("/py", "/cb"), python="/py",
             libexec="/lx", pythonpath=None, uid=1000, gid=1000,
@@ -2133,7 +2136,7 @@ class TestCommands(unittest.TestCase):
         self.assertTrue((hut.home / "projects" / "p").is_dir())
         self.assertIn(f"{self.home / 'projects' / 'p'}:{target}:z",
                       hut.container_file.read_text())
-        self.assertEqual(commands._workdir(
+        self.assertEqual(lifecycle._workdir(
             settings, linked / "projects" / "p", root=False), target)
 
     def test_create_gives_a_new_home_a_bashrc_that_reads_the_prompt(self):
@@ -2190,7 +2193,7 @@ class TestCommands(unittest.TestCase):
         outside = self.home / "outside"
         outside.mkdir()
         (kept / "projects").symlink_to(outside)
-        with self.assertRaisesRegex(commands.HutError,
+        with self.assertRaisesRegex(huts.HutError,
                                     f"{kept}/projects is a link"):
             self._create(mounts=["projects/p"])
         self.assertEqual(list(outside.iterdir()), [])
@@ -2202,14 +2205,14 @@ class TestCommands(unittest.TestCase):
         hut, _ = self._create()
         hut.prompt.unlink()
         hut.container_file.write_text("from before the prompt\n")
-        commands.allow("agent", "example.com", methods=[], paths=[],
-                       dirs=self.dirs, runner=self._host(), pause=self.fail)
+        policy_edit.allow("agent", "example.com", methods=[], paths=[],
+                          dirs=self.dirs, runner=self._host(), pause=self.fail)
         self.assertEqual(hut.prompt.read_text(), prompt(hut))
 
-    @mock.patch.object(commands, "_sample", lambda population, k: [3, 5])
+    @mock.patch.object(huts, "_sample", lambda population, k: [3, 5])
     def test_a_dry_run_writes_nothing_and_says_what_create_would(self):
         """The level is drawn at each, and here the same."""
-        written = commands.create(
+        written = lifecycle.create(
             "agent", self.policy, "img", ["projects/p"], dirs=self.dirs,
             tool=("/py", "/cb"), python="/py", libexec="/lx",
             pythonpath=None, uid=1000, gid=1000, cwd=self.home,
@@ -2245,10 +2248,10 @@ class TestCommands(unittest.TestCase):
         hut, _ = self._create(mounts=["projects/p", "projects/q:/q"],
                               autostart=True)
         (hut.home / "notes").write_text("mine")
-        commands.allow("agent", "example.com", methods=[], paths=[],
-                       dirs=self.dirs, runner=self._host(), pause=self.fail)
+        policy_edit.allow("agent", "example.com", methods=[], paths=[],
+                          dirs=self.dirs, runner=self._host(), pause=self.fail)
         settings = Settings.from_json(hut.settings.read_text())
-        like = commands.create(
+        like = lifecycle.create(
             "twin", None, None, [], dirs=self.dirs, tool=("/py", "/cb"),
             python="/py", libexec="/lx", pythonpath=None, uid=1000,
             gid=1000, cwd=self.home, environ=self.env, like="agent",
@@ -2272,16 +2275,16 @@ class TestCommands(unittest.TestCase):
                 if enforce is not None:
                     path.write_text(enforce)
                 said = []
-                with mock.patch.object(commands, "SELINUX_ENFORCE", path):
+                with mock.patch.object(huts, "SELINUX_ENFORCE", path):
                     name = f"m{len(enforce or '')}"
                     self._create(name, mounts=["projects/p"],
                                  warn=said.append)
                     self._create(f"{name}x", warn=said.append)
-                    commands.enter(name, ["id"], root=False, dirs=self.dirs,
-                                   cwd=self.home, environ=self.env,
-                                   isatty=False, runner=self._host(),
-                                   execvp=lambda f, a: None,
-                                   warn=said.append)
+                    lifecycle.enter(name, ["id"], root=False, dirs=self.dirs,
+                                    cwd=self.home, environ=self.env,
+                                    isatty=False, runner=self._host(),
+                                    execvp=lambda f, a: None,
+                                    warn=said.append)
                 self.assertEqual(len(said), 2)
                 for line in said:
                     self.assertIn(f"SELinux is not enforcing on this host, "
@@ -2314,7 +2317,7 @@ class TestCommands(unittest.TestCase):
             f"hut same shares {source}, under another network policy: "
             "what either hut's workload leaves there, the other's can "
             "send where its own policy lets it"])
-        said = made("open", policy=commands.NO_POLICY,
+        said = made("open", policy=huts.NO_POLICY,
                     mounts=("projects/p/sub:/s",))
         self.assertEqual([line.split()[1] for line in said],
                          ["agent", "other", "same"])
@@ -2325,7 +2328,7 @@ class TestCommands(unittest.TestCase):
         said = made("inside", mounts=("projects/p/sub:/s:ro",))
         self.assertEqual([line.split()[1] for line in said],
                          ["open", "other"])
-        self.assertIn(f"under --network-policy {commands.NO_POLICY}:",
+        self.assertIn(f"under --network-policy {huts.NO_POLICY}:",
                       said[0])
         self.assertEqual(made("reads", mounts=("projects/q:/q:ro",)), [])
         self.assertEqual(made("reader", policy=other,
@@ -2340,7 +2343,7 @@ class TestCommands(unittest.TestCase):
         self._create(mounts=["projects/p", "projects/q:/q"])
         other = self.policy.with_name("other.json")
         other.write_text(_document("* example.org * allow"))
-        like = commands.create(
+        like = lifecycle.create(
             "twin", other, "other-img", ["projects/r:/q:ro"],
             dirs=self.dirs, tool=("/py", "/cb"), python="/py",
             libexec="/lx", pythonpath=None, uid=1000, gid=1000,
@@ -2365,8 +2368,8 @@ class TestCommands(unittest.TestCase):
                      like="agent")}
         for words, kwargs in cases.items():
             with self.subTest(words), \
-                    self.assertRaisesRegex(commands.HutError, words):
-                commands.create(
+                    self.assertRaisesRegex(huts.HutError, words):
+                lifecycle.create(
                     "twin", None, None, [], dirs=self.dirs,
                     tool=("/py", "/cb"), python="/py", libexec="/lx",
                     pythonpath=None, uid=1000, gid=1000, cwd=self.home,
@@ -2404,7 +2407,7 @@ class TestCommands(unittest.TestCase):
                      name="f", mounts=["projects/p:/run"])}
         for words, kwargs in cases.items():
             with self.subTest(words), \
-                    self.assertRaisesRegex(commands.HutError, words):
+                    self.assertRaisesRegex(huts.HutError, words):
                 self._create(**kwargs)
         self.assertFalse(Hut("d", self.dirs).config.exists())
 
@@ -2422,13 +2425,13 @@ class TestCommands(unittest.TestCase):
                 self.assertTrue(Path(source).exists())
         self.assertEqual(hut.netns_mark.read_text(), "")
         hut.netns_mark.write_text("net:[7]\n")
-        commands.allow("agent", "example.com", methods=[], paths=[],
-                       dirs=self.dirs, runner=self._host(), pause=self.fail)
+        policy_edit.allow("agent", "example.com", methods=[], paths=[],
+                          dirs=self.dirs, runner=self._host(), pause=self.fail)
         self.assertEqual(hut.netns_mark.read_text(), "net:[7]\n")
         hut.netns_mark.unlink()
         hut.container_file.write_text("from before the mark\n")
-        commands.allow("agent", "example.org", methods=[], paths=[],
-                       dirs=self.dirs, runner=self._host(), pause=self.fail)
+        policy_edit.allow("agent", "example.org", methods=[], paths=[],
+                          dirs=self.dirs, runner=self._host(), pause=self.fail)
         self.assertTrue(hut.netns_mark.exists())
         self.assertIn(str(hut.netns_mark), hut.container_file.read_text())
 
@@ -2445,7 +2448,7 @@ class TestCommands(unittest.TestCase):
             if argv[0] == "unshare":
                 self.assertTrue(hut.namespace.is_file())
             if fail and fail in argv and check:
-                raise commands.CommandFailed(" ".join(argv))
+                raise process.CommandFailed(" ".join(argv))
             out = next((v for k, v in outputs.items()
                         if k in " ".join(argv)), "")
             return subprocess.CompletedProcess(argv, 0, out, "")
@@ -2467,9 +2470,9 @@ class TestCommands(unittest.TestCase):
             seen.append(("fork", len(calls), hut.netns_mark.read_text()))
             return 4242
 
-        commands.unit_netns("agent", dirs=self.dirs, runner=runner,
-                            ready=lambda **kw: seen.append(("ready", kw)),
-                            wait=self.fail, fork=fork)
+        unit_commands.unit_netns("agent", dirs=self.dirs, runner=runner,
+                                 ready=lambda **kw: seen.append(("ready", kw)),
+                                 wait=self.fail, fork=fork)
         held = str(hut.namespace)
         self.assertEqual(calls, [
             ["umount", "-l", held],
@@ -2494,9 +2497,9 @@ class TestCommands(unittest.TestCase):
             raise SystemExit(0)
 
         with self.assertRaises(SystemExit):
-            commands.unit_netns("agent", dirs=self.dirs, runner=runner,
-                                ready=self.fail, wait=stopped,
-                                fork=lambda: 0)
+            unit_commands.unit_netns("agent", dirs=self.dirs, runner=runner,
+                                     ready=self.fail, wait=stopped,
+                                     fork=lambda: 0)
         self.assertEqual(seen, [True])
         self.assertEqual(calls[-1], ["umount", "-l", str(hut.namespace)])
         self.assertFalse(hut.namespace.exists())
@@ -2505,10 +2508,10 @@ class TestCommands(unittest.TestCase):
         """Neither forked nor ready."""
         hut, _ = self._create()
         runner, calls = self._holder_runner(hut, fail="nft")
-        with self.assertRaises(commands.CommandFailed):
-            commands.unit_netns("agent", dirs=self.dirs, runner=runner,
-                                ready=self.fail, wait=self.fail,
-                                fork=self.fail)
+        with self.assertRaises(process.CommandFailed):
+            unit_commands.unit_netns("agent", dirs=self.dirs, runner=runner,
+                                     ready=self.fail, wait=self.fail,
+                                     fork=self.fail)
         self.assertEqual(calls[-1], ["umount", "-l", str(hut.namespace)])
         self.assertFalse(hut.namespace.exists())
         self.assertEqual(hut.netns_mark.read_text(), "")
@@ -2516,8 +2519,8 @@ class TestCommands(unittest.TestCase):
     def test_a_holder_needs_the_runtime_directory(self):
         self._create()
         dirs = self.dirs._replace(runtime=None)
-        with self.assertRaisesRegex(commands.HutError, "XDG_RUNTIME_DIR"):
-            commands.unit_netns("agent", dirs=dirs, runner=self.fail)
+        with self.assertRaisesRegex(huts.HutError, "XDG_RUNTIME_DIR"):
+            unit_commands.unit_netns("agent", dirs=dirs, runner=self.fail)
 
     def test_the_managers_stop_unwinds_the_holder_once(self):
         """SIGTERM, which systemd stops a unit with, becomes an exit the
@@ -2554,8 +2557,8 @@ with mock.patch.object(cli, "unit_netns", held):
                  (dict(pod=True, rules=False), ("unprotected",)))
         for kwargs, marks in cases:
             with self.subTest(**kwargs):
-                (row,) = commands.ls(dirs=self.dirs,
-                                     runner=FakeHost(self.home, **kwargs))
+                (row,) = views.ls(dirs=self.dirs,
+                                  runner=FakeHost(self.home, **kwargs))
                 self.assertEqual(row[3:], marks)
 
     def test_the_command_line_warns_of_an_unprotected_hut(self):
@@ -2576,7 +2579,7 @@ with mock.patch.object(cli, "unit_netns", held):
         kept = Hut("agent", self.dirs).home
         kept.mkdir(parents=True)
         (kept / "notes").write_text("mine")
-        with self.assertRaisesRegex(commands.HutError, "did not generate"):
+        with self.assertRaisesRegex(huts.HutError, "did not generate"):
             self._create(host=FakeHost(self.home, load_state="not-found"))
         hut = Hut("agent", self.dirs)
         self.assertFalse(hut.config.exists())
@@ -2586,10 +2589,10 @@ with mock.patch.object(cli, "unit_netns", held):
     def test_enter_runs_podman_exec_in_the_hut(self):
         self._create(mounts=["projects/p"])
         host, ran = FakeHost(self.home), []
-        commands.enter("agent", [], root=False, dirs=self.dirs,
-                       cwd=self.home / "projects" / "p", environ=self.env,
-                       isatty=True, runner=host,
-                       execvp=lambda f, argv: ran.append(argv))
+        lifecycle.enter("agent", [], root=False, dirs=self.dirs,
+                        cwd=self.home / "projects" / "p", environ=self.env,
+                        isatty=True, runner=host,
+                        execvp=lambda f, argv: ran.append(argv))
         self.assertIn(["systemctl", "--user", "start",
                        "moathut-agent.service"], host.calls)
         (argv,) = ran
@@ -2606,10 +2609,10 @@ with mock.patch.object(cli, "unit_netns", held):
         pipe the caller gave moathut is the command's in the hut."""
         self._create()
         ran = []
-        commands.enter("agent", ["/opt/part"], root=False, preserve_fds=1,
-                       dirs=self.dirs, cwd=self.home, environ=self.env,
-                       isatty=False, runner=FakeHost(self.home),
-                       execvp=lambda f, argv: ran.append(argv))
+        lifecycle.enter("agent", ["/opt/part"], root=False, preserve_fds=1,
+                        dirs=self.dirs, cwd=self.home, environ=self.env,
+                        isatty=False, runner=FakeHost(self.home),
+                        execvp=lambda f, argv: ran.append(argv))
         (argv,) = ran
         at = argv.index("--preserve-fds")
         self.assertEqual(argv[at + 1], "1")
@@ -2618,29 +2621,29 @@ with mock.patch.object(cli, "unit_netns", held):
 
     def test_enter_refuses_a_hut_without_its_rules(self):
         self._create()
-        with self.assertRaisesRegex(commands.HutError, "no moatery rules"):
-            commands.enter("agent", ["id"], root=False, dirs=self.dirs,
-                           cwd=self.home, environ=self.env, isatty=False,
-                           runner=FakeHost(self.home, rules=False),
-                           execvp=self.fail)
+        with self.assertRaisesRegex(huts.HutError, "no moatery rules"):
+            lifecycle.enter("agent", ["id"], root=False, dirs=self.dirs,
+                            cwd=self.home, environ=self.env, isatty=False,
+                            runner=FakeHost(self.home, rules=False),
+                            execvp=self.fail)
 
     def test_rm_keeps_the_home_unless_asked(self):
         hut, _ = self._create()
         (hut.home / "notes").write_text("mine")
-        kept = commands.rm("agent", home=False, dirs=self.dirs,
-                           runner=FakeHost(self.home))
+        kept = lifecycle.rm("agent", home=False, dirs=self.dirs,
+                            runner=FakeHost(self.home))
         self.assertIn(str(hut.home), kept)
         self.assertTrue((hut.home / "notes").exists())
         self.assertFalse(hut.config.exists())
         self.assertFalse(any(p.exists() for p in hut.unit_files))
         self._create()
-        commands.rm("agent", home=True, dirs=self.dirs,
-                    runner=FakeHost(self.home))
+        lifecycle.rm("agent", home=True, dirs=self.dirs,
+                     runner=FakeHost(self.home))
         self.assertFalse(hut.home.exists())
         self._create()
-        with self.assertRaisesRegex(commands.HutError, "home is not"):
-            commands.rm("agent", home=True, dirs=self.dirs,
-                        runner=FakeHost(self.home, unshare=False))
+        with self.assertRaisesRegex(huts.HutError, "home is not"):
+            lifecycle.rm("agent", home=True, dirs=self.dirs,
+                         runner=FakeHost(self.home, unshare=False))
 
     def test_rm_stops_what_a_start_that_raced_it_brought_back(self):
         """The start pulled the namespace's unit in again, which cancelled
@@ -2650,7 +2653,7 @@ with mock.patch.object(cli, "unit_netns", held):
         hut, _ = self._create()
         up = {hut.netns_service, hut.inspect_service}
         host = FakeHost(self.home, up=up, raced=True)
-        commands.rm("agent", home=True, dirs=self.dirs, runner=host)
+        lifecycle.rm("agent", home=True, dirs=self.dirs, runner=host)
         again = ["systemctl", "--user", "stop", hut.netns_service,
                  hut.inspect_service]
         self.assertIn(again, host.calls)
@@ -2665,12 +2668,12 @@ with mock.patch.object(cli, "unit_netns", held):
     def test_rm_names_the_units_it_could_not_stop(self):
         hut, _ = self._create()
         with self.assertRaisesRegex(
-                commands.HutError,
+                huts.HutError,
                 f"units still run: systemctl --user stop "
                 f"{hut.netns_service}$"):
-            commands.rm("agent", home=False, dirs=self.dirs,
-                        runner=FakeHost(self.home, up={hut.netns_service},
-                                        stops=False))
+            lifecycle.rm("agent", home=False, dirs=self.dirs,
+                         runner=FakeHost(self.home, up={hut.netns_service},
+                                         stops=False))
 
     def test_rm_lets_go_of_what_a_killed_holder_held(self):
         """The holder lets the namespace go when it is stopped; one killed
@@ -2683,7 +2686,7 @@ with mock.patch.object(cli, "unit_netns", held):
         hut.runtime.mkdir(parents=True)
         (hut.runtime / "broker.sock").touch()
         host = FakeHost(self.home)
-        commands.rm("agent", home=False, dirs=self.dirs, runner=host)
+        lifecycle.rm("agent", home=False, dirs=self.dirs, runner=host)
         umount = ["podman", "unshare", "umount", "-l", str(hut.namespace)]
         self.assertIn(umount, host.calls)
         self.assertLess(
@@ -2693,7 +2696,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertFalse(hut.runtime.exists())
         host = FakeHost(self.home)
         self._create()
-        commands.rm("agent", home=False, dirs=self.dirs, runner=host)
+        lifecycle.rm("agent", home=False, dirs=self.dirs, runner=host)
         self.assertNotIn(umount, host.calls)
 
     def _locked(self, hut):
@@ -2709,7 +2712,7 @@ with mock.patch.object(cli, "unit_netns", held):
         def run():
             try:
                 call()
-            except commands.HutError as exc:
+            except huts.HutError as exc:
                 raised.append(exc)
 
         thread = threading.Thread(target=run, daemon=True)
@@ -2725,11 +2728,11 @@ with mock.patch.object(cli, "unit_netns", held):
         source = self.home / "notes"
         source.write_text("mine")
         starts = {
-            "agent": lambda host: commands.enter(
+            "agent": lambda host: lifecycle.enter(
                 "agent", ["id"], root=False, dirs=self.dirs, cwd=self.home,
                 environ=self.env, isatty=False, runner=host,
                 execvp=lambda *a: None),
-            "copied": lambda host: commands.cp(
+            "copied": lambda host: transfer.cp(
                 [str(source)], "copied:~", dirs=self.dirs, runner=host,
                 spawn=FakeTar(), warn=self.fail)}
         for name, start in starts.items():
@@ -2750,7 +2753,7 @@ with mock.patch.object(cli, "unit_netns", held):
         hut, _ = self._create()
         fd = self._locked(hut)
         host = FakeHost(self.home)
-        thread, raised = self._behind(lambda: commands.rm(
+        thread, raised = self._behind(lambda: lifecycle.rm(
             "agent", home=False, dirs=self.dirs, runner=host))
         self.assertEqual(host.calls, [])
         os.close(fd)
@@ -2773,7 +2776,7 @@ with mock.patch.object(cli, "unit_netns", held):
             self):
         """Two at once would each write the policy they read, and the
         later would drop the earlier's rules."""
-        for change in (commands.allow, commands.block):
+        for change in (policy_edit.allow, policy_edit.block):
             with self.subTest(change.__name__):
                 hut, _ = self._create(change.__name__)
                 fd = self._locked(hut)
@@ -2814,12 +2817,12 @@ with mock.patch.object(cli, "unit_netns", held):
         def asking(_question):
             seen.append(("question", self._free(hut)))
             return "y"
-        commands.edit_policy(
+        policy_edit.edit_policy(
             "agent", dirs=self.dirs, environ=self.env, isatty=False,
             runner=runner,
             edit=editing(self._editor(_document("* b.example * allow"))[0]),
             ask=self.fail, pause=self.fail)
-        commands.rules(
+        policy_edit.rules(
             "agent", dirs=self.dirs, environ=self.env, isatty=True,
             runner=runner,
             edit=editing(self._rewriter(self._set("/x", "allow"))),
@@ -2834,23 +2837,23 @@ with mock.patch.object(cli, "unit_netns", held):
         by hand, under podman unshare."""
         hut, _ = self._create()
         (hut.home / "notes").write_text("mine")
-        commands.rm("agent", home=False, dirs=self.dirs,
-                    runner=FakeHost(self.home))
-        with self.assertRaisesRegex(commands.HutError, "no hut agent"):
-            commands.rm("agent", home=False, dirs=self.dirs,
-                        runner=FakeHost(self.home))
+        lifecycle.rm("agent", home=False, dirs=self.dirs,
+                     runner=FakeHost(self.home))
+        with self.assertRaisesRegex(huts.HutError, "no hut agent"):
+            lifecycle.rm("agent", home=False, dirs=self.dirs,
+                         runner=FakeHost(self.home))
         self.assertTrue(hut.home.exists())
-        commands.rm("agent", home=True, dirs=self.dirs,
-                    runner=FakeHost(self.home))
+        lifecycle.rm("agent", home=True, dirs=self.dirs,
+                     runner=FakeHost(self.home))
         self.assertFalse(hut.share.exists())
-        with self.assertRaisesRegex(commands.HutError, "no hut agent"):
-            commands.rm("agent", home=True, dirs=self.dirs,
-                        runner=FakeHost(self.home))
+        with self.assertRaisesRegex(huts.HutError, "no hut agent"):
+            lifecycle.rm("agent", home=True, dirs=self.dirs,
+                         runner=FakeHost(self.home))
 
     def test_ls_lists_each_hut_and_its_state(self):
         self._create("a")
         self._create("b")
-        rows = commands.ls(dirs=self.dirs, runner=FakeHost(self.home))
+        rows = views.ls(dirs=self.dirs, runner=FakeHost(self.home))
         self.assertEqual([r[0] for r in rows], ["a", "b"])
 
     def test_what_follows_the_first_separator_is_the_command(self):
@@ -2892,8 +2895,9 @@ with mock.patch.object(cli, "unit_netns", held):
                       auth_format="Bearer {secret}")
         values.update(over)
         host = host or FakeHost(self.home)
-        return commands.credential_add(credential, secret, dirs=self.dirs,
-                                       runner=host, **values), host
+        return credential_commands.credential_add(
+            credential, secret, dirs=self.dirs, runner=host,
+            **values), host
 
     def _brokered(self, name="brokered.json", host="api.x"):
         path = self.policy.with_name(name)
@@ -2901,7 +2905,7 @@ with mock.patch.object(cli, "unit_netns", held):
         return path
 
     def test_a_secret_is_sealed_by_its_standard_input(self):
-        (huts, _), host = self._add(secret="sk-real\n")
+        (replaced, _), host = self._add(secret="sk-real\n")
         (argv,) = [c for c in host.calls if c[0] == "systemd-creds"]
         self.assertEqual(argv, ["systemd-creds", "--user", "encrypt",
                                 "--name=k", "-", argv[-1]])
@@ -2910,14 +2914,14 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(sealed(self.dirs, "k").stat().st_mode & 0o777,
                          0o600)
         self.assertNotIn("sk-real", described(self.dirs, "k").read_text())
-        self.assertEqual(huts, [])
-        self.assertEqual(commands.credential_ls(dirs=self.dirs),
+        self.assertEqual(replaced, [])
+        self.assertEqual(credential_commands.credential_ls(dirs=self.dirs),
                          [("k", "K", "api.x", "-")])
 
     def test_a_new_credential_needs_its_hosts_and_variable(self):
-        with self.assertRaisesRegex(commands.HutError, "needs --host"):
+        with self.assertRaisesRegex(huts.HutError, "needs --host"):
             self._add(hosts=[])
-        with self.assertRaisesRegex(commands.HutError, "no {secret}"):
+        with self.assertRaisesRegex(huts.HutError, "no {secret}"):
             self._add(auth_format="Bearer")
         self.assertFalse(credentials_root(self.dirs).exists())
 
@@ -2926,7 +2930,7 @@ with mock.patch.object(cli, "unit_netns", held):
         args = parse(["credential", "add", "k", "--host", "api.x",
                       "--env", "K", "--placeholder-prefix", "gho_"])
         host = FakeHost(self.home)
-        add = commands.credential_add
+        add = credential_commands.credential_add
         with mock.patch.object(cli, "credential_add",
                                side_effect=lambda *a, **kw: add(
                                    *a, runner=host, **kw)), \
@@ -2938,17 +2942,17 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertRegex(before["placeholder"], r"^gho_[0-9a-f]{32}$")
         self.assertIn(f"Environment=K={before['placeholder']}",
                       hut.container_file.read_text())
-        (huts, moved), _ = self._add(secret="sk-new",
-                                    placeholder_prefix="gho_")
-        self.assertEqual((huts, moved), (["agent"], False))
+        (replaced, moved), _ = self._add(secret="sk-new",
+                                         placeholder_prefix="gho_")
+        self.assertEqual((replaced, moved), (["agent"], False))
         after = json.loads(described(self.dirs, "k").read_text())
         self.assertEqual(after["placeholder"], before["placeholder"])
 
     def test_changing_a_prefix_reports_a_workload_restart(self):
         self._add()
         hut, _ = self._create(policy=self._brokered())
-        (huts, moved), _ = self._add(placeholder_prefix="gho_")
-        self.assertEqual((huts, moved), (["agent"], True))
+        (replaced, moved), _ = self._add(placeholder_prefix="gho_")
+        self.assertEqual((replaced, moved), (["agent"], True))
         self.assertIn("Environment=K=gho_", hut.container_file.read_text())
 
     def test_an_invalid_prefix_changes_nothing(self):
@@ -2956,7 +2960,7 @@ with mock.patch.object(cli, "unit_netns", held):
         before = described(self.dirs, "k").read_bytes()
         for prefix in ("", "gho_\n", "a" * 49, "{secret}", "-bad"):
             with self.subTest(prefix=prefix), self.assertRaisesRegex(
-                    commands.HutError, "placeholder prefix"):
+                    huts.HutError, "placeholder prefix"):
                 self._add(placeholder_prefix=prefix)
             self.assertEqual(described(self.dirs, "k").read_bytes(), before)
 
@@ -2972,7 +2976,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertIn(f"Environment=K={placeholder}",
                       hut.container_file.read_text())
         self.assertNotIn("sk-real", unit + hut.container_file.read_text())
-        self.assertEqual(commands.credential_ls(dirs=self.dirs),
+        self.assertEqual(credential_commands.credential_ls(dirs=self.dirs),
                          [("k", "K", "api.x", "agent")])
 
     def test_allow_on_a_brokered_host_says_whether_it_is_keyed(self):
@@ -2980,14 +2984,14 @@ with mock.patch.object(cli, "unit_netns", held):
         hut, _ = self._create(policy=self._brokered())
         stopped = FakeHost(self.home, dirs=self.dirs,
                            listener_state="inactive")
-        applied = commands.allow("agent", "api.x", methods=["GET"],
-                                 paths=["/user"], dirs=self.dirs,
-                                 runner=stopped)
-        self.assertEqual(applied, commands.Applied(False, keyless="k"))
-        applied = commands.allow("agent", "api.x", methods=["GET"],
-                                 paths=["/v2/*"], credential="k",
-                                 dirs=self.dirs, runner=stopped)
-        self.assertEqual(applied, commands.Applied(False))
+        applied = policy_edit.allow("agent", "api.x", methods=["GET"],
+                                    paths=["/user"], dirs=self.dirs,
+                                    runner=stopped)
+        self.assertEqual(applied, Applied(False, keyless="k"))
+        applied = policy_edit.allow("agent", "api.x", methods=["GET"],
+                                    paths=["/v2/*"], credential="k",
+                                    dirs=self.dirs, runner=stopped)
+        self.assertEqual(applied, Applied(False))
         rules = json.loads(hut.policy.read_text())["rules"]
         self.assertIn({"method": "GET", "host": "api.x", "path": "/user",
                        "action": "allow"}, rules)
@@ -2997,7 +3001,7 @@ with mock.patch.object(cli, "unit_netns", held):
         out = io.StringIO()
         with mock.patch("sys.stdout", out):
             cli._applied("agent", "api.x allowed", "",
-                         commands.Applied(False, keyless="k"))
+                         Applied(False, keyless="k"))
         self.assertIn("the rule is keyless: its requests go through the "
                       "broker without k", out.getvalue())
 
@@ -3008,7 +3012,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self._add()
         hut, _ = self._create(policy=self._brokered())
         before = hut.policy.read_text()
-        applied = commands.allow(
+        applied = policy_edit.allow(
             "agent", "api.x", methods=[], paths=["/v1/*"], dirs=self.dirs,
             runner=FakeHost(self.home, dirs=self.dirs,
                             listener_state="inactive"))
@@ -3023,11 +3027,11 @@ with mock.patch.object(cli, "unit_netns", held):
         slashed = self.policy.with_name("slashed.json")
         slashed.write_text(_document("GET api.x /a%2Fb allow credential=k"))
         hut, _ = self._create(policy=slashed)
-        applied = commands.allow(
+        applied = policy_edit.allow(
             "agent", "api.x", methods=["GET"], paths=["/a%2Fb"],
             dirs=self.dirs, runner=FakeHost(self.home, dirs=self.dirs,
                                             listener_state="inactive"))
-        self.assertEqual(applied, commands.Applied(False))
+        self.assertEqual(applied, Applied(False))
         self.assertIn({"method": "GET", "host": "api.x", "path": "/a/b",
                        "action": "allow", "credential": "k"},
                       json.loads(hut.policy.read_text())["rules"])
@@ -3035,11 +3039,11 @@ with mock.patch.object(cli, "unit_netns", held):
     def test_create_refuses_a_credential_sent_where_it_was_not_added_for(
             self):
         self._add()
-        with self.assertRaisesRegex(commands.HutError, "for api.x only"):
+        with self.assertRaisesRegex(huts.HutError, "for api.x only"):
             self._create(policy=self._brokered(host="evil.example"))
         env = {k: v for k, v in self.env.items() if k != "XDG_RUNTIME_DIR"}
         self.dirs = user_dirs(env)
-        with self.assertRaisesRegex(commands.HutError, "XDG_RUNTIME_DIR"):
+        with self.assertRaisesRegex(huts.HutError, "XDG_RUNTIME_DIR"):
             self._create(policy=self._brokered())
         self.assertFalse(Hut("agent", self.dirs).config.exists())
 
@@ -3049,11 +3053,11 @@ with mock.patch.object(cli, "unit_netns", held):
         self._add()
         hut, _ = self._create(policy=self._brokered())
         before = json.loads(described(self.dirs, "k").read_text())
-        (huts, moved), host = self._add(secret="sk-new", hosts=[],
-                                         env="K2", auth_header=None,
-                                         auth_format=None)
+        (replaced, moved), host = self._add(secret="sk-new", hosts=[],
+                                            env="K2", auth_header=None,
+                                            auth_format=None)
         after = json.loads(described(self.dirs, "k").read_text())
-        self.assertEqual((huts, moved), (["agent"], True))
+        self.assertEqual((replaced, moved), (["agent"], True))
         self.assertEqual(after, {**before, "env": "K2"})
         self.assertIn(f"K2={before['placeholder']}",
                       hut.container_file.read_text())
@@ -3068,7 +3072,7 @@ with mock.patch.object(cli, "unit_netns", held):
         host = FakeHost(self.home, broker_state="inactive")
         self._add(secret="sk-newer", hosts=[], env=None, host=host)
         self.assertNotIn(start, host.calls)
-        with self.assertRaisesRegex(commands.HutError,
+        with self.assertRaisesRegex(huts.HutError,
                                     "broker of agent did not start"):
             self._add(secret="sk-newest", hosts=[], env=None,
                       host=FakeHost(self.home, broker=False))
@@ -3077,7 +3081,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self._add()
         self._create(policy=self._brokered())
         before = described(self.dirs, "k").read_text()
-        with self.assertRaisesRegex(commands.HutError,
+        with self.assertRaisesRegex(huts.HutError,
                                     "hut agent: .*for api.y only"):
             self._add(hosts=["api.y"])
         self.assertEqual(described(self.dirs, "k").read_text(), before)
@@ -3085,24 +3089,24 @@ with mock.patch.object(cli, "unit_netns", held):
     def test_a_credential_a_hut_names_is_not_removed(self):
         self._add()
         self._create(policy=self._brokered())
-        with self.assertRaisesRegex(commands.HutError, "named by"):
-            commands.credential_rm("k", dirs=self.dirs)
-        commands.rm("agent", home=True, dirs=self.dirs,
-                    runner=FakeHost(self.home))
-        commands.credential_rm("k", dirs=self.dirs)
+        with self.assertRaisesRegex(huts.HutError, "named by"):
+            credential_commands.credential_rm("k", dirs=self.dirs)
+        lifecycle.rm("agent", home=True, dirs=self.dirs,
+                     runner=FakeHost(self.home))
+        credential_commands.credential_rm("k", dirs=self.dirs)
         self.assertEqual(list(credentials_root(self.dirs).iterdir()), [])
-        with self.assertRaisesRegex(commands.HutError, "no credential"):
-            commands.credential_rm("k", dirs=self.dirs)
+        with self.assertRaisesRegex(huts.HutError, "no credential"):
+            credential_commands.credential_rm("k", dirs=self.dirs)
 
     def test_enter_starts_a_stopped_broker_and_says_if_it_did_not(self):
         self._add()
         self._create(policy=self._brokered())
         for works in (True, False):
             host, ran, said = FakeHost(self.home, broker=works), [], []
-            commands.enter("agent", ["id"], root=False, dirs=self.dirs,
-                           cwd=self.home, environ=self.env, isatty=False,
-                           runner=host, execvp=lambda f, a: ran.append(a),
-                           warn=said.append)
+            lifecycle.enter("agent", ["id"], root=False, dirs=self.dirs,
+                            cwd=self.home, environ=self.env, isatty=False,
+                            runner=host, execvp=lambda f, a: ran.append(a),
+                            warn=said.append)
             with self.subTest(works=works):
                 self.assertIn(["systemctl", "--user", "start",
                                "moathut-agent-broker.service"],
@@ -3116,8 +3120,8 @@ with mock.patch.object(cli, "unit_netns", held):
         self._add()
         hut, _ = self._create(policy=self._brokered())
         host = FakeHost(self.home)
-        commands.stop("agent", dirs=self.dirs, runner=host)
-        commands.rm("agent", home=False, dirs=self.dirs, runner=host)
+        lifecycle.stop("agent", dirs=self.dirs, runner=host)
+        lifecycle.rm("agent", home=False, dirs=self.dirs, runner=host)
         stops = [c for c in host.calls if c[:3] == ["systemctl", "--user",
                                                     "stop"]]
         self.assertEqual(len(stops), 2)
@@ -3127,12 +3131,12 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertFalse(hut.broker_file.exists())
         self._create()
         host = FakeHost(self.home)
-        commands.stop("agent", dirs=self.dirs, runner=host)
+        lifecycle.stop("agent", dirs=self.dirs, runner=host)
         self.assertIn(["systemctl", "--user", "stop", hut.pod_service,
                        hut.netns_service], host.calls)
         hut.netns_file.unlink()
         host = FakeHost(self.home)
-        commands.stop("agent", dirs=self.dirs, runner=host)
+        lifecycle.stop("agent", dirs=self.dirs, runner=host)
         self.assertIn(["systemctl", "--user", "stop", hut.pod_service],
                       host.calls)
 
@@ -3151,34 +3155,34 @@ with mock.patch.object(cli, "unit_netns", held):
         hut.netns_file.unlink()
         hut.containers_conf.unlink()
         hut.container_file.write_text("from before\n")
-        commands.allow("agent", "example.com", methods=[], paths=[],
-                       dirs=self.dirs, pause=self.fail,
-                       runner=self._host(pod_state="active"))
+        policy_edit.allow("agent", "example.com", methods=[], paths=[],
+                          dirs=self.dirs, pause=self.fail,
+                          runner=self._host(pod_state="active"))
         self.assertEqual({p: p.read_text() for p in old}, old)
         self.assertFalse(hut.netns_file.exists())
         self.assertFalse(hut.containers_conf.exists())
         self.assertNotEqual(hut.container_file.read_text(), "from before\n")
         host = FakeHost(self.home)
-        commands.enter("agent", ["id"], root=False, dirs=self.dirs,
-                       cwd=self.home, environ=self.env, isatty=False,
-                       runner=host, execvp=lambda f, a: None)
+        lifecycle.enter("agent", ["id"], root=False, dirs=self.dirs,
+                        cwd=self.home, environ=self.env, isatty=False,
+                        runner=host, execvp=lambda f, a: None)
         settings = Settings.from_json(hut.settings.read_text())
-        for path, text in commands._written(hut, settings, None).items():
+        for path, text in huts.rendered_files(hut, settings, None).items():
             with self.subTest(path=path.name):
                 self.assertEqual(path.read_text(), text)
         reload = ["systemctl", "--user", "daemon-reload"]
         start = ["systemctl", "--user", "start", hut.service]
         self.assertLess(host.calls.index(reload), host.calls.index(start))
         host = FakeHost(self.home)
-        commands.enter("agent", ["id"], root=False, dirs=self.dirs,
-                       cwd=self.home, environ=self.env, isatty=False,
-                       runner=host, execvp=lambda f, a: None)
+        lifecycle.enter("agent", ["id"], root=False, dirs=self.dirs,
+                        cwd=self.home, environ=self.env, isatty=False,
+                        runner=host, execvp=lambda f, a: None)
         self.assertNotIn(reload, host.calls)
         hut.prompt.write_text("# the prompt it started with\n")
         host = FakeHost(self.home, pod_state="active")
-        commands.enter("agent", ["id"], root=False, dirs=self.dirs,
-                       cwd=self.home, environ=self.env, isatty=False,
-                       runner=host, execvp=lambda f, a: None)
+        lifecycle.enter("agent", ["id"], root=False, dirs=self.dirs,
+                        cwd=self.home, environ=self.env, isatty=False,
+                        runner=host, execvp=lambda f, a: None)
         self.assertNotIn(reload, host.calls)
         self.assertEqual(hut.prompt.read_text(),
                          "# the prompt it started with\n")
@@ -3198,10 +3202,10 @@ with mock.patch.object(cli, "unit_netns", held):
             left.chmod(0o500)
             self.addCleanup(lambda: left.exists() and left.chmod(0o700))
             host = FakeHost(self.home, broker_state=state)
-            commands.enter("agent", ["id"], root=False, dirs=self.dirs,
-                           cwd=self.home, environ=self.env, isatty=False,
-                           runner=host, execvp=lambda f, a: None,
-                           warn=lambda m: None)
+            lifecycle.enter("agent", ["id"], root=False, dirs=self.dirs,
+                            cwd=self.home, environ=self.env, isatty=False,
+                            runner=host, execvp=lambda f, a: None,
+                            warn=lambda m: None)
             with self.subTest(state=state):
                 self.assertEqual(not left.exists(), cleared)
                 stop = ["systemctl", "--user", "stop", hut.broker_service]
@@ -3268,10 +3272,10 @@ with mock.patch.object(cli, "unit_netns", held):
     def test_allow_reloads_the_listeners_and_restarts_nothing(self):
         hut, _ = self._create()
         host = self._host()
-        self.assertEqual(commands.allow("agent", "Example.com", methods=[],
-                                        paths=[], dirs=self.dirs,
-                                        runner=host, pause=self.fail),
-                         commands.Applied(True))
+        self.assertEqual(policy_edit.allow("agent", "Example.com", methods=[],
+                                           paths=[], dirs=self.dirs,
+                                           runner=host, pause=self.fail),
+                         Applied(True))
         self.assertIn({"method": "*", "host": "example.com", "path": "*",
                        "action": "allow"},
                       json.loads(hut.policy.read_text())["rules"])
@@ -3290,10 +3294,10 @@ with mock.patch.object(cli, "unit_netns", held):
     def test_allow_on_a_stopped_hut_applies_from_its_next_start(self):
         hut, _ = self._create()
         host = self._host(listener_state="inactive")
-        self.assertEqual(commands.allow("agent", "example.com", methods=[],
-                                        paths=[], dirs=self.dirs,
-                                        runner=host),
-                         commands.Applied(False))
+        self.assertEqual(policy_edit.allow("agent", "example.com", methods=[],
+                                           paths=[], dirs=self.dirs,
+                                           runner=host),
+                         Applied(False))
         self.assertIn("example.com", hut.policy.read_text())
         self.assertEqual(self._restarts(host), [])
         self.assertEqual(self._reloads(host), [])
@@ -3304,15 +3308,15 @@ with mock.patch.object(cli, "unit_netns", held):
         hut, _ = self._create()
         host = self._host(resolved={"nas.lan": ["192.168.0.5"]})
         self.assertEqual(
-            commands.allow("agent", "nas.lan", methods=[], paths=[],
-                           internal=True, dirs=self.dirs, runner=host,
-                           pause=self.fail),
-            commands.Applied(True, pinned=("192.168.0.5",)))
+            policy_edit.allow("agent", "nas.lan", methods=[], paths=[],
+                              internal=True, dirs=self.dirs, runner=host,
+                              pause=self.fail),
+            Applied(True, pinned=("192.168.0.5",)))
         doc = json.loads(hut.policy.read_text())
         self.assertEqual(doc["internal_expected"], ["nas.lan"])
         self.assertIn({"method": "*", "host": "nas.lan", "path": "*",
                        "action": "allow"}, doc["rules"])
-        self.assertIsNone(commands.allow(
+        self.assertIsNone(policy_edit.allow(
             "agent", "nas.lan", methods=[], paths=[], internal=True,
             dirs=self.dirs, runner=host))
 
@@ -3320,13 +3324,13 @@ with mock.patch.object(cli, "unit_netns", held):
         """The rule is there; the listing is the change asked for."""
         hut, _ = self._create()
         host = self._host()
-        commands.allow("agent", "nas.lan", methods=[], paths=[],
-                       dirs=self.dirs, runner=host, pause=self.fail)
+        policy_edit.allow("agent", "nas.lan", methods=[], paths=[],
+                          dirs=self.dirs, runner=host, pause=self.fail)
         rules = json.loads(hut.policy.read_text())["rules"]
-        applied = commands.allow("agent", "nas.lan", methods=[], paths=[],
-                                 internal=True, dirs=self.dirs,
-                                 runner=host, pause=self.fail)
-        self.assertEqual(applied, commands.Applied(True, pinned=()))
+        applied = policy_edit.allow("agent", "nas.lan", methods=[], paths=[],
+                                    internal=True, dirs=self.dirs,
+                                    runner=host, pause=self.fail)
+        self.assertEqual(applied, Applied(True, pinned=()))
         doc = json.loads(hut.policy.read_text())
         self.assertEqual(doc["rules"], rules)
         self.assertEqual(doc["internal_expected"], ["nas.lan"])
@@ -3335,9 +3339,9 @@ with mock.patch.object(cli, "unit_netns", held):
         hut, _ = self._create()
         host = self._host(listener_state="inactive")
         self.assertEqual(
-            commands.allow("agent", "nas.lan", methods=[], paths=[],
-                           internal=True, dirs=self.dirs, runner=host),
-            commands.Applied(False))
+            policy_edit.allow("agent", "nas.lan", methods=[], paths=[],
+                              internal=True, dirs=self.dirs, runner=host),
+            Applied(False))
         self.assertEqual(
             json.loads(hut.policy.read_text())["internal_expected"],
             ["nas.lan"])
@@ -3345,11 +3349,11 @@ with mock.patch.object(cli, "unit_netns", held):
     def test_the_command_line_says_where_an_internal_allow_is_pinned(self):
         from moathut import cli
         for applied, said in (
-                (commands.Applied(True, pinned=("10.0.0.5",)),
+                (Applied(True, pinned=("10.0.0.5",)),
                  "nas.lan is dialled in private space at 10.0.0.5"),
-                (commands.Applied(True, pinned=()),
+                (Applied(True, pinned=()),
                  "nas.lan resolved to no address in private space"),
-                (commands.Applied(False),
+                (Applied(False),
                  "nas.lan is pinned to the addresses it resolves to when "
                  "the hut starts")):
             with self.subTest(said=said):
@@ -3369,12 +3373,12 @@ with mock.patch.object(cli, "unit_netns", held):
         names the old after the wait is restarted, and read at start."""
         hut, _ = self._create()
         host, waits = self._host(reloads=False), []
-        self.assertEqual(commands.allow("agent", "example.com", methods=[],
-                                        paths=[], dirs=self.dirs,
-                                        runner=host, pause=waits.append),
-                         commands.Applied(True,
-                                          "it did not take the reload"))
-        self.assertEqual(sum(waits), commands._RELOAD_WAIT)
+        self.assertEqual(policy_edit.allow("agent", "example.com", methods=[],
+                                           paths=[], dirs=self.dirs,
+                                           runner=host, pause=waits.append),
+                         Applied(True,
+                                 "it did not take the reload"))
+        self.assertEqual(sum(waits), policy_edit._RELOAD_WAIT)
         self.assertLess(
             host.calls.index(["systemctl", "--user", "reload",
                               hut.inspect_service]),
@@ -3389,7 +3393,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(
             self._edit(self._editor(_document(tls="splice"))[0],
                        host=host),
-            commands.Applied(True, '"tls" changed'))
+            Applied(True, '"tls" changed'))
         self.assertEqual(self._reloads(host), [hut.resolve_service])
         self.assertEqual(self._restarts(host), [[
             "systemctl", "--user", "try-restart", hut.inspect_service]])
@@ -3398,24 +3402,24 @@ with mock.patch.object(cli, "unit_netns", held):
         hut, _ = self._create()
         before = hut.policy.read_text()
         host = FakeHost(self.home)
-        self.assertIsNone(commands.allow("agent", "pypi.org", methods=[],
-                                         paths=[], dirs=self.dirs,
-                                         runner=host))
-        with self.assertRaisesRegex(commands.HutError, "not a host name"):
-            commands.allow("agent", "*.x", methods=[], paths=[],
-                           dirs=self.dirs, runner=host)
+        self.assertIsNone(policy_edit.allow("agent", "pypi.org", methods=[],
+                                            paths=[], dirs=self.dirs,
+                                            runner=host))
+        with self.assertRaisesRegex(huts.HutError, "not a host name"):
+            policy_edit.allow("agent", "*.x", methods=[], paths=[],
+                              dirs=self.dirs, runner=host)
         self.assertEqual(hut.policy.read_text(), before)
         self.assertEqual(host.calls, [])
 
     def test_block_reloads_the_listeners_and_restarts_nothing(self):
         hut, _ = self._create()
         host = self._host()
-        self.assertEqual(commands.block("agent", "*.datadoghq.com",
-                                        methods=["post"],
-                                        paths=["/api/v2/logs"], status=202,
-                                        dirs=self.dirs, runner=host,
-                                        pause=self.fail),
-                         commands.Applied(True))
+        self.assertEqual(policy_edit.block("agent", "*.datadoghq.com",
+                                           methods=["post"],
+                                           paths=["/api/v2/logs"], status=202,
+                                           dirs=self.dirs, runner=host,
+                                           pause=self.fail),
+                         Applied(True))
         self.assertIn({"method": "POST", "host": "*.datadoghq.com",
                        "path": "/api/v2/logs", "action": "block",
                        "status": 202},
@@ -3427,21 +3431,21 @@ with mock.patch.object(cli, "unit_netns", held):
     def test_a_block_blocked_already_or_refused_changes_nothing(self):
         hut, _ = self._create()
         host = FakeHost(self.home)
-        commands.block("agent", "x.example", methods=[], paths=[],
-                       dirs=self.dirs, runner=host, pause=lambda s: None)
+        policy_edit.block("agent", "x.example", methods=[], paths=[],
+                          dirs=self.dirs, runner=host, pause=lambda s: None)
         before = hut.policy.read_text()
         calls = len(host.calls)
-        self.assertIsNone(commands.block("agent", "x.example", methods=[],
-                                         paths=[], dirs=self.dirs,
-                                         runner=host))
+        self.assertIsNone(policy_edit.block("agent", "x.example", methods=[],
+                                            paths=[], dirs=self.dirs,
+                                            runner=host))
         for kwargs, words in (
                 ({"host": "a b"}, "block: host"),
                 ({"host": "x.example", "status": 302}, "status 302"),
                 ({"host": "x.example", "status": 101}, "status 101")):
             with self.subTest(**kwargs), \
-                    self.assertRaisesRegex(commands.HutError, words):
-                commands.block("agent", methods=[], paths=[],
-                               dirs=self.dirs, runner=host, **kwargs)
+                    self.assertRaisesRegex(huts.HutError, words):
+                policy_edit.block("agent", methods=[], paths=[],
+                                  dirs=self.dirs, runner=host, **kwargs)
         self.assertEqual(hut.policy.read_text(), before)
         self.assertEqual(len(host.calls), calls)
         self.assertEqual(
@@ -3452,11 +3456,11 @@ with mock.patch.object(cli, "unit_netns", held):
         hut, _ = self._create()
         hut.policy.write_text(_document("* *.apple.com * splice"))
         host = FakeHost(self.home)
-        with self.assertRaisesRegex(commands.HutError, "inside splice"):
-            commands.block("agent", "tracking.apple.com", methods=["GET"],
-                           paths=[], dirs=self.dirs, runner=host)
-        commands.block("agent", "tracking.apple.com", methods=[], paths=[],
-                       dirs=self.dirs, runner=host, pause=lambda s: None)
+        with self.assertRaisesRegex(huts.HutError, "inside splice"):
+            policy_edit.block("agent", "tracking.apple.com", methods=["GET"],
+                              paths=[], dirs=self.dirs, runner=host)
+        policy_edit.block("agent", "tracking.apple.com", methods=[], paths=[],
+                          dirs=self.dirs, runner=host, pause=lambda s: None)
         self.assertIn({"method": "*", "host": "tracking.apple.com",
                        "path": "*", "action": "block"},
                       json.loads(hut.policy.read_text())["rules"])
@@ -3474,7 +3478,7 @@ with mock.patch.object(cli, "unit_netns", held):
         return edit, runs
 
     def _edit(self, edit, *, isatty=False, ask=None, host=None, env=None):
-        return commands.edit_policy(
+        return policy_edit.edit_policy(
             "agent", dirs=self.dirs, environ=env or self.env, isatty=isatty,
             runner=host or self._host(), edit=edit,
             ask=ask or self.fail, pause=self.fail)
@@ -3486,7 +3490,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(self._edit(edit, host=host,
                                     env={**self.env,
                                          "EDITOR": "code --wait"}),
-                         commands.Applied(True))
+                         Applied(True))
         (argv,) = runs
         self.assertEqual(argv[:2], ["code", "--wait"])
         self.assertNotEqual(Path(argv[-1]), hut.policy)
@@ -3509,7 +3513,7 @@ with mock.patch.object(cli, "unit_netns", held):
                             "no credential")):
             host = FakeHost(self.home)
             with self.subTest(bad), \
-                    self.assertRaisesRegex(commands.HutError, words):
+                    self.assertRaisesRegex(huts.HutError, words):
                 self._edit(self._editor(bad)[0], host=host)
             self.assertEqual(hut.policy.read_text(), before)
             self.assertEqual(host.calls, [])
@@ -3519,7 +3523,7 @@ with mock.patch.object(cli, "unit_netns", held):
                           "policy.json", "prompt.sh", "resolve-static.json",
                           "seccomp.json"])
         failing = lambda argv: subprocess.CompletedProcess(argv, 1)
-        with self.assertRaisesRegex(commands.HutError, "exited 1"):
+        with self.assertRaisesRegex(huts.HutError, "exited 1"):
             self._edit(failing)
         self.assertEqual(hut.policy.read_text(), before)
 
@@ -3532,7 +3536,7 @@ with mock.patch.object(cli, "unit_netns", held):
 
         def missing(argv):
             raise FileNotFoundError(2, "No such file or directory", argv[0])
-        with self.assertRaisesRegex(commands.HutError,
+        with self.assertRaisesRegex(huts.HutError,
                                     "no editor vi: set VISUAL or EDITOR"):
             self._edit(missing)
         self.assertEqual(hut.policy.read_text(), before)
@@ -3550,7 +3554,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertIn("y.z", hut.policy.read_text())
         before = hut.policy.read_text()
         with mock.patch("sys.stderr"), \
-                self.assertRaisesRegex(commands.HutError, "unchanged"):
+                self.assertRaisesRegex(huts.HutError, "unchanged"):
             self._edit(self._editor('{"hosts": "x"}')[0], isatty=True,
                        ask=lambda q: "n")
         self.assertEqual(hut.policy.read_text(), before)
@@ -3564,7 +3568,7 @@ with mock.patch.object(cli, "unit_netns", held):
         brokered = self._brokered().read_text()
         host = self._host()
         self.assertEqual(self._edit(self._editor(brokered)[0], host=host),
-                         commands.Applied(True, "its broker is new"))
+                         Applied(True, "its broker is new"))
         self.assertTrue(hut.broker_file.is_file())
         self.assertIn(f"unix:{hut.broker_socket}",
                       hut.inspect_file.read_text())
@@ -3578,7 +3582,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(
             self._edit(self._editor(_document("* pypi.org * allow"))[0],
                        host=host),
-            commands.Applied(True, "its broker is gone"))
+            Applied(True, "its broker is gone"))
         self.assertFalse(hut.broker_file.exists())
         self.assertNotIn("--broker", hut.inspect_file.read_text())
         self.assertIn(["systemctl", "--user", "stop", hut.broker_service],
@@ -3608,7 +3612,7 @@ with mock.patch.object(cli, "unit_netns", held):
     def _rules(self, edit, *, answers=("y",), host=None, narrow=None,
                written=None, isatty=True):
         answers = list(answers)
-        return commands.rules(
+        return policy_edit.rules(
             "agent", narrow, dirs=self.dirs, environ=self.env,
             isatty=isatty, runner=host or self._host(), edit=edit,
             ask=lambda _q: answers.pop(0), pause=self.fail,
@@ -3633,7 +3637,7 @@ with mock.patch.object(cli, "unit_netns", held):
             self._rules(self._rewriter(self._set("/logs", "202"),
                                        seen=seen),
                         written=written, host=host),
-            commands.Applied(True))
+            Applied(True))
         (draft,) = seen
         self.assertRegex(draft, r"(?m)^# action\s+method\s+host\s+path"
                                 r"\s+n\s+decided by$")
@@ -3726,7 +3730,7 @@ with mock.patch.object(cli, "unit_netns", held):
             self.assertEqual(hut.policy.read_text(), before)
         self.assertEqual(self._rules(self._rewriter(edit, mended),
                                      answers=("", "y")),
-                         commands.Applied(True))
+                         Applied(True))
         self.assertIn('"path": "/x"', hut.policy.read_text())
 
     def test_rules_writes_both_readings_of_an_encoded_slash(self):
@@ -3754,7 +3758,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertNotIn("b.example ", seen[0])
         self.assertEqual([w.split()[:2] for w in written],
                          [["3", "GET"], ["1", "GET"]])
-        with self.assertRaisesRegex(commands.HutError, "rules: host"):
+        with self.assertRaisesRegex(huts.HutError, "rules: host"):
             self._rules(self.fail, narrow="a.*.example")
 
     def test_rules_with_no_request_opens_nothing(self):
@@ -3767,7 +3771,7 @@ with mock.patch.object(cli, "unit_netns", held):
     def test_rules_needs_a_terminal(self):
         hut, _ = self._create()
         self._requests(hut, (1, "GET", "a.example", "/"))
-        with self.assertRaisesRegex(commands.HutError, "needs a terminal"):
+        with self.assertRaisesRegex(huts.HutError, "needs a terminal"):
             self._rules(self.fail, isatty=False)
 
     def test_rules_writes_nothing_over_a_policy_changed_meanwhile(self):
@@ -3778,11 +3782,11 @@ with mock.patch.object(cli, "unit_netns", held):
         host = self._host()
 
         def meanwhile(text):
-            commands.allow("agent", "b.example", methods=[], paths=[],
-                           dirs=self.dirs, runner=self._host(),
-                           pause=self.fail)
+            policy_edit.allow("agent", "b.example", methods=[], paths=[],
+                              dirs=self.dirs, runner=self._host(),
+                              pause=self.fail)
             return self._set("/x", "allow")(text)
-        with self.assertRaisesRegex(commands.HutError,
+        with self.assertRaisesRegex(huts.HutError,
                                     "changed while the draft was open"):
             self._rules(self._rewriter(meanwhile), host=host)
         between = json.loads(hut.policy.read_text())["rules"]
@@ -3802,18 +3806,18 @@ with mock.patch.object(cli, "unit_netns", held):
         self._requests(hut, (1, "GET", "a.example", "/x"))
 
         def answer(_question):
-            with self.assertRaisesRegex(commands.HutError,
+            with self.assertRaisesRegex(huts.HutError,
                                         "inside splice"):
-                commands.allow("agent", "gs.apple.com", methods=[],
-                               paths=[], dirs=self.dirs,
-                               runner=self._host(), pause=self.fail)
+                policy_edit.allow("agent", "gs.apple.com", methods=[],
+                                  paths=[], dirs=self.dirs,
+                                  runner=self._host(), pause=self.fail)
             return "y"
-        self.assertEqual(commands.rules(
+        self.assertEqual(policy_edit.rules(
             "agent", dirs=self.dirs, environ=self.env, isatty=True,
             runner=self._host(), edit=self._rewriter(self._set("/x",
                                                                "allow")),
             ask=answer, pause=self.fail, write=lambda _line: None),
-            commands.Applied(True))
+            Applied(True))
         self.assertIn('"path": "/x"', hut.policy.read_text())
 
     def test_rules_stages_apart_from_another_rules_while_it_asks(self):
@@ -3828,12 +3832,12 @@ with mock.patch.object(cli, "unit_netns", held):
             self.assertIsNone(self._rules(
                 self._rewriter(self._set("/y", "allow")), answers=("n",)))
             return "y"
-        self.assertEqual(commands.rules(
+        self.assertEqual(policy_edit.rules(
             "agent", dirs=self.dirs, environ=self.env, isatty=True,
             runner=self._host(), edit=self._rewriter(self._set("/x",
                                                                "allow")),
             ask=answer, pause=self.fail, write=lambda _line: None),
-            commands.Applied(True))
+            Applied(True))
         rules = json.loads(hut.policy.read_text())["rules"]
         self.assertIn({"method": "GET", "host": "a.example", "path": "/x",
                        "action": "allow"}, rules)
@@ -3845,12 +3849,12 @@ with mock.patch.object(cli, "unit_netns", held):
         self._requests(hut, (1, "GET", "a.example", "/x"))
 
         def answer(_question):
-            commands.rm("agent", home=False, dirs=self.dirs,
-                        runner=FakeHost(self.home))
+            lifecycle.rm("agent", home=False, dirs=self.dirs,
+                         runner=FakeHost(self.home))
             return "y"
         host = self._host()
-        with self.assertRaisesRegex(commands.HutError, "^no hut agent$"):
-            commands.rules(
+        with self.assertRaisesRegex(huts.HutError, "^no hut agent$"):
+            policy_edit.rules(
                 "agent", dirs=self.dirs, environ=self.env, isatty=True,
                 runner=host, edit=self._rewriter(self._set("/x", "allow")),
                 ask=answer, pause=self.fail, write=lambda _line: None)
@@ -3865,7 +3869,7 @@ with mock.patch.object(cli, "unit_netns", held):
             raise KeyboardInterrupt
         before = hut.policy.read_text()
         with self.assertRaises(KeyboardInterrupt):
-            commands.rules(
+            policy_edit.rules(
                 "agent", dirs=self.dirs, environ=self.env, isatty=True,
                 runner=self._host(), edit=self._rewriter(self._set(
                     "/x", "allow")), ask=interrupt, pause=self.fail,
@@ -3886,7 +3890,7 @@ with mock.patch.object(cli, "unit_netns", held):
             Path(argv[-1]).write_text(_document("* c.example * allow"))
             self.assertIsNone(self._edit(self._editor(None)[0]))
             return subprocess.CompletedProcess(argv, 0)
-        self.assertEqual(self._edit(edit), commands.Applied(True))
+        self.assertEqual(self._edit(edit), Applied(True))
         self.assertIn("c.example", hut.policy.read_text())
         self.assertFalse(list(hut.config.glob(".*")))
 
@@ -3895,12 +3899,12 @@ with mock.patch.object(cli, "unit_netns", held):
         hut, _ = self._create()
 
         def edit(argv):
-            commands.allow("agent", "b.example", methods=[], paths=[],
-                           dirs=self.dirs, runner=self._host(),
-                           pause=self.fail)
+            policy_edit.allow("agent", "b.example", methods=[], paths=[],
+                              dirs=self.dirs, runner=self._host(),
+                              pause=self.fail)
             Path(argv[-1]).write_text(_document("* c.example * allow"))
             return subprocess.CompletedProcess(argv, 0)
-        with self.assertRaisesRegex(commands.HutError,
+        with self.assertRaisesRegex(huts.HutError,
                                     "changed while the draft was open"):
             self._edit(edit)
         self.assertIn("b.example", hut.policy.read_text())
@@ -3913,7 +3917,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual((args.name, args.host), ("agent", "*.example.com"))
         self.assertIsNone(parse(["rules", "agent"]).host)
         with mock.patch.object(cli, "rules",
-                               return_value=commands.Applied(True)) as run, \
+                               return_value=Applied(True)) as run, \
                 mock.patch("sys.stdout") as out:
             cli.run_command(args, tool=(), environ=self.env, cwd=self.home,
                             isatty=True)
@@ -3928,10 +3932,10 @@ with mock.patch.object(cli, "unit_netns", held):
         for works in (True, False):
             host, ran, said = FakeHost(self.home, listener_state="failed",
                                        listeners=works), [], []
-            commands.enter("agent", ["id"], root=False, dirs=self.dirs,
-                           cwd=self.home, environ=self.env, isatty=False,
-                           runner=host, execvp=lambda f, a: ran.append(a),
-                           warn=said.append)
+            lifecycle.enter("agent", ["id"], root=False, dirs=self.dirs,
+                            cwd=self.home, environ=self.env, isatty=False,
+                            runner=host, execvp=lambda f, a: ran.append(a),
+                            warn=said.append)
             with self.subTest(works=works):
                 for unit in ("moathut-agent-inspect.service",
                              "moathut-agent-resolve.service"):
@@ -3943,10 +3947,10 @@ with mock.patch.object(cli, "unit_netns", held):
                 self.assertEqual(len(ran), 1)
                 self.assertEqual(len(said), 0 if works else 2)
         host = FakeHost(self.home)
-        commands.enter("agent", ["id"], root=False, dirs=self.dirs,
-                       cwd=self.home, environ=self.env, isatty=False,
-                       runner=host, execvp=lambda f, a: None,
-                       warn=self.fail)
+        lifecycle.enter("agent", ["id"], root=False, dirs=self.dirs,
+                        cwd=self.home, environ=self.env, isatty=False,
+                        runner=host, execvp=lambda f, a: None,
+                        warn=self.fail)
         self.assertNotIn("reset-failed", str(host.calls))
 
     def test_log_refused_reads_the_record_against_the_policy(self):
@@ -3957,8 +3961,8 @@ with mock.patch.object(cli, "unit_netns", held):
                   reason=DROP_BLOCKED))))
         hut.resolve_status.write_text(json.dumps(
             {"unlisted_names": {"evil.example": 1}}))
-        self.assertEqual(commands.refused("agent", dirs=self.dirs,
-                                          runner=self._host()),
+        self.assertEqual(views.refused("agent", dirs=self.dirs,
+                                       runner=self._host()),
                          ([(1, "evil.example", DROP_BLOCKED, ())],
                           [(1, "evil.example")], None))
 
@@ -3972,11 +3976,11 @@ with mock.patch.object(cli, "unit_netns", held):
                 (self._host(pod=False, counted=(4, 7)), None),
                 (self._host(pod=True, rules=False), None)):
             with self.subTest(drops=drops):
-                self.assertEqual(commands.refused(
+                self.assertEqual(views.refused(
                     "agent", dirs=self.dirs, runner=host)[2], drops)
         with self.assertRaisesRegex(netns.NetnsError, "egress counters"):
-            commands.refused("agent", dirs=self.dirs,
-                             runner=self._host(pod=True, counted=(4,)))
+            views.refused("agent", dirs=self.dirs,
+                          runner=self._host(pod=True, counted=(4,)))
 
     def test_log_refused_reads_the_rotated_records_too(self):
         hut, _ = self._create()
@@ -3987,8 +3991,8 @@ with mock.patch.object(cli, "unit_netns", held):
         hut.record.write_text(refusal)
         record.rotate(hut.record, max_bytes=1)
         hut.record.write_text(refusal)
-        self.assertEqual(commands.refused("agent", dirs=self.dirs,
-                                          runner=self._host())[0],
+        self.assertEqual(views.refused("agent", dirs=self.dirs,
+                                       runner=self._host())[0],
                          [(3, "evil.example", DROP_BLOCKED, ())])
 
     def test_a_rotation_has_the_inspector_reopen_the_record(self):
@@ -3997,11 +4001,11 @@ with mock.patch.object(cli, "unit_netns", held):
         hup = ["systemctl", "--user", "kill", "--kill-whom=main", "-s",
                "HUP", hut.inspect_service]
         hut.record.write_text("{}\n")
-        commands.unit_rotate("agent", dirs=self.dirs, runner=host)
+        unit_commands.unit_rotate("agent", dirs=self.dirs, runner=host)
         self.assertEqual(host.calls, [])
         with hut.record.open("r+") as handle:
             handle.truncate(record.ROTATE_BYTES)
-        commands.unit_rotate("agent", dirs=self.dirs, runner=host)
+        unit_commands.unit_rotate("agent", dirs=self.dirs, runner=host)
         self.assertEqual(host.calls, [hup])
         self.assertFalse(hut.record.exists())
 
@@ -4009,8 +4013,8 @@ with mock.patch.object(cli, "unit_netns", held):
         self._create()
         host = self._host(listener_state="inactive")
         self.assertEqual(
-            commands.explain("agent", "PyPI.org.", method="GET",
-                             dirs=self.dirs, runner=host)[-1],
+            views.explain("agent", "PyPI.org.", method="GET",
+                          dirs=self.dirs, runner=host)[-1],
             "              allowed")
         for name, path, over, words in (
                 ("*.example", None, (), "not a host name"),
@@ -4018,17 +4022,17 @@ with mock.patch.object(cli, "unit_netns", held):
                 ("pypi.org", None, ("PUT\r\nX-A: b",), "on one line"),
                 ("pypi.org", None, (" , ",), "names no method")):
             with self.subTest(host=name), self.assertRaisesRegex(
-                    commands.HutError, words):
-                commands.explain("agent", name, path=path, overrides=over,
-                                 dirs=self.dirs, runner=host)
+                    huts.HutError, words):
+                views.explain("agent", name, path=path, overrides=over,
+                              dirs=self.dirs, runner=host)
         for asked in ({"path": "/v1\r\nX-A: b"}, {"method": "GET\nX-A: b"}):
             with self.subTest(**asked), self.assertRaisesRegex(
-                    commands.HutError, "on one line"):
-                commands.explain("agent", "pypi.org", dirs=self.dirs,
-                                 runner=host, **asked)
+                    huts.HutError, "on one line"):
+                views.explain("agent", "pypi.org", dirs=self.dirs,
+                              runner=host, **asked)
         from moathut import cli
         with mock.patch("sys.stdout") as out, \
-                mock.patch.object(commands, "_state",
+                mock.patch.object(views, "unit_state",
                                   return_value="inactive"):
             cli.run_command(parse(["explain", "agent", "pypi.org",
                                    "--path", "/simple/", "--override",
@@ -4048,12 +4052,12 @@ with mock.patch.object(cli, "unit_netns", held):
                          ("agent", "api.x", ["GET", "post"], ["/v1/*"]))
         self.assertTrue(parse(["log", "agent", "--refused"]).refused)
         for applied, words in (
-                (commands.Applied(True),
+                (Applied(True),
                  "api.x allowed; its inspector and responder reloaded"),
-                (commands.Applied(True, '"tls" changed'),
+                (Applied(True, '"tls" changed'),
                  'its inspector restarted, since "tls" changed, and its '
                  'responder reloaded'),
-                (commands.Applied(False),
+                (Applied(False),
                  "it applies from the hut's next start")):
             with mock.patch.object(cli, "allow", return_value=applied), \
                     mock.patch("sys.stdout") as out:
@@ -4099,7 +4103,7 @@ with mock.patch.object(cli, "unit_netns", held):
         args = parse(["block", "agent", "*.datadoghq.com", "--method",
                       "POST", "--path", "/api/v2/logs", "--status", "202"])
         with mock.patch.object(cli, "block",
-                               return_value=commands.Applied(True)) as call, \
+                               return_value=Applied(True)) as call, \
                 mock.patch("sys.stdout") as out:
             cli.run_command(args, tool=(), environ=self.env, cwd=self.home,
                             isatty=False)
@@ -4112,7 +4116,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertIsNone(parse(["block", "agent", "x.example"]).status)
 
     def _uninspected(self, name="agent", **kwargs):
-        return self._create(name, policy=commands.NO_POLICY, **kwargs)
+        return self._create(name, policy=huts.NO_POLICY, **kwargs)
 
     def test_a_hut_with_no_network_policy_is_laid_out_without_one(self):
         """No policy, CA, bundle or trust store; the image is still
@@ -4138,9 +4142,9 @@ with mock.patch.object(cli, "unit_netns", held):
         its mark written, but no rules loaded."""
         hut, _ = self._uninspected()
         runner, calls = self._holder_runner(hut)
-        commands.unit_netns("agent", dirs=self.dirs, runner=runner,
-                            ready=lambda **kw: None, wait=self.fail,
-                            fork=lambda: 4242)
+        unit_commands.unit_netns("agent", dirs=self.dirs, runner=runner,
+                                 ready=lambda **kw: None, wait=self.fail,
+                                 fork=lambda: 4242)
         held = str(hut.namespace)
         self.assertEqual(calls, [
             ["umount", "-l", held],
@@ -4154,10 +4158,10 @@ with mock.patch.object(cli, "unit_netns", held):
         self._uninspected()
         host, ran = FakeHost(self.home, rules=False, listeners=False,
                              listener_state="inactive"), []
-        commands.enter("agent", ["id"], root=False, dirs=self.dirs,
-                       cwd=self.home, environ=self.env, isatty=False,
-                       runner=host, execvp=lambda f, argv: ran.append(argv),
-                       warn=self.fail)
+        lifecycle.enter("agent", ["id"], root=False, dirs=self.dirs,
+                        cwd=self.home, environ=self.env, isatty=False,
+                        runner=host, execvp=lambda f, argv: ran.append(argv),
+                        warn=self.fail)
         self.assertEqual(ran[0][-2:], ["agent", "id"])
         self.assertFalse([c for c in host.calls if "nft" in c or c[-1]
                           .endswith(("-inspect.service", "-resolve.service"))])
@@ -4165,7 +4169,7 @@ with mock.patch.object(cli, "unit_netns", held):
     def test_ls_marks_a_hut_with_no_network_policy_and_not_unprotected(
             self):
         self._uninspected()
-        (row,) = commands.ls(dirs=self.dirs, runner=FakeHost(
+        (row,) = views.ls(dirs=self.dirs, runner=FakeHost(
             self.home, pod=True, rules=False))
         self.assertEqual(row[3:], ("network-policy:none",))
 
@@ -4173,22 +4177,22 @@ with mock.patch.object(cli, "unit_netns", held):
         self._uninspected()
         host = self._host()
         for what, call in (
-                ("log", lambda: commands.log(
+                ("log", lambda: views.log(
                     "agent", dirs=self.dirs, write=self.fail,
                     pause=self.fail)),
-                ("log --refused", lambda: commands.refused(
+                ("log --refused", lambda: views.refused(
                     "agent", dirs=self.dirs)),
-                ("explain", lambda: commands.explain(
+                ("explain", lambda: views.explain(
                     "agent", "example.com", dirs=self.dirs,
                     runner=host)),
-                ("allow", lambda: commands.allow(
+                ("allow", lambda: policy_edit.allow(
                     "agent", "example.com", methods=[], paths=[],
                     dirs=self.dirs, runner=host, pause=self.fail)),
-                ("network-policy", lambda: commands.edit_policy(
+                ("network-policy", lambda: policy_edit.edit_policy(
                     "agent", dirs=self.dirs, environ=self.env,
                     isatty=False, runner=host, edit=self.fail))):
             with self.subTest(what), self.assertRaisesRegex(
-                    commands.HutError,
+                    huts.HutError,
                     "hut agent has no network policy: it was created with "
                     "--network-policy none"):
                 call()
@@ -4197,18 +4201,18 @@ with mock.patch.object(cli, "unit_netns", held):
     def test_credentials_pass_a_hut_with_no_network_policy_by(self):
         """It names none, and has no policy to read for them."""
         self._uninspected()
-        (huts, _), _ = self._add()
-        self.assertEqual(huts, [])
-        self.assertEqual(commands.credential_ls(dirs=self.dirs),
+        (replaced, _), _ = self._add()
+        self.assertEqual(replaced, [])
+        self.assertEqual(credential_commands.credential_ls(dirs=self.dirs),
                          [("k", "K", "api.x", "-")])
-        commands.credential_rm("k", dirs=self.dirs)
+        credential_commands.credential_rm("k", dirs=self.dirs)
 
     def test_a_hut_like_one_with_no_network_policy_has_none_unless_given(
             self):
         self._uninspected()
 
         def like(name, other, policy=None):
-            made = commands.create(
+            made = lifecycle.create(
                 name, policy, None, [], dirs=self.dirs, tool=("/py", "/cb"),
                 python="/py", libexec="/lx", pythonpath=None, uid=1000,
                 gid=1000, cwd=self.home, environ=self.env, like=other,
@@ -4219,7 +4223,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(like("twin", "agent"), (False, False))
         self.assertEqual(like("ward", "agent", str(self.policy)),
                          (True, True))
-        self.assertEqual(like("open", "ward", commands.NO_POLICY),
+        self.assertEqual(like("open", "ward", huts.NO_POLICY),
                          (False, False))
 
     def test_none_is_the_word_and_a_file_so_named_is_a_policy(self):
@@ -4229,7 +4233,7 @@ with mock.patch.object(cli, "unit_netns", held):
             cli.run_command(parse(["create", "x", "--network-policy",
                                    "none"]), tool=(), environ=self.env,
                             cwd=self.home, isatty=False)
-        self.assertEqual(create.call_args.args[1], commands.NO_POLICY)
+        self.assertEqual(create.call_args.args[1], huts.NO_POLICY)
         named = self.policy.with_name("none")
         named.write_text(self.policy.read_text())
         hut, _ = self._create(policy=str(named))
@@ -4238,7 +4242,7 @@ with mock.patch.object(cli, "unit_netns", held):
 
     def _cp(self, sources, destination, *, host=None, tar=None, warn=None):
         tar = tar or FakeTar()
-        commands.cp(sources, destination, dirs=self.dirs,
+        transfer.cp(sources, destination, dirs=self.dirs,
                     runner=host or FakeHost(self.home), spawn=tar,
                     warn=warn or self.fail)
         return tar
@@ -4357,7 +4361,7 @@ with mock.patch.object(cli, "unit_netns", held):
                 (b"\xff" * 1024, "")):
             with self.subTest(said):
                 with self.assertRaisesRegex(
-                        commands.HutError,
+                        huts.HutError,
                         f"{self.home / 'made'} in hut agent is not copied: "
                         ".*" + re.escape(said)):
                     self._cp(["agent:made"], str(out),
@@ -4369,7 +4373,7 @@ with mock.patch.object(cli, "unit_netns", held):
         out = self.home.parent / "out"
         (out / "made").mkdir(parents=True)
         tar = FakeTar()
-        with self.assertRaisesRegex(commands.HutError,
+        with self.assertRaisesRegex(huts.HutError,
                                     f"{out / 'made'} exists"):
             self._cp(["agent:made"], str(out), tar=tar)
         self.assertEqual(tar.calls, [])
@@ -4397,7 +4401,7 @@ with mock.patch.object(cli, "unit_netns", held):
                 (["nohut:a"], str(src), "no hut nohut")):
             tar = FakeTar()
             with self.subTest(sources=sources, destination=destination):
-                with self.assertRaisesRegex(commands.HutError, said):
+                with self.assertRaisesRegex(huts.HutError, said):
                     self._cp(sources, destination, tar=tar)
                 self.assertEqual(tar.calls, [])
 
@@ -4419,7 +4423,7 @@ with mock.patch.object(cli, "unit_netns", held):
                                   tar=FakeTar(sends=_archive(), code=127)),
                  "it sent no 'absent'; hut agent's image has no tar")):
             with self.subTest(said), self.assertRaisesRegex(
-                    commands.HutError, re.escape(said)):
+                    huts.HutError, re.escape(said)):
                 call()
 
     def test_cp_refuses_a_hut_without_its_rules_as_enter_does(self):
@@ -4432,7 +4436,7 @@ with mock.patch.object(cli, "unit_netns", held):
                 (["agent:made"], str(out))):
             tar = FakeTar()
             with self.subTest(destination), self.assertRaisesRegex(
-                    commands.HutError, "no moatery rules"):
+                    huts.HutError, "no moatery rules"):
                 self._cp(sources, destination,
                          host=FakeHost(self.home, rules=False), tar=tar)
             self.assertEqual(tar.calls, [])
@@ -4499,7 +4503,7 @@ with mock.patch.object(cli, "unit_netns", held):
                 ([str(hut.home / ".bashrc")], "agent:")):
             tar = FakeTar()
             with self.subTest(sources=sources, destination=destination):
-                with self.assertRaisesRegex(commands.HutError,
+                with self.assertRaisesRegex(huts.HutError,
                                             "where a hut can write"):
                     self._cp(sources, destination, tar=tar)
                 self.assertEqual(tar.calls, [])
@@ -4564,7 +4568,7 @@ class TestRequestFilters(unittest.TestCase):
         return _exec_words(hut.inspect_file.read_text(), "ExecStart")
 
     def _edit(self, edit, *, host=None, isatty=False, ask=None):
-        return commands.edit_request_filters(
+        return policy_edit.edit_request_filters(
             "agent", dirs=self.dirs, environ=self.env, isatty=isatty,
             runner=host or self._host(), edit=edit, ask=ask or self.fail,
             pause=self.fail)
@@ -4592,7 +4596,7 @@ class TestRequestFilters(unittest.TestCase):
         run = self._program()
         hut, _ = self._create(request_filters=self._document(run))
         stopped = self._host(listener_state="inactive")
-        said = "\n".join(commands.explain(
+        said = "\n".join(views.explain(
             "agent", "api.example.com", method="POST", dirs=self.dirs,
             runner=stopped))
         self.assertIn(f"filter      {run}, on each request with a body",
@@ -4603,11 +4607,11 @@ class TestRequestFilters(unittest.TestCase):
             INSPECT_DIGEST_KEY: inspect_policy_digest(
                 hut.policy.read_text()),
             REQUEST_FILTERS_DIGEST_KEY: "older"}))
-        self.assertNotIn("inspector", "\n".join(commands.explain(
+        self.assertNotIn("inspector", "\n".join(views.explain(
             "agent", "pypi.org", dirs=self.dirs, runner=stopped)))
         self.assertEqual(
-            commands.explain("agent", "pypi.org", dirs=self.dirs,
-                             runner=self._host())[-1],
+            views.explain("agent", "pypi.org", dirs=self.dirs,
+                          runner=self._host())[-1],
             "  inspector   holds other request filters than the hut's on "
             "disk, which this reads; it enforces these once it reloads")
         hut.status.write_text(json.dumps({
@@ -4615,7 +4619,7 @@ class TestRequestFilters(unittest.TestCase):
                 hut.policy.read_text()),
             REQUEST_FILTERS_DIGEST_KEY: inspect_policy_digest(
                 hut.request_filters.read_text())}))
-        self.assertNotIn("inspector", "\n".join(commands.explain(
+        self.assertNotIn("inspector", "\n".join(views.explain(
             "agent", "pypi.org", dirs=self.dirs, runner=self._host())))
 
     def _json(self, words, **patches):
@@ -4642,7 +4646,7 @@ class TestRequestFilters(unittest.TestCase):
         hut.status.write_text(json.dumps({INSPECT_DIGEST_KEY: "older"}))
         words = ["explain", "agent", "api.example.com", "--method", "POST",
                  "--path", "/v1/x", "--override", "PUT"]
-        with mock.patch.object(commands, "_state", return_value="active"):
+        with mock.patch.object(views, "unit_state", return_value="active"):
             doc = self._json(words + ["--json"])
             text = self._text(words)
         _assert_paths(self, doc, status_paths(
@@ -4657,7 +4661,7 @@ class TestRequestFilters(unittest.TestCase):
         self.assertEqual(doc["filter"], {"run": str(run)})
         self.assertEqual(doc["tls"], {"connection": "terminated",
                                       "by": None})
-        self.assertEqual(text, "\n".join(commands.explain(
+        self.assertEqual(text, "\n".join(views.explain(
             "agent", "api.example.com", method="POST", path="/v1/x",
             overrides=["PUT"], dirs=self.dirs,
             runner=self._host())) + "\n")
@@ -4675,7 +4679,7 @@ class TestRequestFilters(unittest.TestCase):
         host = self._host()
         _assert_paths(self, self._json(
             ["ls", "--json"],
-            ls_document=partial(commands.ls_document, runner=host)),
+            ls_document=partial(views.ls_document, runner=host)),
             status_paths("moathut ls --json"))
         hut.record.write_text("".join(json.dumps(d) + "\n" for d in (
             _line(host="evil.example", decision="blocked",
@@ -4687,7 +4691,7 @@ class TestRequestFilters(unittest.TestCase):
         hut.resolve_status.write_text(json.dumps(
             {"unlisted_names": {"evil.example": 1}}))
         doc = self._json(["log", "agent", "--refused", "--json"],
-                         refused=partial(commands.refused,
+                         refused=partial(views.refused,
                                          runner=self._host(pod=True,
                                                            counted=(1, 3))))
         _assert_paths(self, doc, status_paths("moathut log --json"))
@@ -4702,7 +4706,7 @@ class TestRequestFilters(unittest.TestCase):
         from moathut import cli
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
                 mock.patch.object(cli, "log",
-                                  partial(commands.log, pause=stop)):
+                                  partial(views.log, pause=stop)):
             cli.run_command(parse(["log", "agent", "--json"]), tool=(),
                             environ=self.env, cwd=self.home, isatty=False)
         self.assertEqual([json.loads(line) for line in
@@ -4714,7 +4718,7 @@ class TestRequestFilters(unittest.TestCase):
         self._document(name="home/rel.json")
         hut, _ = self._create(request_filters="rel.json")
         self.assertTrue(hut.request_filters.exists())
-        with self.assertRaisesRegex(commands.HutError,
+        with self.assertRaisesRegex(huts.HutError,
                                     "--request-filters nosuch.json"):
             self._create("other", request_filters="nosuch.json")
 
@@ -4740,7 +4744,7 @@ class TestRequestFilters(unittest.TestCase):
                          .exists())
 
     def _refused(self, doc, words, **kwargs):
-        with self.assertRaisesRegex(commands.HutError, words):
+        with self.assertRaisesRegex(huts.HutError, words):
             self._create("refused", request_filters=doc, **kwargs)
         self.assertFalse(Hut("refused", self.dirs).config.exists())
 
@@ -4779,21 +4783,21 @@ class TestRequestFilters(unittest.TestCase):
                 self._refused(bad, words)
 
     def test_filters_beside_no_network_policy_are_refused(self):
-        with self.assertRaisesRegex(commands.HutError,
+        with self.assertRaisesRegex(huts.HutError,
                                     "no inspector to run them"):
-            self._create(policy=commands.NO_POLICY,
+            self._create(policy=huts.NO_POLICY,
                          request_filters=self._document())
         self._create(request_filters=self._document())
-        bare = commands.create(
-            "bare", commands.NO_POLICY, None, [], dirs=self.dirs,
+        bare = lifecycle.create(
+            "bare", huts.NO_POLICY, None, [], dirs=self.dirs,
             tool=("/py", "/cb"), python="/py", libexec="/lx",
             pythonpath=None, uid=1000, gid=1000, cwd=self.home,
             environ=self.env, like="agent", runner=FakeHost(self.home))
         self.assertFalse(bare.request_filters.exists())
         self.assertFalse(
             Settings.from_json(bare.settings.read_text()).filtered)
-        with self.assertRaisesRegex(commands.HutError, "no network policy"):
-            commands.edit_request_filters(
+        with self.assertRaisesRegex(huts.HutError, "no network policy"):
+            policy_edit.edit_request_filters(
                 "bare", dirs=self.dirs, environ=self.env, isatty=False,
                 runner=self._host(), edit=self.fail)
 
@@ -4809,7 +4813,7 @@ class TestRequestFilters(unittest.TestCase):
                                         "run": str(self._program())}]})
         host = self._host()
         self.assertEqual(self._edit(self._editor(text)[0], host=host),
-                         commands.Applied(True))
+                         Applied(True))
         self.assertEqual(hut.request_filters.read_text(), text)
         self.assertEqual(hut.request_filters.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self._reloads(host), [hut.inspect_service])
@@ -4826,12 +4830,12 @@ class TestRequestFilters(unittest.TestCase):
         host, waits = self._host(reloads=False), []
         text = '{"filters": []}'
         self.assertEqual(
-            commands.edit_request_filters(
+            policy_edit.edit_request_filters(
                 "agent", dirs=self.dirs, environ=self.env, isatty=False,
                 runner=host, edit=self._editor(text)[0], ask=self.fail,
                 pause=waits.append),
-            commands.Applied(True, "it did not take the reload"))
-        self.assertEqual(sum(waits), commands._RELOAD_WAIT)
+            Applied(True, "it did not take the reload"))
+        self.assertEqual(sum(waits), policy_edit._RELOAD_WAIT)
         self.assertEqual(self._restarts(host), [[
             "systemctl", "--user", "try-restart", hut.inspect_service]])
 
@@ -4847,8 +4851,8 @@ class TestRequestFilters(unittest.TestCase):
             self._edit(lambda argv: (seen.append(Path(argv[-1])
                                                  .read_text()),
                                      edit(argv))[1], host=host),
-            commands.Applied(True, "it had no request filters"))
-        self.assertEqual(seen, [commands._NO_FILTERS])
+            Applied(True, "it had no request filters"))
+        self.assertEqual(seen, [policy_edit._NO_FILTERS])
         self.assertTrue(
             Settings.from_json(hut.settings.read_text()).filtered)
         self.assertIn("--request-filters", self._flag(hut))
@@ -4862,7 +4866,7 @@ class TestRequestFilters(unittest.TestCase):
         host = self._host(listener_state="inactive")
         self.assertEqual(
             self._edit(self._editor('{"filters": []}')[0], host=host),
-            commands.Applied(False))
+            Applied(False))
         self.assertIn("--request-filters", self._flag(hut))
         self.assertEqual(self._restarts(host), [])
 
@@ -4877,7 +4881,7 @@ class TestRequestFilters(unittest.TestCase):
                 ]}), "where a hut can write")):
             host = self._host()
             with self.subTest(text), \
-                    self.assertRaisesRegex(commands.HutError, words):
+                    self.assertRaisesRegex(huts.HutError, words):
                 self._edit(self._editor(text)[0], host=host)
             self.assertEqual(hut.request_filters.read_text(), before)
             self.assertEqual(host.calls, [])
@@ -4890,11 +4894,11 @@ class TestRequestFilters(unittest.TestCase):
         hut, _ = self._create(request_filters=self._document())
         before = hut.policy.read_text()
         host = self._host()
-        with self.assertRaisesRegex(commands.HutError,
+        with self.assertRaisesRegex(huts.HutError,
                                     "request filters would not load "
                                     "beside it: filter 'api.example.com' "
                                     "is covered by"):
-            commands.edit_policy(
+            policy_edit.edit_policy(
                 "agent", dirs=self.dirs, environ=self.env, isatty=False,
                 runner=host, edit=self._editor(_document(
                     "* pypi.org * allow", "* *.example.com * splice"))[0],
@@ -4903,12 +4907,12 @@ class TestRequestFilters(unittest.TestCase):
         self.assertEqual(host.calls, [])
         plain, _ = self._create("plain")
         self.assertEqual(
-            commands.edit_policy(
+            policy_edit.edit_policy(
                 "plain", dirs=self.dirs, environ=self.env, isatty=False,
                 runner=self._host(), edit=self._editor(_document(
                     "* pypi.org * allow", "* *.example.com * splice"))[0],
                 ask=self.fail, pause=self.fail),
-            commands.Applied(True))
+            Applied(True))
 
     def test_a_draft_of_either_is_refused_over_the_other_changed_meanwhile(
             self):
@@ -4920,12 +4924,12 @@ class TestRequestFilters(unittest.TestCase):
                                            "run": str(self._program())}]})
 
         def allowing(argv):
-            commands.allow("agent", "b.example", methods=[], paths=[],
-                           dirs=self.dirs, runner=self._host(),
-                           pause=self.fail)
+            policy_edit.allow("agent", "b.example", methods=[], paths=[],
+                              dirs=self.dirs, runner=self._host(),
+                              pause=self.fail)
             Path(argv[-1]).write_text(filters)
             return subprocess.CompletedProcess(argv, 0)
-        with self.assertRaisesRegex(commands.HutError,
+        with self.assertRaisesRegex(huts.HutError,
                                     "the policy changed while the draft"):
             self._edit(allowing)
         self.assertNotEqual(hut.request_filters.read_text(), filters)
@@ -4934,10 +4938,10 @@ class TestRequestFilters(unittest.TestCase):
             self._edit(self._editor(filters)[0])
             Path(argv[-1]).write_text(_document("* c.example * allow"))
             return subprocess.CompletedProcess(argv, 0)
-        with self.assertRaisesRegex(commands.HutError,
+        with self.assertRaisesRegex(huts.HutError,
                                     "the request filters changed while "
                                     "the draft"):
-            commands.edit_policy(
+            policy_edit.edit_policy(
                 "agent", dirs=self.dirs, environ=self.env, isatty=False,
                 runner=self._host(), edit=filtering, ask=self.fail,
                 pause=self.fail)
@@ -4961,7 +4965,7 @@ class TestRequestFilters(unittest.TestCase):
             seen.append(("editor", self._free(hut)))
             return edit(argv)
         self.assertEqual(self._edit(editing, host=runner),
-                         commands.Applied(True))
+                         Applied(True))
         self.assertEqual(sorted(set(seen)), [("editor", True),
                                              ("runner", False)])
 
@@ -4977,7 +4981,7 @@ class TestRequestFilters(unittest.TestCase):
                          "f.json")
         out = io.StringIO()
         with mock.patch.object(cli, "edit_request_filters",
-                               return_value=commands.Applied(True)) as edit, \
+                               return_value=Applied(True)) as edit, \
                 mock.patch("sys.stdout", out):
             cli.run_command(parse(["request-filters", "agent"]), tool=(),
                             environ=self.env, cwd=self.home, isatty=False)

@@ -1,0 +1,139 @@
+"""moathut credential: sealing, listing and removing credentials."""
+
+import os
+
+from moatery.broker_profiles import (BROKER_DEFAULT_AUTH_FORMAT,
+                                     BROKER_DEFAULT_AUTH_HEADER)
+
+from . import credentials
+from .credentials import CredentialError, describe
+from .huts import (HutError, PASSED_THROUGH, broker_for, broker_state,
+                   every_hut, policy_at, reset_broker, write_units)
+from .paths import credentials_root, described, sealed, valid_name
+from .process import run
+from .units import CA_VARIABLES
+
+
+# What a credential's variable may not be: the hut sets these itself.
+RESERVED = CA_VARIABLES + PASSED_THROUGH
+
+
+def _naming(credential, dirs):
+    """The huts whose policies name the credential, with their settings
+    and policies."""
+    for hut, settings in every_hut(dirs):
+        if not settings.inspected:
+            continue
+        policy = policy_at(hut.policy)
+        if any(c == credential for _, c in policy.credentials):
+            yield hut, settings, policy
+
+
+def _replace(path, data, mode=0o600):
+    new = path.with_name(f".{path.name}.new")
+    try:
+        new.write_bytes(data)
+        new.chmod(mode)
+        os.replace(new, path)
+    finally:
+        new.unlink(missing_ok=True)
+
+
+def credential_add(credential, secret, *, hosts, env, auth_header,
+                   auth_format, dirs, runner=run, placeholder_prefix=None):
+    """Seal the secret, or replace one sealed before: what is not given is
+    kept, and so is the placeholder. The huts naming it are written
+    again and their brokers restarted. An explicit prefix keeps a
+    matching placeholder, or generates a new one. Returns their names
+    and whether the variable or placeholder changed, which a running
+    hut's workload has from its next start."""
+    if not valid_name(credential):
+        raise HutError(f"{credential!r}: a credential's id is lowercase "
+                       "letters, digits and inner dashes, 48 at most")
+    try:
+        old = credentials.read(dirs, credential)
+    except CredentialError:
+        if not (hosts and env):
+            raise HutError(f"credential {credential} is new, and needs "
+                           "--host and --env") from None
+        old = credentials.Credential(
+            credential, (), env, BROKER_DEFAULT_AUTH_HEADER,
+            BROKER_DEFAULT_AUTH_FORMAT, credentials.placeholder())
+    try:
+        fiction = old.placeholder
+        if placeholder_prefix is not None:
+            generated = credentials.placeholder(placeholder_prefix)
+            if not fiction.startswith(placeholder_prefix):
+                fiction = generated
+        new = describe(credential, hosts or old.hosts, env or old.env,
+                       auth_header or old.auth_header,
+                       auth_format or old.auth_format, fiction,
+                       secret.strip(), reserved=RESERVED)
+    except CredentialError as exc:
+        raise HutError(f"credential: {exc}") from None
+
+    def load(c):
+        return new if c == credential else credentials.read(dirs, c)
+
+    huts = []
+    for hut, settings, policy in _naming(credential, dirs):
+        try:
+            huts.append((hut, settings, broker_for(policy, dirs, load)))
+        except HutError as exc:
+            raise HutError(f"hut {hut.name}: {exc}") from None
+    credentials_root(dirs).mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = sealed(dirs, credential)
+    staged = path.with_name(f".{path.name}.new")
+    try:
+        runner(["systemd-creds", "--user", "encrypt",
+                f"--name={credential}", "-", str(staged)],
+               input=secret.strip())
+        staged.chmod(0o600)
+        os.replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
+    _replace(described(dirs, credential), new.to_json().encode())
+    for hut, settings, broker in huts:
+        write_units(hut, settings, broker, runner)
+    if huts:
+        runner(["systemctl", "--user", "daemon-reload"])
+    failed = []
+    for hut, _, _ in huts:
+        if broker_state(hut, runner) in ("active", "activating"):
+            reset_broker(hut, runner)
+            if runner(["systemctl", "--user", "start", hut.broker_service],
+                      check=False).returncode != 0:
+                failed.append(hut.name)
+    if failed:
+        raise HutError(f"credential {credential} is sealed, but the broker "
+                       f"of {', '.join(failed)} did not start again; see "
+                       "journalctl --user -u 'moathut-*-broker'")
+    changed = (new.env, new.placeholder) != (old.env, old.placeholder)
+    return [hut.name for hut, _, _ in huts], changed
+
+
+def credential_ls(*, dirs):
+    named = {}
+    for hut, settings in every_hut(dirs):
+        if not settings.inspected:
+            continue
+        for _, credential in policy_at(hut.policy).credentials:
+            named.setdefault(credential, set()).add(hut.name)
+    rows = []
+    for path in sorted(credentials_root(dirs).glob("*.json")):
+        c = credentials.read(dirs, path.stem)
+        rows.append((c.id, c.env, ",".join(c.hosts),
+                     ",".join(sorted(named.get(c.id, ()))) or "-"))
+    return rows
+
+
+def credential_rm(credential, *, dirs):
+    if not valid_name(credential) or not described(dirs,
+                                                    credential).exists():
+        raise HutError(f"no credential {credential}")
+    huts = [hut.name for hut, _, _ in _naming(credential, dirs)]
+    if huts:
+        raise HutError(f"credential {credential} is named by the policy of "
+                       f"{', '.join(huts)}")
+    sealed(dirs, credential).unlink(missing_ok=True)
+    described(dirs, credential).unlink()

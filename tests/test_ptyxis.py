@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from moathut import cli, commands, ptyxis
+from moathut import cli, huts, process, ptyxis
 from moathut.cli import parse
 from moathut.paths import Hut, user_dirs
 from moathut.process import run
@@ -51,7 +51,7 @@ class FakeGSettings:
             for key in [k for k in self.values if k[0] == schema]:
                 del self.values[key]
         if check and code:
-            raise commands.CommandFailed(" ".join(argv))
+            raise process.CommandFailed(" ".join(argv))
         return subprocess.CompletedProcess(argv, code, out + "\n", "")
 
     def listed(self):
@@ -116,7 +116,7 @@ class TestTheCommands(unittest.TestCase):
     def test_add_writes_the_profile_and_lists_it_once(self):
         host = FakeGSettings(listed=(PTYXIS_OWN, OTHER))
         for _ in range(2):
-            commands.ptyxis_add("work", dirs=self.dirs, runner=host)
+            ptyxis.ptyxis_add("work", dirs=self.dirs, runner=host)
         own = ptyxis.profile_uuid("work")
         self.assertEqual(host.listed(), [PTYXIS_OWN, OTHER, own])
         self.assertEqual(host.profile("work"),
@@ -130,47 +130,47 @@ class TestTheCommands(unittest.TestCase):
                                 ((own, OTHER), own)):
             with self.subTest(listed=listed, default=default):
                 host = FakeGSettings(listed=listed, default=default)
-                with self.assertRaisesRegex(commands.HutError,
+                with self.assertRaisesRegex(huts.HutError,
                                             "no default profile"):
-                    commands.ptyxis_add("work", dirs=self.dirs, runner=host)
+                    ptyxis.ptyxis_add("work", dirs=self.dirs, runner=host)
                 self.assertEqual(host.sets, [])
 
     def test_add_refuses_without_ptyxis_or_gsettings(self):
         for runner in (FakeGSettings(installed=False), _missing):
             with self.subTest(runner=runner):
-                with self.assertRaisesRegex(commands.HutError,
+                with self.assertRaisesRegex(huts.HutError,
                                             "settings are not installed"):
-                    commands.ptyxis_add("work", dirs=self.dirs,
-                                        runner=runner)
+                    ptyxis.ptyxis_add("work", dirs=self.dirs,
+                                      runner=runner)
 
     def test_add_needs_the_hut(self):
-        with self.assertRaisesRegex(commands.HutError, "no hut gone"):
-            commands.ptyxis_add("gone", dirs=self.dirs,
-                                runner=FakeGSettings())
+        with self.assertRaisesRegex(huts.HutError, "no hut gone"):
+            ptyxis.ptyxis_add("gone", dirs=self.dirs,
+                              runner=FakeGSettings())
 
     def test_remove_takes_it_out_and_its_keys_with_it(self):
         host = FakeGSettings(listed=(PTYXIS_OWN, OTHER))
-        commands.ptyxis_add("work", dirs=self.dirs, runner=host)
-        self.assertTrue(commands.ptyxis_remove("work", runner=host))
+        ptyxis.ptyxis_add("work", dirs=self.dirs, runner=host)
+        self.assertTrue(ptyxis.ptyxis_remove("work", runner=host))
         self.assertEqual(host.listed(), [PTYXIS_OWN, OTHER])
         self.assertEqual(host.profile("work"), {})
-        self.assertFalse(commands.ptyxis_remove("work", runner=host))
+        self.assertFalse(ptyxis.ptyxis_remove("work", runner=host))
 
     def test_remove_resets_the_default_when_it_was_the_huts(self):
         host = FakeGSettings()
-        commands.ptyxis_add("work", dirs=self.dirs, runner=host)
+        ptyxis.ptyxis_add("work", dirs=self.dirs, runner=host)
         own = ptyxis.profile_uuid("work")
         host.values[(ptyxis.SCHEMA, "default-profile-uuid")] = \
             ptyxis.text(own)
-        commands.ptyxis_remove("work", runner=host)
+        ptyxis.ptyxis_remove("work", runner=host)
         self.assertNotIn((ptyxis.SCHEMA, "default-profile-uuid"),
                          host.values)
 
     def test_remove_without_ptyxis_or_gsettings_removes_nothing(self):
         for runner in (FakeGSettings(installed=False), _missing):
             with self.subTest(runner=runner):
-                self.assertFalse(commands.ptyxis_remove("work",
-                                                        runner=runner))
+                self.assertFalse(ptyxis.ptyxis_remove("work",
+                                                      runner=runner))
 
 
 class TestTheCommandLine(unittest.TestCase):
@@ -193,7 +193,7 @@ class TestTheCommandLine(unittest.TestCase):
         add = mock.Mock()
         self._run(["ptyxis", "work"], ptyxis_add=add)
         self.assertEqual(add.call_args.args, ("work",))
-        with self.assertRaisesRegex(commands.HutError, "no Ptyxis profile"):
+        with self.assertRaisesRegex(huts.HutError, "no Ptyxis profile"):
             self._run(["ptyxis", "work", "--remove"],
                       ptyxis_remove=mock.Mock(return_value=False))
 
@@ -231,7 +231,7 @@ class TestAgainstPtyxissSchema(unittest.TestCase):
         return self.runner(["gsettings", *args]).stdout
 
     def test_it_is_written_and_removed(self):
-        commands.ptyxis_add("work", dirs=self.dirs, runner=self.runner)
+        ptyxis.ptyxis_add("work", dirs=self.dirs, runner=self.runner)
         own = ptyxis.profile_uuid("work")
         self.assertEqual(ptyxis.parse_strings(self.gsettings(
             "get", ptyxis.SCHEMA, "profile-uuids")), [PTYXIS_OWN, own])
@@ -241,7 +241,7 @@ class TestAgainstPtyxissSchema(unittest.TestCase):
             [ptyxis.command(self.settings, "work")])
         self.assertEqual(self.gsettings(
             "get", schema, "preserve-container").strip(), "'never'")
-        self.assertTrue(commands.ptyxis_remove("work", runner=self.runner))
+        self.assertTrue(ptyxis.ptyxis_remove("work", runner=self.runner))
         self.assertEqual(ptyxis.parse_strings(self.gsettings(
             "get", ptyxis.SCHEMA, "profile-uuids")), [PTYXIS_OWN])
         self.assertEqual(self.gsettings(

@@ -8,20 +8,22 @@ import signal
 import sys
 from pathlib import Path
 
-from .commands import (DEFAULT_IMAGE, DEFAULT_LIBEXEC, HutError, allow,
-                       block, cp, create, credential_add, credential_ls,
-                       credential_rm, edit_policy, edit_request_filters,
-                       enter, explain, log, ls, ls_document, ptyxis_add,
-                       ptyxis_remove, refused, refused_document, rm,
-                       rules, stop, unit_exec, unit_netns, unit_rotate,
-                       unit_sudoers)
+from .credential_commands import credential_add, credential_ls, credential_rm
+from .huts import DEFAULT_LIBEXEC, HutError
+from .lifecycle import DEFAULT_IMAGE, create, enter, rm, stop
 from .netns import NetnsError
 from .paths import user_dirs
+from .policy_edit import allow, block, edit_policy, edit_request_filters, rules
 from .process import CommandFailed
+from .ptyxis import ptyxis_add, ptyxis_remove
 from .rules import LITERAL
+from .transfer import cp
+from .unit_commands import unit_exec, unit_netns, unit_rotate, unit_sudoers
+from .views import explain, log, ls, ls_document, refused, refused_document
 
 PUBLIC = ("{create,enter,cp,log,explain,allow,block,rules,"
-          "network-policy,request-filters,stop,rm,ls,credential,ptyxis}")
+          "network-policy,request-filters,stop,rm,ls,credential,"
+          "ptyxis}")
 
 # The release's VERSION, which the RPM installs beside the package.
 VERSION = Path(__file__).with_name("VERSION")

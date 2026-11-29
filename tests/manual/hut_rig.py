@@ -966,12 +966,12 @@ CP_UNGUARDED_SCRIPT = """\
 # copy on the host side would be: into the hut's home on the host, and
 # out unpacked in place under tarfile's data filter alone.
 import os, posixpath, shutil, tarfile
-from moathut import archive, commands
+from moathut import archive, huts, transfer
 
 
 def cp_in(name, sources, path, *, dirs, runner, spawn, warn):
-    hut, settings = commands._existing(name, dirs)
-    target = commands._inside(settings, path)
+    hut, settings = huts.existing(name, dirs)
+    target = transfer._inside(settings, path)
     on_host = hut.home / posixpath.relpath(target, settings.home_path)
     for source in sources:
         shutil.copyfile(source, on_host / os.path.basename(source)
@@ -986,8 +986,8 @@ def take(stream, into, base, name, warn):
     return os.path.join(into, name)
 
 
-commands._cp_in = cp_in
-commands._hut_writable = lambda dirs: set()
+transfer._cp_in = cp_in
+transfer.hut_writable = lambda dirs: set()
 archive.take = take
 """
 
@@ -996,11 +996,11 @@ RM_UNGUARDED_SCRIPT = """\
 # no lock between it and a start, no second stop, nothing let go that a
 # killed holder held, and no word of units left running.
 import contextlib
-from moathut import commands
+from moathut import lifecycle
 
-commands._held = lambda hut: contextlib.nullcontext()
-commands._up = lambda hut, runner: []
-commands._let_go = lambda hut, runner: None
+lifecycle.locked = lambda hut: contextlib.nullcontext()
+lifecycle._up = lambda hut, runner: []
+lifecycle._let_go = lambda hut, runner: None
 """
 
 DRAFT_UNCHECKED_SCRIPT = """\
@@ -1008,19 +1008,19 @@ DRAFT_UNCHECKED_SCRIPT = """\
 # in place under the hut's lock with no check that the hut is as the
 # draft was made from.
 import contextlib
-from moathut import commands
+from moathut import huts, policy_edit
 
 
 @contextlib.contextmanager
 def _unchanged(name, dirs, before, staged):
     try:
-        with commands._held(commands._hut(name, dirs)):
-            yield commands._inspected(name, dirs)
+        with huts.locked(huts.hut_named(name, dirs)):
+            yield huts.inspected_hut(name, dirs)
     finally:
         staged.unlink(missing_ok=True)
 
 
-commands._unchanged = _unchanged
+policy_edit._unchanged = _unchanged
 """
 
 UNHARDENED_SCRIPT = """\
