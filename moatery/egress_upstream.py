@@ -143,7 +143,7 @@ class Upstream:
 
 
     def dial_tls(self, host):
-        """A verified TLS session to an allowlisted name, as a _Stream."""
+        """A verified TLS session to an allowed name, as a _Stream."""
         sock = self.connect(host, TLS.guest_port)
         try:
             ssock = self._ctx.wrap_socket(sock, server_hostname=host)

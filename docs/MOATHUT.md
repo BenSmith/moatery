@@ -533,11 +533,11 @@ while a hut's policy names the credential.
 
 A credential's hosts are the most it is sent to. A hut's policy keys a
 rule with a credential ([POLICY.md](POLICY.md), "Brokered hosts"), and
-each rule's host must be one of that credential's hosts, exactly. Each hut has
-its own broker, holding the credentials its policy names, for the names
-it gives them. The broker picks a credential by `Host`, so a broker for every hut lets two
-huts hold different keys for one provider, and `rm` takes the hut's
-broker with it. The workload's environment gets each named credential's
+each rule's host must be one of that credential's hosts, exactly. Each
+hut has its own broker, holding the credentials its policy names, for
+the names it gives them. The broker picks a credential by `Host`, so a
+broker for every hut lets two huts hold different keys for one
+provider, and `rm` takes the hut's broker with it. The workload's environment gets each named credential's
 variable, set to its placeholder.
 
 ## Files

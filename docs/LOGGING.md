@@ -97,7 +97,7 @@ Every reason, as the journal, the record and `drop_reasons` spell it:
 | `no server name` | the hello names no server: a connection to an address (suspect) |
 | `ECH on a spliced connection` | a hello that would be spliced carries ECH, so the name it was spliced on may not be the real one |
 | `host does not match the server name` | a request inside a session named a host no rule names (suspect) |
-| `host does not match the server name (allowlisted)` | the same for a host a rule names: usually a client reusing one connection for two names |
+| `host does not match the server name (named by a rule)` | the same for a host a rule names: usually a client reusing one connection for two names |
 | `spliced since the session was terminated` | a request on a terminated session that a splice rule, loaded since its ClientHello, now decides; answered 421, which a client retries on a new connection, which is spliced ([POLICY.md](POLICY.md), "Loading and reloading") |
 | `closed at a reload` | a request still relaying that the policy a reload loaded refuses, or a spliced connection, or one past a `101`, that it would relay otherwise; both ends closed, and the record line, `spliced` or `allowed` until then, keeps its status ([POLICY.md](POLICY.md), "Loading and reloading") |
 | `not HTTP`, `not HTTP (named by a rule)` | a terminated session did not carry HTTP; the host needs a `splice` rule |

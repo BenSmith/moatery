@@ -93,8 +93,8 @@ ech.seen                    hellos with the ECH extension
 ech.alarm                   of those, to a name nothing could allow
 mint.mints                  mint.* only under tls "inspect"
 mint.hits
-mint.denied_mints
-mint.denied_hits
+mint.blocked_mints
+mint.blocked_hits
 mint.throttled
 mint.failed
 mint.working_set

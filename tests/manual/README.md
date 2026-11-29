@@ -131,7 +131,7 @@ refused with 400 and noted once; an HTTPS query gets no records, a
 responder line and a count under `https`. The request (200;
 the real key arrived; the container's environment holds
 the placeholder only; the broker's journal grew by one; the record says
-`forward` under the credential). A client with no CA variable, as one
+`allowed` under the credential). A client with no CA variable, as one
 under sudo, gets 200 through the system store the bundle is mounted
 over, and the same request verified against another of the image's
 bundles fails curl's 60. Encoded slashes: `/@types%2fnode` reaches the
@@ -140,7 +140,7 @@ answered 400 and never reaches the stub. With the neighbour table
 flushed, the provider still answers. The broker's address is unreachable
 from inside both ways it can be spelled, and its journal did not grow.
 An unlisted host gets the inspector's own 403 and a record saying
-`not allowlisted` with no upstream. The origin gives the placeholder 401
+`blocked` by `default` with no upstream. The origin gives the placeholder 401
 and the real key 200. The counters name every caller and dropped none as
 foreign.
 
@@ -247,7 +247,7 @@ workload. The provider's name is in a hosts file mounted into the
 sidecar alone, which its dials need. host_rig's silent-drop and quic
 rows. The request (200; the real key arrived; the
 workload's environment holds the placeholder only; the broker's log grew
-by one; the record says `forward` under the credential with `upstream`
+by one; the record says `allowed` under the credential with `upstream`
 naming the socket path), and host_rig's system-store rows, as the
 workload's uid. With the neighbour table flushed, the sidecar still
 serves the workload. The broker's path is ENOENT from the workload
@@ -308,7 +308,7 @@ guest. host_rig's hosts rows, for the qemu container, the only reader of
 the hosts file podman manages: the guest reads its own. The silent-drop and quic rows. The request (200; the real key
 arrived; the response names the provider's server; the guest's
 environment holds the placeholder only; the broker's journal grew by one;
-the record says `forward` under the credential). The broker's rows, plus
+the record says `allowed` under the credential). The broker's rows, plus
 a guest connect to a map port nothing accepts (timeout, drop counter).
 The unlisted row. The origin's two rows. The counters.
 
@@ -344,7 +344,7 @@ in the namespace; qemu holds `/dev/kvm`; the guest is a namespace of its
 own). DNS from the guest, answered with riglib.ANSWER. vm_rig's hosts
 rows; `--image-hosts` turns them red in either placement. The guest's UDP
 sends dropped and the one to 443 counted as quic. The request (200; the
-real key arrived; the record says `forward` under the credential; the
+real key arrived; the record says `allowed` under the credential; the
 guest holds the placeholder only). The unlisted row. A guest connect to
 another port at the answered address times out. The counters.
 
@@ -724,7 +724,7 @@ shaped, and not the host's token, compared by SHA-256. The brokered
 account check, the model list and `get_me` through `/mcp/readonly` are
 the controls for the refusal rows: the same backend answers the
 placeholder, and refuses `POST /mcp`, `POST /agents/sessions` and
-`GET /copilot_internal/v2/token` with a 403 and a new `drop` in the
+`GET /copilot_internal/v2/token` with a 403 and a new `blocked` in the
 record, with no credential. The last row scans the regular files of the
 hut's home, without following links, for the host token's length and
 fingerprint; only the fingerprint goes into the hut.

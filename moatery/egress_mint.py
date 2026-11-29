@@ -4,9 +4,9 @@ its inspector presents.
 
 A mint is an openssl subprocess, since the stdlib cannot sign, and a cache
 miss is guest-reachable because the guest picks the names. So there are two
-bounded caches, a working set and a denial set that a flood of invented
+bounded caches, a working set and a blocked set that a flood of invented
 names cannot evict the working set from, and a token bucket over all
-minting. Each denial needs a leaf of its own: a shared one fails the
+minting. Each blocked name needs a leaf of its own: a shared one fails the
 client's name check, and the guest sees a certificate error instead of the
 403.
 """
@@ -34,31 +34,31 @@ from .egress_ca import (
 # The working set, far above any guest's real destination count.
 LEAF_CACHE_MAX = 1024
 
-# The denial set. It must hold more entries than there are connections in
+# The blocked set. It must hold more entries than there are connections in
 # flight: eviction unlinks a leaf's PEM, and the handshake opens it after
-# the minter hands it over, so a flood of denials could otherwise delete a
-# leaf a handshake is about to use. Twice the listener's MAX_CONNECTIONS;
-# the mint tests assert it.
-DENIAL_CACHE_MAX = 256
+# the minter hands it over, so a flood of blocked names could otherwise
+# delete a leaf a handshake is about to use. Twice the listener's
+# MAX_CONNECTIONS; the mint tests assert it.
+BLOCKED_CACHE_MAX = 256
 
 # The bucket: 256 tokens refilling at 1/s. A cold guest contacting fifty
 # hosts spends fifty at once; a guest minting continuously gets one a second.
 MINT_BUCKET_CAPACITY = 256
 MINT_BUCKET_REFILL_PER_SECOND = 1.0
 
-# How long an allowlisted mint waits for a token. A denial does not wait.
+# How long an allowed mint waits for a token. A blocked one does not wait.
 MINT_WAIT_SECONDS = 5.0
 
 
 class MintThrottled(Exception):
     """The token bucket was empty. Carries which disposition was refused."""
 
-    def __init__(self, name: str, *, denied: bool):
+    def __init__(self, name: str, *, blocked: bool):
         self.name = name
-        self.denied = denied
+        self.blocked = blocked
         super().__init__(
             f"mint rate limit reached for {name!r} "
-            f"({'denied' if denied else 'allowlisted'})")
+            f"({'blocked' if blocked else 'allowed'})")
 
 
 class MintFailed(Exception):
@@ -179,7 +179,7 @@ class LeafCache:
     """A bounded LRU of leaves, each a PEM in the cache's own directory.
 
     Two caches never share a directory: eviction unlinks files, and a flood
-    of denials would otherwise delete the working set. The PEMs outlive a
+    of blocked names would otherwise delete the working set. The PEMs outlive a
     restart, so a socket-activated listener does not re-mint its working
     set each time it starts.
     """
@@ -381,14 +381,14 @@ class Minter:
         self.working_set = LeafCache(
             LEAF_CACHE_MAX, self.state_dir / LEAF_DIR_NAME,
             issuer=self._issuer_key_id)
-        self.denials = LeafCache(
-            DENIAL_CACHE_MAX, self.state_dir / DENIAL_DIR_NAME,
+        self.blocked_set = LeafCache(
+            BLOCKED_CACHE_MAX, self.state_dir / DENIAL_DIR_NAME,
             issuer=self._issuer_key_id)
-        # The denied_* figures are subsets of mints and hits, not a second
+        # The blocked_* figures are subsets of mints and hits, not a second
         # dimension: a guest driving the minter shows up in them.
         self.stats = {
-            "mints": 0, "denied_mints": 0,
-            "hits": 0, "denied_hits": 0,
+            "mints": 0, "blocked_mints": 0,
+            "hits": 0, "blocked_hits": 0,
             "throttled": 0, "refused": 0, "failed": 0,
         }
         self._lock = threading.Lock()
@@ -408,40 +408,40 @@ class Minter:
             for name in names:
                 self.stats[name] += 1
 
-    def leaf(self, server_name: str, *, denied: bool) -> Leaf:
+    def leaf(self, server_name: str, *, blocked: bool) -> Leaf:
         """A leaf for one exact name. Raises rather than returning a sentinel.
 
-        On an empty bucket a denial fails at once, and an allowlisted name
+        On an empty bucket a blocked name fails at once, and an allowed name
         waits up to MINT_WAIT_SECONDS.
         """
         name = normalize_hostname(server_name)
-        cache = self.denials if denied else self.working_set
+        cache = self.blocked_set if blocked else self.working_set
         now = self._clock()
 
         cached = cache.get(name, now=now)
         if cached is not None:
-            self._bump(*(("hits", "denied_hits") if denied else ("hits",)))
+            self._bump(*(("hits", "blocked_hits") if blocked else ("hits",)))
             return cached
 
         # The name is checked before a token is spent: a refusal runs no
         # openssl, and a guest sending refused names would otherwise empty
-        # the bucket for allowlisted mints.
+        # the bucket for allowed mints.
         try:
             leaf_san(name)
         except LeafRefused:
             self._bump("refused")
             raise
 
-        if denied:
+        if blocked:
             if not self.bucket.take():
                 self._bump("throttled")
-                raise MintThrottled(name, denied=True)
+                raise MintThrottled(name, blocked=True)
         else:
             if not self.bucket.wait(MINT_WAIT_SECONDS):
                 self._bump("throttled")
-                raise MintThrottled(name, denied=False)
+                raise MintThrottled(name, blocked=False)
 
-        leaf = self._mint(name, cache, denied=denied)
+        leaf = self._mint(name, cache, blocked=blocked)
         cache.put(leaf)
         return leaf
 
@@ -461,12 +461,12 @@ class Minter:
         with self._lock:
             out = dict(self.stats)
         out["working_set"] = len(self.working_set)
-        out["denials"] = len(self.denials)
+        out["denials"] = len(self.blocked_set)
         out["tokens"] = round(self.bucket.tokens, 2)
         out["ca"] = self.ca_identity()
         return out
 
-    def _mint(self, name: str, cache: LeafCache, *, denied: bool) -> Leaf:
+    def _mint(self, name: str, cache: LeafCache, *, blocked: bool) -> Leaf:
         """Sign one leaf and land it as a single PEM, atomically, from a
         temporary directory inside the cache's."""
         target = cache.path_for(name)
@@ -507,7 +507,7 @@ class Minter:
                 f"could not write a leaf for {name!r} into {argv_dir}: "
                 f"{exc}") from exc
 
-        self._bump(*(("mints", "denied_mints") if denied else ("mints",)))
+        self._bump(*(("mints", "blocked_mints") if blocked else ("mints",)))
         not_after = pem_not_after(target)
         if not_after is None:
             target.unlink(missing_ok=True)
@@ -517,7 +517,7 @@ class Minter:
 
 
 __all__ = [
-    "DENIAL_CACHE_MAX", "LEAF_CACHE_MAX",
+    "BLOCKED_CACHE_MAX", "LEAF_CACHE_MAX",
     "MINT_BUCKET_CAPACITY", "MINT_BUCKET_REFILL_PER_SECOND",
     "MINT_WAIT_SECONDS", "Leaf", "LeafCache", "LeafRefused", "MintFailed",
     "MintThrottled", "Minter", "TokenBucket", "mint_ca",

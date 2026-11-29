@@ -51,7 +51,7 @@ TLS_EXT_ECH = 0xfe0d
 class HelloUnreadable(Exception):
     """The first bytes are not a ClientHello this can read a name out of.
 
-    Counted apart from a name that is not allowlisted: something that is not
+    Counted apart from a name no rule allows: something that is not
     TLS on the TLS port is the tunnelling signature. This class itself is a
     hello that arrived and does not parse.
     """

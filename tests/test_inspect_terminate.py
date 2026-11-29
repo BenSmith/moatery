@@ -364,7 +364,7 @@ class TerminationCase(unittest.TestCase):
 class TestAnAllowlistedHostIsReachedThroughTheInspector(TerminationCase):
 
     def test_the_guest_gets_the_origins_bytes(self):
-        """The gate: CA installed, allowlisted name, the origin's own body.
+        """The gate: CA installed, allowed name, the origin's own body.
 
         Everything the rung claims has to hold at once for this to pass -- the
         leaf verifies against the workload CA, the peeked ClientHello was still
@@ -495,7 +495,7 @@ class TestADeniedNameIsBumpedRatherThanClosed(TerminationCase):
         self.assertNotIn(b"egress allowlist", response)
         self.assertNotIn(b"moatery", response)
         self.assertEqual(origin.requests, [],
-                         "a denied name must never reach an origin")
+                         "a blocked name must never reach an origin")
         status = listener.status()
         self.assertEqual(status["bumped"], 1)
         self.assertEqual(status["drop_reasons"][DROP_BLOCKED], 1)
@@ -538,7 +538,7 @@ class TestADeniedNameIsBumpedRatherThanClosed(TerminationCase):
         self.assertEqual(wrapped[0].fileno(), -1,
                          "the handler returned with the guest's socket open")
 
-    def test_the_denial_leaf_lands_in_the_denial_directory(self):
+    def test_a_blocked_leaf_lands_in_the_denial_directory(self):
         mod = _mod()
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
@@ -546,7 +546,7 @@ class TestADeniedNameIsBumpedRatherThanClosed(TerminationCase):
         listener, _ = self._listener(
             mod, origin, rules=("* nothing.example * allow",), minter=minter)
         self._exchange(listener, origin)
-        self.assertEqual(len(minter.denials), 1)
+        self.assertEqual(len(minter.blocked_set), 1)
         self.assertEqual(len(minter.working_set), 0)
 
 
@@ -637,10 +637,10 @@ class TestAnUnverifiableUpstreamIsBumpedWithA502(TerminationCase):
         self.assertEqual(len(bump), 1, out.getvalue())
         self.assertIn('rule="* localhost *"', bump[0])
 
-    def test_the_leaf_stays_in_the_working_set_not_the_denial_set(self):
-        """The name was allowlisted; only the host was unreachable.
+    def test_the_leaf_stays_in_the_working_set_not_the_blocked_set(self):
+        """The name was allowed; only the host was unreachable.
 
-        Filing it under denials would let a transient upstream failure push a
+        Filing it under blocked names would let a transient upstream failure push a
         legitimate name into the small cache a flood can churn, so the next
         successful connection to it pays for a mint it should not.
         """
@@ -651,7 +651,7 @@ class TestAnUnverifiableUpstreamIsBumpedWithA502(TerminationCase):
         listener, _ = self._listener(mod, origin, trust=False, minter=minter)
         self._exchange(listener, origin)
         self.assertEqual(len(minter.working_set), 1)
-        self.assertEqual(len(minter.denials), 0)
+        self.assertEqual(len(minter.blocked_set), 0)
 
 
 class TestTheClientCertificateCase(TerminationCase):
@@ -717,7 +717,7 @@ class TestTheClientCertificateCase(TerminationCase):
 class TestTheHostHeaderIsPinnedToTheServerName(TerminationCase):
 
     def test_another_name_inside_the_session_is_misdirected(self):
-        """421, not 403: the name may well be allowlisted.
+        """421, not 403: the name may well be allowed.
 
         What it is not is the name this session's certificate was minted for,
         and relaying it down this connection would send it to an origin its own
@@ -742,12 +742,12 @@ class TestTheHostHeaderIsPinnedToTheServerName(TerminationCase):
         status = listener.status()
         self.assertEqual(
             status["drop_reasons"][
-                "host does not match the server name (allowlisted)"], 1)
+                "host does not match the server name (named by a rule)"], 1)
         self.assertEqual(
             status["drop_reasons"]["host does not match the server name"], 0)
         self.assertEqual(
             status["per_host"][
-                "host does not match the server name (allowlisted)"],
+                "host does not match the server name (named by a rule)"],
             {"other.example": 1})
         self.assertNotIn("suspect", out.getvalue())
         self.assertEqual(status["suspects"], 0)
@@ -779,13 +779,13 @@ class TestTheHostHeaderIsPinnedToTheServerName(TerminationCase):
             status["drop_reasons"]["host does not match the server name"], 1)
         self.assertEqual(
             status["drop_reasons"][
-                "host does not match the server name (allowlisted)"], 0)
+                "host does not match the server name (named by a rule)"], 0)
         # No per-host map for this half: the guest picks the name and there is
         # no bound on how many it invents. The log line carries it.
         self.assertNotIn("host does not match the server name",
                          status["per_host"])
         self.assertIn("host=evil.example suspect=yes", out.getvalue())
-        self.assertNotIn("(allowlisted)", out.getvalue())
+        self.assertNotIn("(named by a rule)", out.getvalue())
         self.assertEqual(status["suspects"], 1)
 
     def test_neither_binding_figure_is_a_rule_block(self):
@@ -854,7 +854,7 @@ class TestTheHostHeaderIsPinnedToTheServerName(TerminationCase):
         self.assertNotIn(b"421", response)
         self.assertEqual(len(origin.requests), 1)
 
-    def test_a_denied_host_mid_connection_leaves_its_neighbours_alone(self):
+    def test_a_blocked_host_mid_connection_leaves_its_neighbours_alone(self):
         """Three requests on ONE session: good, bound out,
         good. The 421 is the middle one's alone -- pinning to the first Host
         or tearing the connection down would either send a later request to an
@@ -896,7 +896,7 @@ class TestTheHostHeaderIsPinnedToTheServerName(TerminationCase):
         self.assertEqual(log.count("host=other.example"), 1)
         self.assertEqual(
             listener.status()["drop_reasons"][
-                "host does not match the server name (allowlisted)"], 1)
+                "host does not match the server name (named by a rule)"], 1)
 
     def test_the_port_this_plane_reaches_is_accepted_in_a_host_header(self):
         """`Host: name:443` is the ordinary spelling on a terminated plane.
@@ -1286,8 +1286,8 @@ class TestARuleDecidesBeforeAnythingIsSent(TerminationCase):
         status = listener.status()
         self.assertEqual(status["dispositions"]["terminated"], 1)
         self.assertEqual(status["bumped"], 0)
-        self.assertEqual(len(minter.denials), 1,
-                         "a name nothing allows mints from the denial set")
+        self.assertEqual(len(minter.blocked_set), 1,
+                         "a name nothing allows mints from the blocked set")
 
     def test_a_block_inside_a_splice_is_bumped_and_the_rest_spliced(self):
         """`* tracking.apple.com * block` beside `* *.apple.com * splice`:
@@ -2103,7 +2103,7 @@ class TestWhatTheStatusFileCarriesFromARealExchange(TerminationCase):
         self.assertRegex(ca["sha256"], r"^([0-9A-F]{2}:){31}[0-9A-F]{2}$")
         self.assertGreater(ca["not_after"], time.time())
 
-    def test_a_denied_name_moves_the_denial_half_of_the_mint_figures(self):
+    def test_a_blocked_name_moves_the_blocked_half_of_the_mint_figures(self):
         origin = _Origin(self.origin_pem)
         self.addCleanup(origin.close)
         mod = _mod()
@@ -2111,7 +2111,7 @@ class TestWhatTheStatusFileCarriesFromARealExchange(TerminationCase):
             mod, origin, rules=("* elsewhere.example * allow",))
         self._exchange(listener, origin)
         mint = listener.status()["mint"]
-        self.assertEqual((mint["mints"], mint["denied_mints"]), (1, 1))
+        self.assertEqual((mint["mints"], mint["blocked_mints"]), (1, 1))
         self.assertEqual(mint["denials"], 1)
         self.assertEqual(mint["working_set"], 0)
 
@@ -2173,9 +2173,9 @@ class TestTheCachesCannotEvictALeafInFlight(unittest.TestCase):
     """
 
     def test_every_cache_is_larger_than_the_connection_ceiling(self):
-        from moatery.egress_mint import DENIAL_CACHE_MAX, LEAF_CACHE_MAX
+        from moatery.egress_mint import BLOCKED_CACHE_MAX, LEAF_CACHE_MAX
         for name, size in (("working set", LEAF_CACHE_MAX),
-                           ("denial set", DENIAL_CACHE_MAX)):
+                           ("blocked set", BLOCKED_CACHE_MAX)):
             with self.subTest(cache=name):
                 self.assertGreater(
                     size, MAX_CONNECTIONS,
@@ -2377,7 +2377,7 @@ class TestTheTlsContexts(TerminationCase):
         return got
 
     def test_the_guest_leg_refuses_anything_below_tls_1_2(self):
-        leaf = self._minter(None).leaf("localhost", denied=False)
+        leaf = self._minter(None).leaf("localhost", blocked=False)
         # The context, not a socket: wrapping would wait for a handshake.
         with unittest.mock.patch.object(
                 ssl.SSLContext, "wrap_socket", autospec=True,
@@ -2388,7 +2388,7 @@ class TestTheTlsContexts(TerminationCase):
     def test_a_guest_cannot_resume_another_connections_session(self):
         """Each connection has a context, and so a ticket key, of its own,
         which nothing else states."""
-        leaf = self._minter(None).leaf("localhost", denied=False)
+        leaf = self._minter(None).leaf("localhost", blocked=False)
         guest_ctx = self._guest_context()
         session, _ = self._handshake(leaf, guest_ctx)
         self.assertTrue(session.has_ticket,
@@ -2420,10 +2420,10 @@ class TestALeafNamesTheHostNotThePattern(TerminationCase):
                 listener.inspection.upstream, "dial_tls") as dial:
             serve_tls(listener.inspection, ours, _where("tls"))
         dial.assert_called_once_with("a.example.com")
-        minter.leaf.assert_called_once_with("a.example.com", denied=False)
+        minter.leaf.assert_called_once_with("a.example.com", blocked=False)
 
     def test_the_minted_san_is_that_name_alone(self):
-        leaf = self._minter(None).leaf("a.example.com", denied=False)
+        leaf = self._minter(None).leaf("a.example.com", blocked=False)
         text = subprocess.run(
             ["openssl", "x509", "-in", str(leaf.path), "-noout", "-ext",
              "subjectAltName"],

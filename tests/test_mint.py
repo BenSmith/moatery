@@ -107,8 +107,8 @@ class TestTheNameCheckIsAnAllowlist(unittest.TestCase):
     def test_underscores_are_permitted(self):
         # Deliberate: RFC 1035 forbids them in a hostname label, real service
         # names use them anyway, and every client this design faces resolves
-        # and validates such names. Refusing them would break traffic the
-        # allowlist authorised.
+        # and validates such names. Refusing them would break traffic a
+        # rule allowed.
         self.assertEqual(leaf_san("_svc.example.com"), "DNS:_svc.example.com")
 
     def test_the_argv_builder_refuses_before_it_builds(self):
@@ -226,9 +226,9 @@ class TestTheMintedLeaf(unittest.TestCase):
     def test_the_same_client_rejects_it_for_another_name(self):
         """One name asked for, one name signed -- asserted from the client side.
 
-        The wildcard temptation this closes: minting for the allowlist PATTERN
+        The wildcard temptation this closes: minting for the rule's host PATTERN
         that matched would hand the guest a certificate valid for every name
-        under it, including ones a later narrowing of the list removes.
+        under it, including ones a later narrowing of the rules removes.
         """
         server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server.load_cert_chain(self.leaf_crt, self.leaf_key)
@@ -359,20 +359,20 @@ class _MinterCase(unittest.TestCase):
 class TestMinting(_MinterCase):
 
     def test_it_mints_a_usable_leaf(self):
-        leaf = self.minter().leaf("example.com", denied=False)
+        leaf = self.minter().leaf("example.com", blocked=False)
         self.assertTrue(leaf.path.exists())
         # One PEM holding cert AND key, which is what load_cert_chain takes
         # with no keyfile argument.
         ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(leaf.path)
 
     def test_the_pem_is_not_world_readable(self):
-        leaf = self.minter().leaf("example.com", denied=False)
+        leaf = self.minter().leaf("example.com", blocked=False)
         self.assertEqual(os.stat(leaf.path).st_mode & 0o077, 0)
 
     def test_a_second_request_is_a_cache_hit_and_does_not_re_mint(self):
         minter = self.minter()
-        first = minter.leaf("example.com", denied=False)
-        second = minter.leaf("example.com", denied=False)
+        first = minter.leaf("example.com", blocked=False)
+        second = minter.leaf("example.com", blocked=False)
         self.assertEqual(first.path, second.path)
         self.assertEqual(minter.stats["mints"], 1)
         self.assertEqual(minter.stats["hits"], 1)
@@ -382,9 +382,9 @@ class TestMinting(_MinterCase):
         # socket-activated and PartOf= the VM, so it restarts far more often
         # than the guest does.
         first = self.minter()
-        first.leaf("example.com", denied=False)
+        first.leaf("example.com", blocked=False)
         second = self.minter()
-        second.leaf("example.com", denied=False)
+        second.leaf("example.com", blocked=False)
         self.assertEqual(second.stats["mints"], 0)
         self.assertEqual(second.stats["hits"], 1)
 
@@ -394,17 +394,17 @@ class TestMinting(_MinterCase):
         key signed. The guest, holding a bundle with the new CA, got a
         verify failure for each of them. Both caches, since both adopt."""
         first = self.minter()
-        first.leaf("example.com", denied=False)
-        first.leaf("refused.example", denied=True)
+        first.leaf("example.com", blocked=False)
+        first.leaf("refused.example", blocked=True)
         for path in (egress_ca.ca_key_path(self.state),
                      egress_ca.ca_cert_path(self.state)):
             path.unlink()
         _mint_ca(self.state)
         second = self.minter()
-        for name, denied in (("example.com", False),
+        for name, blocked in (("example.com", False),
                              ("refused.example", True)):
             with self.subTest(name=name):
-                leaf = second.leaf(name, denied=denied)
+                leaf = second.leaf(name, blocked=blocked)
                 verify = subprocess.run(
                     ["openssl", "verify", "-CAfile",
                      str(egress_ca.ca_cert_path(self.state)), str(leaf.path)],
@@ -418,7 +418,7 @@ class TestMinting(_MinterCase):
         ran = []
         minter = self.minter(runner=lambda *a, **k: ran.append(a))
         with self.assertRaises(LeafRefused):
-            minter.leaf("evil.com,DNS:victim.example", denied=False)
+            minter.leaf("evil.com,DNS:victim.example", blocked=False)
         self.assertEqual(ran, [])
 
     def test_a_refused_name_is_counted_as_refused_and_not_as_a_failure(self):
@@ -434,7 +434,7 @@ class TestMinting(_MinterCase):
         """
         minter = self.minter(runner=lambda *a, **k: self.fail("openssl ran"))
         with self.assertRaises(LeafRefused):
-            minter.leaf("evil.com,DNS:victim.example", denied=True)
+            minter.leaf("evil.com,DNS:victim.example", blocked=True)
         self.assertEqual(minter.stats["refused"], 1)
         self.assertEqual(minter.stats["failed"], 0)
         self.assertEqual(minter.stats["mints"], 0)
@@ -442,12 +442,12 @@ class TestMinting(_MinterCase):
     def test_a_refused_name_spends_no_token(self):
         """A refusal runs no openssl, so the bucket has nothing to ration --
         and a guest sending names it knows are refused must not empty the
-        bucket the allowlisted mints behind them wait on."""
+        bucket the allowed mints behind them wait on."""
         minter = self.minter(runner=lambda *a, **k: self.fail("openssl ran"))
         before = minter.bucket.tokens
         for _ in range(5):
             with self.assertRaises(LeafRefused):
-                minter.leaf("fe80::1%a,DNS:victim.example", denied=True)
+                minter.leaf("fe80::1%a,DNS:victim.example", blocked=True)
         self.assertEqual(minter.stats["refused"], 5)
         self.assertGreaterEqual(minter.bucket.tokens, before)
 
@@ -481,7 +481,7 @@ class TestMinting(_MinterCase):
         failed = subprocess.CompletedProcess([], 1, stdout="", stderr="boom")
         minter = self.minter(runner=lambda *a, **k: failed)
         with self.assertRaises(egress_mint.MintFailed) as caught:
-            minter.leaf("example.com", denied=False)
+            minter.leaf("example.com", blocked=False)
         self.assertIn("boom", str(caught.exception))
         self.assertEqual(minter.stats["failed"], 1)
 
@@ -489,7 +489,7 @@ class TestMinting(_MinterCase):
         failed = subprocess.CompletedProcess([], 1, stdout="", stderr="boom")
         minter = self.minter(runner=lambda *a, **k: failed)
         with self.assertRaises(egress_mint.MintFailed):
-            minter.leaf("example.com", denied=False)
+            minter.leaf("example.com", blocked=False)
         self.assertEqual(len(minter.working_set), 0)
 
 
@@ -501,28 +501,28 @@ class TestTheTwoCachesCannotEvictEachOther(_MinterCase):
     traffic and invisible in every counter.
     """
 
-    def test_a_flood_of_denials_evicts_nothing_from_the_working_set(self):
+    def test_a_flood_of_blocked_names_evicts_nothing_from_the_working_set(self):
         # The bound is shrunk rather than the flood being run at its real size:
         # these are real openssl mints, and 148 of them would put six seconds
         # on the unit suite to demonstrate a property that eight demonstrate.
-        with mock.patch.object(egress_mint, "DENIAL_CACHE_MAX", 8):
+        with mock.patch.object(egress_mint, "BLOCKED_CACHE_MAX", 8):
             minter = self.minter(bucket=egress_mint.TokenBucket(10_000, 0.0))
-            minter.leaf("real.example", denied=False)
+            minter.leaf("real.example", blocked=False)
             for i in range(28):
-                minter.leaf(f"invented{i}.example", denied=True)
+                minter.leaf(f"invented{i}.example", blocked=True)
             self.assertIn("real.example", minter.working_set)
-            self.assertEqual(len(minter.denials), 8)
+            self.assertEqual(len(minter.blocked_set), 8)
         # And the file is still there, not merely the memory entry -- eviction
         # unlinks, so a shared directory would have been the real damage.
         self.assertTrue(minter.working_set.path_for("real.example").exists())
 
-    def test_a_denial_entry_is_never_served_to_an_allowed_lookup(self):
+    def test_a_blocked_entry_is_never_served_to_an_allowed_lookup(self):
         # "Never promoted", structurally: the two sets are separate objects
         # over separate directories, so there is no path that moves an entry.
         minter = self.minter()
-        denied = minter.leaf("example.com", denied=True)
-        allowed = minter.leaf("example.com", denied=False)
-        self.assertNotEqual(denied.path, allowed.path)
+        blocked = minter.leaf("example.com", blocked=True)
+        allowed = minter.leaf("example.com", blocked=False)
+        self.assertNotEqual(blocked.path, allowed.path)
         self.assertEqual(minter.stats["mints"], 2)
 
     def test_the_working_set_is_bounded_too(self):
@@ -560,32 +560,32 @@ class TestOverflowDiffersByDisposition(_MinterCase):
     design deliberately accepts, as an overflow, the behaviour it rejects as
     a default."""
 
-    def test_a_denial_does_not_wait_on_an_empty_bucket(self):
+    def test_a_blocked_name_does_not_wait_on_an_empty_bucket(self):
         slept = []
         bucket = egress_mint.TokenBucket(1, 0.0, sleep=slept.append)
         minter = self.minter(bucket=bucket)
-        minter.leaf("first.example", denied=True)
+        minter.leaf("first.example", blocked=True)
         with self.assertRaises(egress_mint.MintThrottled) as caught:
-            minter.leaf("second.example", denied=True)
-        self.assertTrue(caught.exception.denied)
+            minter.leaf("second.example", blocked=True)
+        self.assertTrue(caught.exception.blocked)
         self.assertEqual(slept, [])
 
-    def test_an_allowlisted_name_waits_and_then_fails_distinguishably(self):
+    def test_an_allowed_name_waits_and_then_fails_distinguishably(self):
         slept = []
         bucket = egress_mint.TokenBucket(1, 0.0, sleep=slept.append)
         minter = self.minter(bucket=bucket)
-        minter.leaf("first.example", denied=False)
+        minter.leaf("first.example", blocked=False)
         with self.assertRaises(egress_mint.MintThrottled) as caught:
-            minter.leaf("second.example", denied=False)
-        self.assertFalse(caught.exception.denied)
-        self.assertTrue(slept, "an allowlisted mint must wait for a token")
+            minter.leaf("second.example", blocked=False)
+        self.assertFalse(caught.exception.blocked)
+        self.assertTrue(slept, "an allowed mint must wait for a token")
         self.assertEqual(minter.stats["throttled"], 1)
 
-    def test_an_allowlisted_name_survives_a_bucket_that_refills_in_time(self):
+    def test_an_allowed_name_survives_a_bucket_that_refills_in_time(self):
         bucket = egress_mint.TokenBucket(1, 1000.0)
         minter = self.minter(bucket=bucket)
-        minter.leaf("first.example", denied=False)
-        leaf = minter.leaf("second.example", denied=False)
+        minter.leaf("first.example", blocked=False)
+        leaf = minter.leaf("second.example", blocked=False)
         self.assertTrue(leaf.path.exists())
 
     def test_a_cache_hit_spends_no_token(self):
@@ -593,9 +593,9 @@ class TestOverflowDiffersByDisposition(_MinterCase):
         # usual hosts cost one token each ever.
         bucket = egress_mint.TokenBucket(1, 0.0)
         minter = self.minter(bucket=bucket)
-        minter.leaf("example.com", denied=False)
+        minter.leaf("example.com", blocked=False)
         for _ in range(50):
-            minter.leaf("example.com", denied=False)
+            minter.leaf("example.com", blocked=False)
         self.assertEqual(minter.stats["mints"], 1)
 
 
@@ -603,26 +603,26 @@ class TestRenewal(_MinterCase):
 
     def test_a_leaf_inside_the_renewal_window_is_a_miss(self):
         minter = self.minter()
-        first = minter.leaf("example.com", denied=False)
+        first = minter.leaf("example.com", blocked=False)
         later = first.not_after - egress_ca.LEAF_RENEW_WITHIN_SECONDS + 60
         with mock.patch.object(minter, "_clock", lambda: later):
-            minter.leaf("example.com", denied=False)
+            minter.leaf("example.com", blocked=False)
         self.assertEqual(minter.stats["mints"], 2)
 
     def test_a_leaf_outside_it_is_a_hit(self):
         minter = self.minter()
-        first = minter.leaf("example.com", denied=False)
+        first = minter.leaf("example.com", blocked=False)
         earlier = (first.not_after
                    - egress_ca.LEAF_RENEW_WITHIN_SECONDS - 3600)
         with mock.patch.object(minter, "_clock", lambda: earlier):
-            minter.leaf("example.com", denied=False)
+            minter.leaf("example.com", blocked=False)
         self.assertEqual(minter.stats["mints"], 1)
 
     def test_a_pem_deleted_underneath_the_cache_is_a_miss(self):
         minter = self.minter()
-        leaf = minter.leaf("example.com", denied=False)
+        leaf = minter.leaf("example.com", blocked=False)
         leaf.path.unlink()
-        minter.leaf("example.com", denied=False)
+        minter.leaf("example.com", blocked=False)
         self.assertEqual(minter.stats["mints"], 2)
 
 
@@ -668,25 +668,25 @@ class TestWhatTheMinterReports(_MinterCase):
     """The figures exist here because this is where the events are; reading
     them is whatever reports on the status file."""
 
-    def test_the_denial_figures_are_subsets_of_the_totals(self):
+    def test_the_blocked_figures_are_subsets_of_the_totals(self):
         """The split is the signal: legitimate traffic mints a few working-set
         leaves and then lives on hits, while a guest driving the minter shows
-        up almost entirely in the denial half."""
+        up almost entirely in the blocked half."""
         minter = self.minter()
-        minter.leaf("good.example", denied=False)
-        minter.leaf("good.example", denied=False)          # a hit
-        minter.leaf("bad.example", denied=True)
-        minter.leaf("bad.example", denied=True)            # a denial hit
+        minter.leaf("good.example", blocked=False)
+        minter.leaf("good.example", blocked=False)          # a hit
+        minter.leaf("bad.example", blocked=True)
+        minter.leaf("bad.example", blocked=True)            # a blocked hit
         snap = minter.snapshot()
         self.assertEqual(snap["mints"], 2)
-        self.assertEqual(snap["denied_mints"], 1)
+        self.assertEqual(snap["blocked_mints"], 1)
         self.assertEqual(snap["hits"], 2)
-        self.assertEqual(snap["denied_hits"], 1)
+        self.assertEqual(snap["blocked_hits"], 1)
 
     def test_the_two_caches_are_sized_separately(self):
         minter = self.minter()
-        minter.leaf("good.example", denied=False)
-        minter.leaf("bad.example", denied=True)
+        minter.leaf("good.example", blocked=False)
+        minter.leaf("bad.example", blocked=True)
         snap = minter.snapshot()
         self.assertEqual((snap["working_set"], snap["denials"]), (1, 1))
 
@@ -774,7 +774,7 @@ class TestAnUnwritableCacheIsAMintFailure(unittest.TestCase):
         os.chmod(minter.working_set.directory, 0o500)
         self.addCleanup(os.chmod, minter.working_set.directory, 0o700)
         with self.assertRaises(egress_mint.MintFailed) as ctx:
-            minter.leaf("example.com", denied=False)
+            minter.leaf("example.com", blocked=False)
         said = str(ctx.exception)
         self.assertIn("example.com", said)
         # The directory is in the message: the remedy is a ReadWritePaths= or a
@@ -784,7 +784,7 @@ class TestAnUnwritableCacheIsAMintFailure(unittest.TestCase):
     def test_an_unwritable_cache_raises_mint_failed(self):
         minter = self._broken_minter()
         with self.assertRaises(egress_mint.MintFailed) as ctx:
-            minter.leaf("example.com", denied=False)
+            minter.leaf("example.com", blocked=False)
         said = str(ctx.exception)
         self.assertIn("example.com", said)
         self.assertIn(str(minter.working_set.directory), said)
@@ -792,7 +792,7 @@ class TestAnUnwritableCacheIsAMintFailure(unittest.TestCase):
     def test_the_failure_is_counted(self):
         minter = self._broken_minter()
         with self.assertRaises(egress_mint.MintFailed):
-            minter.leaf("example.com", denied=False)
+            minter.leaf("example.com", blocked=False)
         self.assertEqual(minter.snapshot()["failed"], 1)
 
 
@@ -803,7 +803,7 @@ class TestTheCountersAreWrittenUnderTheLockTheyAreReadWith(unittest.TestCase):
     `d[k] += 1` is a read and a write rather than one operation, and every call
     site runs on a per-connection thread. Unlocked, increments are lost under
     exactly the concurrency the figures exist to describe -- `throttled` and
-    `denied_mints` are what a workload under sustained abuse is read by, and a
+    `blocked_mints` are what a workload under sustained abuse is read by, and a
     flood is what drives them in parallel. The lock existed and was a lock over
     nothing.
 
@@ -838,15 +838,15 @@ class TestTheCountersAreWrittenUnderTheLockTheyAreReadWith(unittest.TestCase):
         self.assertEqual(minter.stats["mints"], 1)
 
     def test_a_subset_and_its_total_move_in_one_critical_section(self):
-        """`denied_mints` is a subset of `mints`, not a second dimension.
+        """`blocked_mints` is a subset of `mints`, not a second dimension.
 
         Bumped in one call so no reader can see a total that has not yet been
         told about its own subset.
         """
         minter = self._minter()
-        minter._bump("mints", "denied_mints")
+        minter._bump("mints", "blocked_mints")
         snap = minter.snapshot()
-        self.assertEqual((snap["mints"], snap["denied_mints"]), (1, 1))
+        self.assertEqual((snap["mints"], snap["blocked_mints"]), (1, 1))
 
     def test_no_counter_is_written_outside_the_helper(self):
         """A structural guard, because the defect was invisible at every site.
@@ -892,7 +892,7 @@ class TestTheCAIsMintedOnce(unittest.TestCase):
         only thing it is for."""
         egress_mint.mint_ca("wl-test", self.state)
         leaf = egress_mint.Minter("wl-test", self.state).leaf(
-            "api.example.com", denied=False)
+            "api.example.com", blocked=False)
         verify = subprocess.run(
             ["openssl", "verify", "-CAfile", str(self.cert), str(leaf.path)],
             capture_output=True, text=True)

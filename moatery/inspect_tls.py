@@ -211,9 +211,9 @@ def _serve_tls_inspect(insp, conn, where, host, sole, hello, policy):
                        f"{host} could not be reached: {exc}", decided)
     leaf = None
     try:
-        # `denied` picks the cache: only names no request to could be
-        # allowed go in the denial set, which is the one a flood can fill.
-        leaf = insp.minter.leaf(host, denied=not allowable)
+        # `blocked` picks the cache: only names no request to could be
+        # allowed go in the blocked set, which is the one a flood can fill.
+        leaf = insp.minter.leaf(host, blocked=not allowable)
     except MintThrottled:
         # With no leaf nothing legible can be sent, so this one closes.
         insp.drop(where, DROP_THROTTLED, "the leaf bucket is empty",
@@ -233,7 +233,7 @@ def _serve_tls_inspect(insp, conn, where, host, sole, hello, policy):
     except (ssl.SSLError, OSError) as exc:
         # A leaf evicted before it was loaded fails here too, and it is a
         # cache-sizing fault, not a guest that distrusts the CA. The caches
-        # are sized so it cannot happen (DENIAL_CACHE_MAX).
+        # are sized so it cannot happen (BLOCKED_CACHE_MAX).
         if not leaf.path.exists():
             insp.drop(where, DROP_MINT_FAILED,
                       f"the leaf minted for this connection was evicted "

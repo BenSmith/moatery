@@ -66,7 +66,8 @@ DROP_MISDIRECTED = "host does not match the server name"
 # The same, for a name a rule names: usually a client coalescing two names
 # it was given, where the unlisted one is a guest reaching for a name it
 # was not. Both begin with the same words, so one grep finds both.
-DROP_MISDIRECTED_LISTED = "host does not match the server name (allowlisted)"
+DROP_MISDIRECTED_LISTED = (
+    "host does not match the server name (named by a rule)")
 # A request on a terminated session that a splice rule, loaded since its
 # ClientHello, now decides: a session read from its start cannot be
 # spliced, so the guest is answered 421 to dial again, and is spliced.
