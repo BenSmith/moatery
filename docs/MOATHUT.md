@@ -179,7 +179,9 @@ the network. A stopped hut is one row and is not unhealthy; a hut with
 no network policy is its state and `not inspected`. Of a running,
 inspected hut (`doctor.rows`):
 
-- `state`: its workload's unit; `failed` fails, naming the journal.
+- `state`: its workload's unit; `failed` fails, naming the journal,
+  and so does a state `systemctl --user` cannot give, without the
+  user's manager.
 - `namespace`, `inspector`, `responder`, and `broker` where a rule is
   keyed: each unit active, or what the workload finds without it.
 - `protected`: its namespace has the moatery rules, as `ls` checks.
@@ -190,10 +192,11 @@ inspected hut (`doctor.rows`):
 - `ca`: the trust bundle begins with the hut's CA, and the inspector
   signs with it. `ca_expiry` warns a year (`doctor.CA_WARN_SECONDS`)
   before the CA expires, since only `rm`, keeping the home, then
-  `create` gives a hut another.
+  `create` gives a hut another, and fails once it has.
 - `credential`: each keyed rule's credential is described and sealed.
   `unauthorized` warns of keyed requests the provider answered 401 or
-  403.
+  403 since the inspector started; the status file counts requests by
+  credential, not refusals, so of several it names them all.
 - `drops`: a warning for each refusal since the inspector started that
   points at a cause (`doctor.CAUSES`: not HTTP, a misdirected request,
   a path whose two readings the rules decide apart, the broker

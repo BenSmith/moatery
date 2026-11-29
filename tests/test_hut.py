@@ -5096,9 +5096,16 @@ class TestDoctor(unittest.TestCase):
                          {("systemctl", "--user", "is-active")})
 
     def test_a_stopped_hut_is_one_row_and_a_failed_one_fails(self):
+        """A hut whose state systemctl cannot give fails: without the
+        user's manager, doctor read nothing, so it says nothing is
+        well."""
         self._create()
-        self.assertEqual(self._one(self._host()), [doctor.Row(
-            "state", doctor.OK, "stopped")])
+        self.assertEqual(self._one(self._up(states={
+            "moathut-agent.service": "inactive"})), [doctor.Row(
+                "state", doctor.OK, "stopped")])
+        (row,) = self._one(self._host())
+        self.assertEqual(row.verdict, doctor.FAIL)
+        self.assertIn("systemctl --user could not say", row.detail)
         (row,) = self._one(self._up(states={
             "moathut-agent.service": "failed"}))
         self.assertEqual(row.verdict, doctor.FAIL)
@@ -5181,7 +5188,8 @@ class TestDoctor(unittest.TestCase):
 
     def test_the_ca_rows(self):
         """The hut must trust the CA the inspector signs with; its expiry
-        within a year warns, since only a new hut renews it."""
+        within a year warns, since only a new hut renews it, and once it
+        has expired it fails."""
         hut, _ = self._create()
         ca = pem_fingerprint(ca_cert_path(hut.state))
         for mint, verdicts in (
@@ -5190,6 +5198,8 @@ class TestDoctor(unittest.TestCase):
                 ({"ca": {"sha256": ca,
                          "not_after": self.NOW + 300 * 86400}},
                  {"ca": doctor.OK, "ca_expiry": doctor.WARN}),
+                ({"ca": {"sha256": ca, "not_after": self.NOW - 86400}},
+                 {"ca": doctor.OK, "ca_expiry": doctor.FAIL}),
                 ({"ca": {"sha256": None, "not_after": None}},
                  {"ca": doctor.WARN, "ca_expiry": doctor.WARN}),
                 (None, {"ca": doctor.OK})):
@@ -5222,7 +5232,15 @@ class TestDoctor(unittest.TestCase):
         (row,) = [r for r in rows if r.check == "unauthorized"]
         self.assertEqual(row.verdict, doctor.WARN)
         self.assertIn("3 keyed requests", row.detail)
-        self.assertTrue(row.detail.endswith("keyed with k"), row.detail)
+        self.assertIn("since the inspector started", row.detail)
+        self.assertTrue(row.detail.endswith("the key of k"), row.detail)
+        # per_credential counts all keyed requests, so of two it names
+        # neither as the one refused.
+        rows = self._one(self._up(status=self._status(
+            hut, credential_unauthorized=1, per_credential={"k": 9, "j": 2})))
+        (row,) = [r for r in rows if r.check == "unauthorized"]
+        self.assertTrue(row.detail.endswith("the key of one of j, k"),
+                        row.detail)
 
     def test_drop_reasons_with_a_cause_warn_and_the_rest_count(self):
         hut, _ = self._create()
@@ -5236,6 +5254,8 @@ class TestDoctor(unittest.TestCase):
             (doctor.OK, None)])
         self.assertIn("moathut explain agent HOST --path PATH",
                       drops[1].detail)
+        self.assertIn("1 refused since the inspector started",
+                      drops[0].detail)
         self.assertIn("6 refused", drops[2].detail)
         self.assertIn("moathut log agent --refused", drops[2].detail)
         self.assertFalse(doctor.failed(self._rows(runner=self._up(
@@ -5260,7 +5280,8 @@ class TestDoctor(unittest.TestCase):
     def test_selinux_not_enforcing_warns_once_and_fails_nothing(self):
         self._create("a")
         self._create("b")
-        report = self._rows(runner=self._host(), enforcing=False)
+        report = self._rows(runner=self._up("a", states={
+            "moathut-b.service": "inactive"}), enforcing=False)
         self.assertEqual([(r.check, r.verdict) for r in report[1]],
                          [("selinux", doctor.WARN)])
         self.assertFalse(doctor.failed(report))

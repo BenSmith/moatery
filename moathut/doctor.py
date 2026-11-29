@@ -132,6 +132,10 @@ def state_row(r):
         return Row("state", FAIL, f"{r.hut.service} failed: journalctl "
                    f"--user -u {r.hut.service} says why; moathut enter "
                    f"{name} starts it again")
+    if r.state == "unknown":
+        return Row("state", FAIL, "systemctl --user could not say whether "
+                   f"{r.hut.service} runs: run doctor as the hut's user, "
+                   "in a session of theirs")
     if r.state not in UP_STATES:
         return Row("state", OK, "stopped")
     return Row("state", OK, r.state)
@@ -218,7 +222,10 @@ def ca_rows(r, now):
                   "CA expires")
         return
     when = time.strftime("%Y-%m-%d", time.gmtime(not_after))
-    if not_after - now < CA_WARN_SECONDS:
+    if not_after <= now:
+        yield Row("ca_expiry", FAIL, f"the CA expired {when}, so the hut's "
+                  f"HTTPS fails: {rebuild}")
+    elif not_after - now < CA_WARN_SECONDS:
         yield Row("ca_expiry", WARN, f"the CA expires {when}: {rebuild}")
     else:
         yield Row("ca_expiry", OK, f"the CA expires {when}")
@@ -233,12 +240,17 @@ def credential_rows(r):
     unauthorized = r.status.get("credential_unauthorized") if r.status \
         else None
     if isinstance(unauthorized, int) and unauthorized > 0:
+        # per_credential counts every keyed request, refused or not, so
+        # of several credentials it cannot say which key was refused.
         used = r.status.get("per_credential")
-        named = (", ".join(sorted(set(used) - {OTHER_KEY}))
-                 if isinstance(used, dict) else "")
+        named = (sorted(set(used) - {OTHER_KEY})
+                 if isinstance(used, dict) else [])
+        whose = (f"; the key of {named[0]}" if len(named) == 1
+                 else f"; the key of one of {', '.join(named)}" if named
+                 else "")
         yield Row("unauthorized", WARN, f"{unauthorized} keyed requests "
-                  "answered 401 or 403: a key the provider refuses"
-                  + (f"; keyed with {named}" if named else ""))
+                  "answered 401 or 403 since the inspector started: a key "
+                  f"the provider refuses{whose}")
 
 
 def drop_rows(r):
@@ -250,7 +262,8 @@ def drop_rows(r):
         caused.update(keys)
         count = sum(reasons.get(k, 0) for k in keys)
         if count:
-            yield Row("drops", WARN, f"{count} refused, {keys[0]}: "
+            yield Row("drops", WARN, f"{count} refused since the inspector "
+                      f"started, {keys[0]}: "
                       + cause.format(name=r.hut.name,
                                      broker=r.hut.broker_service), keys[0])
     rest = sum(n for k, n in reasons.items()
