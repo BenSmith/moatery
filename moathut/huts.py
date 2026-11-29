@@ -15,7 +15,7 @@ from moatery.request_filter import load_request_filters
 
 from . import credentials, seccomp
 from .credentials import CredentialError, brokering
-from .netns import pod_pid, rules_loaded
+from .netns import NetnsError, pod_pid, rules_loaded
 from .paths import Hut, huts_root, shares_root, valid_name
 from .process import CommandFailed
 from .units import Settings, containers_conf, prompt, render, resolve_static
@@ -102,7 +102,7 @@ def warn_stderr(message):
     print(f"moathut: {message}", file=sys.stderr)
 
 
-def _selinux_enforcing():
+def selinux_enforcing():
     try:
         return SELINUX_ENFORCE.read_text().strip() == "1"
     except OSError:
@@ -110,7 +110,7 @@ def _selinux_enforcing():
 
 
 def warn_unenforced(name, settings, warn):
-    if settings.mounts and not _selinux_enforcing():
+    if settings.mounts and not selinux_enforcing():
         warn(f"SELinux is not enforcing on this host, so hut {name} can "
              "connect to every socket in its mounts, your own processes' "
              "included")
@@ -121,6 +121,19 @@ def policy_at(path):
         return load_policy(path)
     except (OSError, ValueError) as exc:
         raise HutError(f"policy: {exc}") from None
+
+
+def filtered_policy(hut):
+    """The hut's policy with its request filters, as its inspector loads
+    them."""
+    policy = policy_at(hut.policy)
+    if hut.request_filters.exists():
+        try:
+            policy = policy._replace(request_filters=load_request_filters(
+                hut.request_filters, policy))
+        except (OSError, ValueError) as exc:
+            raise HutError(f"request filters: {exc}") from None
+    return policy
 
 
 def inspected_hut(name, dirs):
@@ -193,6 +206,23 @@ def write_units(hut, settings, broker, runner):
     # namespace, which the hut reads as not knowing.
     hut.netns_mark.parent.mkdir(parents=True, exist_ok=True)
     hut.netns_mark.touch()
+
+
+def running_pid(hut, runner):
+    """Its pod's infra pid, or None with no pod running."""
+    if runner(["podman", "pod", "exists", hut.name],
+              check=False).returncode != 0:
+        return None
+    try:
+        return pod_pid(hut.name, runner)
+    except (CommandFailed, NetnsError):
+        return None
+
+
+def unprotected(hut, runner):
+    """Whether its pod runs in a namespace without the rules."""
+    pid = running_pid(hut, runner)
+    return pid is not None and not rules_loaded(pid, runner)
 
 
 def unit_state(unit, runner):

@@ -238,6 +238,24 @@ huts[].inspected            false for network-policy none
 huts[].unprotected          its namespace has no moatery rules
 ```
 
+## moathut doctor --json
+
+`moathut doctor [NAME] --json` prints one object: a hut to an element of
+`huts`, every hut without a name, and the host's own rows in `host`:
+
+```
+huts[].name
+huts[].rows[].check         what the row is of: state, broker, ca, ...
+huts[].rows[].verdict       ok, warn or fail
+huts[].rows[].detail        what was found and the remedy; not promised
+huts[].rows[].subject       the unit, credential or drop reason, or null
+host[].check                selinux
+host[].verdict
+host[].detail
+host[].subject
+failed                      a row failed; the command then exits 1
+```
+
 ## moathut log --json
 
 `moathut log NAME --json` prints each record line's object as JSON, one

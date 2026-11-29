@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from .credential_commands import credential_add, credential_ls, credential_rm
+from .doctor import doctor, doctor_document, failed, lines
 from .huts import DEFAULT_LIBEXEC, HutError
 from .lifecycle import DEFAULT_IMAGE, create, enter, rm, stop
 from .netns import NetnsError
@@ -22,7 +23,7 @@ from .unit_commands import unit_exec, unit_netns, unit_rotate, unit_sudoers
 from .views import explain, log, ls, ls_document, refused, refused_document
 
 PUBLIC = ("{create,enter,cp,log,explain,allow,block,rules,"
-          "network-policy,request-filters,stop,rm,ls,credential,"
+          "network-policy,request-filters,stop,rm,ls,doctor,credential,"
           "ptyxis}")
 
 # The release's VERSION, which the RPM installs beside the package.
@@ -166,6 +167,12 @@ def build_parser():
     p = sub.add_parser("ls", help="list the huts")
     p.add_argument("--json", action="store_true",
                    help="print the huts as JSON")
+    p = sub.add_parser("doctor", help="what in a hut is not working, and "
+                                      "what to do about it; read only")
+    p.add_argument("name", nargs="?",
+                   help="the hut; every hut if none is given")
+    p.add_argument("--json", action="store_true",
+                   help="print the findings as JSON")
     p = sub.add_parser("ptyxis", help="a Ptyxis profile that opens the hut "
                                       "with moathut enter")
     p.add_argument("name")
@@ -425,6 +432,11 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
                       "moat: its namespace has no moatery rules. moathut "
                       f"stop {row[0]}, then moathut enter {row[0]}",
                       file=sys.stderr)
+    elif args.command == "doctor":
+        report = doctor(args.name, dirs=dirs)
+        print(json.dumps(doctor_document(report), indent=2) if args.json
+              else "\n".join(lines(report)))
+        return 1 if failed(report) else 0
     elif args.command == "credential":
         run_credential(args, dirs=dirs, stdin=stdin)
     elif args.unit_command == "netns":

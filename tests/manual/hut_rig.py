@@ -3,7 +3,7 @@
 
 docs/MOATHUT.md: `moathut credential add`, `create`, `enter`, `cp`,
 `log`, `explain`, `allow`, `block`, `rules`, `network-policy`,
-`request-filters`, `stop` and `rm`,
+`request-filters`, `doctor`, `stop` and `rm`,
 the hut's units run by the user's manager and quadlet, the namespace
 its netns unit holds, the netns placement's rules and listeners in it,
 the hut's broker and its request filter. Run
@@ -321,6 +321,13 @@ THE ROWS
   restart   N workload restarts, then N pod restarts, each pod restart
             in the held namespace, with the rules in it: at every start
             the first request was inspected.
+  doctor    with the hut healthy, moathut doctor exits 0, its policy and
+            CA rows ok, and the provider serves a request. With the
+            policy changed on disk and not reloaded it exits 1, the
+            policy row naming the reload, while the inspector still
+            refuses the PUT; with the inspector's unit stopped and the
+            hut up it exits 1 naming the unit, and the workload's HTTPS
+            fails. Started again, it exits 0 and a request is served.
   stop      every unit inactive, the timer too, no pod, no container, the
             namespace let go, and ls says so; then enter starts it, and
             its first request was inspected.
@@ -2593,6 +2600,95 @@ def explain_rows():
         rc == 0 and "inspector " not in said, f"rc={rc}; {said.strip()!r}")
 
 
+def doctor_json():
+    """doctor --json's exit status and object, or an object holding what
+    it said."""
+    got = hut("doctor", HUT, "--json")
+    try:
+        return got.returncode, json.loads(got.stdout)
+    except ValueError:
+        return got.returncode, {
+            "unparsed": (got.stdout + got.stderr).strip()[-200:]}
+
+
+def doctor_json_passing():
+    got = doctor_json()
+    return got if got[0] == 0 else None
+
+
+def doctor_rows_of(doc):
+    """{(check, subject): (verdict, detail)} of the rig hut's rows."""
+    found = (doc.get("huts") or [{}])[0].get("rows") or []
+    return {(r["check"], r["subject"]): (r["verdict"], r["detail"])
+            for r in found}
+
+
+def doctor_rows():
+    """Each fault probed while it holds: the inspector's unit stopped
+    with the hut up, and a policy on disk not reloaded; each with the
+    workload's own request, which the fault fails or the inspector
+    still decides by what it holds."""
+    say("doctor")
+    nonce = os.urandom(8).hex()
+    rc, doc = doctor_json()
+    rows = doctor_rows_of(doc)
+    code = exec_in([*CURL, f"https://{PROVIDER}/doctor/{nonce}"]
+                   ).stdout.strip()
+    ok, detail = served(f"/doctor/{nonce}", code)
+    row("doctor: a healthy hut exits 0, its policy and CA rows ok, and it "
+        "serves a request",
+        rc == 0 and doc.get("failed") is False
+        and rows.get(("policy", None), ("",))[0] == "ok"
+        and rows.get(("ca", None)) == (
+            "ok", "the hut trusts the CA the inspector signs with")
+        and ok, f"rc={rc}; {detail}; {rows or doc}")
+
+    policy = CONFIG / "policy.json"
+    kept = policy.read_bytes()
+    doc = json.loads(kept)
+    doc["rules"] = [*doc["rules"], _allow_rule(PROVIDER, "PUT", CREDENTIAL)]
+    put_path = f"/doctor/put/{nonce}"
+    policy.write_text(json.dumps(doc, indent=2) + "\n")
+    try:
+        rc, doc = doctor_json()
+        code = body_request(f"https://{PROVIDER}{put_path}", "PUT", 1)
+    finally:
+        policy.write_bytes(kept)
+    verdict, said = doctor_rows_of(doc).get(("policy", None), ("", ""))
+    row("doctor: with the policy changed on disk and not reloaded, it "
+        "fails the policy row, naming the reload, and the inspector still "
+        "refuses the PUT",
+        rc == 1 and verdict == "fail"
+        and f"systemctl --user reload {INSPECT_SERVICE}" in said
+        and code == "403" and not stub_saw(put_path),
+        f"rc={rc}; http={code!r}; {verdict} {said!r}; "
+        f"{doc.get('unparsed', '')!r}")
+
+    run(["systemctl", "--user", "stop", INSPECT_SERVICE], check=False)
+    try:
+        rc, doc = doctor_json()
+        code = exec_in([*CURL, f"https://{PROVIDER}/doctor/down/{nonce}"]
+                       ).stdout.strip()
+    finally:
+        run(["systemctl", "--user", "start", INSPECT_SERVICE], check=False)
+    verdict, said = doctor_rows_of(doc).get(
+        ("inspector", INSPECT_SERVICE), ("", ""))
+    row("doctor: with the inspector's unit stopped and the hut up, it "
+        "fails naming the unit, and the workload's HTTPS fails",
+        rc == 1 and verdict == "fail" and INSPECT_SERVICE in said
+        and code != "200" and not stub_saw(f"/doctor/down/{nonce}"),
+        f"rc={rc}; http={code!r}; {verdict} {said!r}; "
+        f"{doc.get('unparsed', '')!r}")
+    rc, doc = await_(doctor_json_passing, 30) or doctor_json()
+    code = exec_in([*CURL, f"https://{PROVIDER}/doctor/up/{nonce}"]
+                   ).stdout.strip()
+    ok, detail = served(f"/doctor/up/{nonce}", code)
+    row("doctor: the inspector started again, it exits 0 and the hut "
+        "serves a request",
+        rc == 0 and ok, f"rc={rc}; {detail}; "
+        f"{doctor_rows_of(doc) or doc}")
+
+
 def counter_rows():
     say("counters (waiting for the inspector's next status write)")
     status = riglib.await_status(STATUS.read_text, after=time.time())
@@ -4828,6 +4924,7 @@ def probe(args, tag, secret):
     reload_rows()
     record_rows(args.without_reopen)
     restart_rows(args.restarts, tag)
+    doctor_rows()
     stop_rows()
     autostart_rows()
     outside_rows()

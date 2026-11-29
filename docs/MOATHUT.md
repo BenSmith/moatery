@@ -70,10 +70,11 @@ moathut stop NAME
 moathut rm NAME [--home]
 moathut ptyxis NAME [--remove]
 moathut ls [--json]
+moathut doctor [NAME] [--json]
 moathut --version
 ```
 
-`--json` prints what `explain`, `ls` and `log` report as JSON, under
+`--json` prints what `explain`, `ls`, `log` and `doctor` report as JSON, under
 the promise and with the keys in [INTERFACE.md](INTERFACE.md).
 
 **create** writes the hut's files (below), mints its CA with
@@ -169,6 +170,37 @@ seccomp profile if not `strict` (`seccomp:debug`, or `seccomp:own` for a
 file), `autostart` if it has it, `network-policy:none` if it has no
 network policy, and `unprotected` if its pod runs in a namespace
 without the rules it should have, with a warning on stderr.
+
+**doctor** says, for the hut NAME or for every hut in `ls` order, what
+in it is not working and what to run about it, a row to each part:
+`ok`, `warn` or `fail`. It exits 1 if a row fails; a warning fails
+nothing. It reads, and changes nothing: no fix, no restart, no probe of
+the network. A stopped hut is one row and is not unhealthy; a hut with
+no network policy is its state and `not inspected`. Of a running,
+inspected hut (`doctor.rows`):
+
+- `state`: its workload's unit; `failed` fails, naming the journal.
+- `namespace`, `inspector`, `responder`, and `broker` where a rule is
+  keyed: each unit active, or what the workload finds without it.
+- `protected`: its namespace has the moatery rules, as `ls` checks.
+- `status`: the inspector's status file reads, while it runs.
+- `policy`, `request_filters`: what the inspector enforces, by the
+  digests in its status file, is what is on disk; a file that does not
+  load fails too.
+- `ca`: the trust bundle begins with the hut's CA, and the inspector
+  signs with it. `ca_expiry` warns a year (`doctor.CA_WARN_SECONDS`)
+  before the CA expires, since only `rm`, keeping the home, then
+  `create` gives a hut another.
+- `credential`: each keyed rule's credential is described and sealed.
+  `unauthorized` warns of keyed requests the provider answered 401 or
+  403.
+- `drops`: a warning for each refusal since the inspector started that
+  points at a cause (`doctor.CAUSES`: not HTTP, a misdirected request,
+  a path whose two readings the rules decide apart, the broker
+  unreachable), and one `ok` row counting the rest, for `log
+  --refused`.
+
+Then the host's: `selinux` warns if SELinux is not enforcing.
 
 **rm** stops the hut and removes its units and what podman made from
 them; its home and its record stay unless `--home`. With `--home`, a

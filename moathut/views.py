@@ -5,39 +5,22 @@ import time
 
 from moatery.inspect_document import INSPECT_DIGEST_KEY
 from moatery.inspect_explain import document as explain_document, report
-from moatery.request_filter import (REQUEST_FILTERS_DIGEST_KEY,
-                                    load_request_filters)
+from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY
 
 from . import credentials, document, record, seccomp
 from .credentials import CredentialError
 from .document import RuleRefused
-from .huts import (HutError, NO_POLICY, every_hut, inspected_hut,
-                   policy_at, unit_state)
-from .netns import NetnsError, drop_counts, pod_pid, rules_loaded
-from .process import CommandFailed, run
-
-
-def _running_pid(hut, runner):
-    """Its pod's infra pid, or None with no pod running."""
-    if runner(["podman", "pod", "exists", hut.name],
-              check=False).returncode != 0:
-        return None
-    try:
-        return pod_pid(hut.name, runner)
-    except (CommandFailed, NetnsError):
-        return None
-
-
-def _unprotected(hut, runner):
-    """Whether its pod runs in a namespace without the rules."""
-    pid = _running_pid(hut, runner)
-    return pid is not None and not rules_loaded(pid, runner)
+from .huts import (HutError, NO_POLICY, every_hut, filtered_policy,
+                   inspected_hut, policy_at, running_pid, unit_state,
+                   unprotected)
+from .netns import drop_counts, rules_loaded
+from .process import run
 
 
 def _drops(hut, runner):
     """(QUIC, other) its namespace's rules dropped, or None with no pod
     running in them."""
-    pid = _running_pid(hut, runner)
+    pid = running_pid(hut, runner)
     if pid is None or not rules_loaded(pid, runner):
         return None
     return drop_counts(pid, runner)
@@ -50,7 +33,7 @@ def _listed(dirs, runner):
         state = runner(["systemctl", "--user", "is-active", hut.service],
                        check=False).stdout.strip() or "unknown"
         yield (hut, settings, state,
-               settings.inspected and _unprotected(hut, runner))
+               settings.inspected and unprotected(hut, runner))
 
 
 def ls(*, dirs, runner=run):
@@ -60,8 +43,8 @@ def ls(*, dirs, runner=run):
             + (("autostart",) if settings.autostart else ())
             + (() if settings.inspected
                else (f"network-policy:{NO_POLICY}",))
-            + (("unprotected",) if unprotected else ())
-            for hut, settings, state, unprotected in _listed(dirs, runner)]
+            + (("unprotected",) if exposed else ())
+            for hut, settings, state, exposed in _listed(dirs, runner)]
 
 
 def ls_document(*, dirs, runner=run):
@@ -71,8 +54,8 @@ def ls_document(*, dirs, runner=run):
         {"name": hut.name, "state": state, "image": settings.image,
          "seccomp": settings.seccomp or None,
          "autostart": settings.autostart, "inspected": settings.inspected,
-         "unprotected": unprotected}
-        for hut, settings, state, unprotected in _listed(dirs, runner)]}
+         "unprotected": exposed}
+        for hut, settings, state, exposed in _listed(dirs, runner)]}
 
 
 def log(name, *, dirs, write=print, pause=time.sleep,
@@ -116,13 +99,7 @@ def explain(name, host, *, method=None, path=None, overrides=(), dirs,
     request to it if `method`, `path` or `overrides` is given, as lines,
     or as `inspect_explain.document` says it with `as_json`."""
     hut, _settings = inspected_hut(name, dirs)
-    policy = policy_at(hut.policy)
-    if hut.request_filters.exists():
-        try:
-            policy = policy._replace(request_filters=load_request_filters(
-                hut.request_filters, policy))
-        except (OSError, ValueError) as exc:
-            raise HutError(f"request filters: {exc}") from None
+    policy = filtered_policy(hut)
     try:
         host = document.host_name(host)
     except RuleRefused as exc:

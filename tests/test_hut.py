@@ -33,6 +33,8 @@ from tests import REPO_ROOT, load_script
 from tests.policy_document import policy_document
 from tests.test_quadlet_example import _ruleset
 
+from moatery.egress_ca import ca_cert_path
+from moatery.egress_mint import pem_fingerprint
 from moatery.egress_record import (
     DROP_BLOCKED, DROP_FILTER_REFUSED, DROP_MISDIRECTED,
     DROP_READINGS_SPLIT, DROP_SPLICED_SINCE,
@@ -41,8 +43,8 @@ from moatery.inspect_document import INSPECT_DIGEST_KEY, inspect_policy_digest
 from moatery.inspect_policy import load_policy, policy_from_document
 from moatery.resolve_policy import load_static
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY
-from moathut import (credential_commands, document, huts, lifecycle,
-                     netns, policy_edit, process, record, seccomp,
+from moathut import (credential_commands, doctor, document, huts,
+                     lifecycle, netns, policy_edit, process, record, seccomp,
                      transfer, unit_commands, views)
 from moathut import rules as hut_rules
 from moathut.cli import main, parse
@@ -69,6 +71,11 @@ def setUpModule():
     patch.start()
     unittest.addModuleCleanup(patch.stop)
     unittest.addModuleCleanup(tmp.cleanup)
+
+# The CA the fake mint writes, a certificate's PEM framing around bytes
+# enough to be fingerprinted.
+HUT_CA = ("-----BEGIN CERTIFICATE-----\nSFVUIENB\n"
+          "-----END CERTIFICATE-----\n")
 
 DEPENDENCIES = ("Wants", "Requires", "After", "BindsTo", "PartOf")
 TRUST = "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"
@@ -1772,8 +1779,9 @@ class FakeHost:
                     n: self.resolved.get(n, []) for n in listed}}
                 hut.status.write_text(json.dumps(status))
         elif "moat-mint-ca" in line:
-            ca = Path(argv[argv.index("--state-dir") + 1]) / "ca.pem"
-            ca.write_text("HUT CA\n")
+            ca = ca_cert_path(argv[argv.index("--state-dir") + 1])
+            ca.parent.mkdir(exist_ok=True)
+            ca.write_text(HUT_CA)
             out = f"{ca}\n"
         elif argv[:3] == ["podman", "run", "--rm"]:
             out = TRUST + "\n"
@@ -2107,7 +2115,7 @@ class TestCommands(unittest.TestCase):
         self.assertFalse(hut.broker_file.exists())
         self.assertEqual(hut.policy.read_text(), self.policy.read_text())
         self.assertEqual(hut.policy.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(hut.bundle.read_text(), "HUT CA\nSYSTEM CAS\n")
+        self.assertEqual(hut.bundle.read_text(), HUT_CA + "SYSTEM CAS\n")
         # The pod has no hosts file, so its own name is the responder's.
         self.assertEqual(load_static(hut.resolve_static),
                          {hut.name: ["127.0.0.1"]})
@@ -4989,6 +4997,304 @@ class TestRequestFilters(unittest.TestCase):
         self.assertEqual(out.getvalue(), "hut agent: request filters "
                                          "replaced; its inspector reloaded\n")
 
+
+
+class TestDoctor(unittest.TestCase):
+    """moathut doctor: a verdict for each part a hut needs working, read
+    from where the units and the inspector write, and nothing changed."""
+
+    setUp = TestCommands.setUp
+    _create = TestCommands._create
+    _uninspected = TestCommands._uninspected
+    _host = TestCommands._host
+    _json = TestRequestFilters._json
+
+    NOW = 1_800_000_000
+
+    def _up(self, name="agent", states=(), status=None, **kwargs):
+        """A host where the hut NAME runs, its units' states as STATES
+        overrides them, and its inspector's status file STATUS, or one
+        that matches the hut on disk."""
+        host = self._host(pod=True, **kwargs)
+        hut = Hut(name, self.dirs)
+        units = dict.fromkeys(
+            (hut.service, hut.netns_service, hut.inspect_service,
+             hut.resolve_service, hut.broker_service), "active")
+        units.update(states)
+        if hut.policy.exists():
+            hut.status.write_text(json.dumps(
+                self._status(hut) if status is None else status))
+
+        def runner(argv, **kw):
+            if argv[:3] == ["systemctl", "--user", "is-active"] and \
+                    len(argv) == 4 and argv[3] in units:
+                host.calls.append(argv)
+                return subprocess.CompletedProcess(
+                    argv, 0, units[argv[3]] + "\n", "")
+            return host(argv, **kw)
+        runner.calls = host.calls
+        return runner
+
+    def _status(self, hut, **over):
+        policy = huts.filtered_policy(hut)
+        return {INSPECT_DIGEST_KEY: policy.digest,
+                REQUEST_FILTERS_DIGEST_KEY: policy.request_filters.digest,
+                "drop_reasons": {}, "credential_unauthorized": 0,
+                "per_credential": {},
+                "mint": {"ca": {
+                    "sha256": pem_fingerprint(ca_cert_path(hut.state)),
+                    "not_after": self.NOW + 5 * 365 * 86400}}} | over
+
+    def _rows(self, name=None, runner=None, enforcing=True):
+        (huts_found, host) = doctor.doctor(
+            name, dirs=self.dirs, runner=runner or self._host(),
+            now=lambda: self.NOW, enforcing=lambda: enforcing)
+        return huts_found, host
+
+    def _one(self, runner, name="agent"):
+        (found,), _ = self._rows(name, runner)
+        self.assertEqual(found[0], name)
+        return found[1]
+
+    def _verdicts(self, rows):
+        return {(r.check, r.subject): r.verdict for r in rows}
+
+    def test_a_healthy_hut_is_ok_throughout(self):
+        """Every row ok, read from the files the units and the mint
+        write: the inspector's --status, and the CA its --state-dir
+        holds, which the trust bundle begins with."""
+        hut, _ = self._create()
+        words = _exec_words(hut.inspect_file.read_text(), "ExecStart")
+        self.assertEqual(words[words.index("--status") + 1],
+                         str(hut.status))
+        self.assertEqual(words[words.index("--state-dir") + 1],
+                         str(hut.state))
+        rows = self._one(self._up())
+        self.assertEqual({r.verdict for r in rows}, {doctor.OK},
+                         rows)
+        self.assertEqual([r.check for r in rows], [
+            "state", "namespace", "inspector", "responder", "protected",
+            "policy", "request_filters", "ca", "ca_expiry"])
+        self.assertFalse(doctor.failed(self._rows(runner=self._up())))
+
+    def test_doctor_changes_nothing(self):
+        """Read only: no start, stop, reload or write, and a hut with no
+        level is not given one."""
+        hut, _ = self._create()
+        doc = json.loads(hut.settings.read_text())
+        doc.pop("level", None)
+        hut.settings.write_text(json.dumps(doc))
+        runner = self._up()
+        before = {p: p.read_bytes() for p in Path(self.tmp.name).rglob("*")
+                  if p.is_file()}
+        self._rows(runner=runner)
+        self.assertEqual(
+            {p: p.read_bytes() for p in Path(self.tmp.name).rglob("*")
+             if p.is_file()}, before)
+        self.assertEqual({tuple(c[:3]) for c in runner.calls
+                          if c[0] == "systemctl"},
+                         {("systemctl", "--user", "is-active")})
+
+    def test_a_stopped_hut_is_one_row_and_a_failed_one_fails(self):
+        self._create()
+        self.assertEqual(self._one(self._host()), [doctor.Row(
+            "state", doctor.OK, "stopped")])
+        (row,) = self._one(self._up(states={
+            "moathut-agent.service": "failed"}))
+        self.assertEqual(row.verdict, doctor.FAIL)
+        self.assertIn("journalctl --user -u moathut-agent.service",
+                      row.detail)
+
+    def test_a_companion_unit_down_fails_naming_it_and_its_symptom(self):
+        hut, _ = self._create()
+        for unit, check, said in (
+                (hut.inspect_service, "inspector", "refused"),
+                (hut.resolve_service, "responder", "do not resolve"),
+                (hut.netns_service, "namespace", "no network namespace")):
+            with self.subTest(unit):
+                rows = self._one(self._up(states={unit: "failed"}))
+                (row,) = [r for r in rows if r.check == check]
+                self.assertEqual((row.verdict, row.subject),
+                                 (doctor.FAIL, unit))
+                self.assertIn(said, row.detail)
+                self.assertIn(f"systemctl --user restart {unit}",
+                              row.detail)
+        rows = self._one(self._up(states={hut.inspect_service:
+                                          "activating"}))
+        self.assertEqual(self._verdicts(rows)[
+            ("inspector", hut.inspect_service)], doctor.WARN)
+
+    def test_the_broker_is_checked_where_a_rule_is_keyed(self):
+        self._add_credential()
+        hut, _ = self._create(policy=self._keyed())
+        rows = self._one(self._up(states={hut.broker_service: "failed"}))
+        self.assertEqual(self._verdicts(rows)[
+            ("broker", hut.broker_service)], doctor.FAIL)
+        self.assertEqual(self._verdicts(rows)[("credential", "k")],
+                         doctor.OK)
+
+    def _add_credential(self, id="k"):
+        credential_commands.credential_add(
+            id, "secret", hosts=["api.x"], env="K", auth_header=None,
+            auth_format=None, dirs=self.dirs, runner=FakeHost(self.home))
+
+    def _keyed(self):
+        path = self.home / "keyed.json"
+        path.write_text(_document("* api.x * allow credential=k"))
+        return path
+
+    def test_a_namespace_without_the_rules_fails(self):
+        self._create()
+        rows = self._one(self._up(rules=False))
+        (row,) = [r for r in rows if r.check == "protected"]
+        self.assertEqual(row.verdict, doctor.FAIL)
+        self.assertIn("moathut stop agent, then moathut enter agent",
+                      row.detail)
+
+    def test_a_policy_on_disk_the_inspector_does_not_hold_fails(self):
+        hut, _ = self._create()
+        runner = self._up()
+        hut.policy.write_text(_document("* example.com * allow"))
+        rows = self._one(runner)
+        (row,) = [r for r in rows if r.check == "policy"]
+        self.assertEqual(row.verdict, doctor.FAIL)
+        self.assertIn(f"systemctl --user reload {hut.inspect_service}",
+                      row.detail)
+        self.assertEqual(self._verdicts(rows)[("request_filters", None)],
+                         doctor.OK)
+
+    def test_a_policy_that_does_not_load_is_a_row_not_an_error(self):
+        hut, _ = self._create()
+        runner = self._up()
+        hut.policy.write_text("{")
+        rows = self._one(runner)
+        (row,) = [r for r in rows if r.check == "policy"]
+        self.assertEqual(row.verdict, doctor.FAIL)
+        self.assertIn("policy:", row.detail)
+
+    def test_an_unreadable_status_file_fails(self):
+        hut, _ = self._create()
+        runner = self._up()
+        hut.status.write_text("not json")
+        self.assertEqual(self._verdicts(self._one(runner))[
+            ("status", None)], doctor.FAIL)
+
+    def test_the_ca_rows(self):
+        """The hut must trust the CA the inspector signs with; its expiry
+        within a year warns, since only a new hut renews it."""
+        hut, _ = self._create()
+        ca = pem_fingerprint(ca_cert_path(hut.state))
+        for mint, verdicts in (
+                ({"ca": {"sha256": "AB:CD", "not_after": self.NOW}},
+                 {"ca": doctor.FAIL}),
+                ({"ca": {"sha256": ca,
+                         "not_after": self.NOW + 300 * 86400}},
+                 {"ca": doctor.OK, "ca_expiry": doctor.WARN}),
+                ({"ca": {"sha256": None, "not_after": None}},
+                 {"ca": doctor.WARN, "ca_expiry": doctor.WARN}),
+                (None, {"ca": doctor.OK})):
+            with self.subTest(mint):
+                status = self._status(hut, mint=mint)
+                if mint is None:
+                    del status["mint"]
+                rows = self._one(self._up(status=status))
+                self.assertEqual(
+                    {r.check: r.verdict for r in rows
+                     if r.check.startswith("ca")}, verdicts)
+        hut.bundle.write_text("SYSTEM CAS\n")
+        rows = self._one(self._up())
+        (row,) = [r for r in rows if r.check == "ca"]
+        self.assertEqual(row.verdict, doctor.FAIL)
+        self.assertIn("moathut rm agent, keeping its home", row.detail)
+
+    def test_a_keyed_credential_missing_fails_and_refusals_warn(self):
+        self._add_credential()
+        hut, _ = self._create(policy=self._keyed())
+        described(self.dirs, "k").rename(self.home / "k.json")
+        rows = self._one(self._up())
+        (row,) = [r for r in rows if r.check == "credential"]
+        self.assertEqual((row.verdict, row.subject), (doctor.FAIL, "k"))
+        self.assertIn("no credential k", row.detail)
+        (self.home / "k.json").rename(described(self.dirs, "k"))
+        rows = self._one(self._up(status=self._status(
+            hut, credential_unauthorized=3,
+            per_credential={"k": 9, "(other)": 1})))
+        (row,) = [r for r in rows if r.check == "unauthorized"]
+        self.assertEqual(row.verdict, doctor.WARN)
+        self.assertIn("3 keyed requests", row.detail)
+        self.assertTrue(row.detail.endswith("keyed with k"), row.detail)
+
+    def test_drop_reasons_with_a_cause_warn_and_the_rest_count(self):
+        hut, _ = self._create()
+        rows = self._one(self._up(status=self._status(hut, drop_reasons={
+            DROP_READINGS_SPLIT: 2, DROP_MISDIRECTED: 1, DROP_BLOCKED: 5,
+            DROP_FILTER_REFUSED: 1, DROP_SPLICED_SINCE: 0})))
+        drops = [r for r in rows if r.check == "drops"]
+        self.assertEqual([(r.verdict, r.subject) for r in drops], [
+            (doctor.WARN, DROP_MISDIRECTED),
+            (doctor.WARN, DROP_READINGS_SPLIT),
+            (doctor.OK, None)])
+        self.assertIn("moathut explain agent HOST --path PATH",
+                      drops[1].detail)
+        self.assertIn("6 refused", drops[2].detail)
+        self.assertIn("moathut log agent --refused", drops[2].detail)
+        self.assertFalse(doctor.failed(self._rows(runner=self._up(
+            status=self._status(hut, drop_reasons={DROP_MISDIRECTED: 1})))))
+
+    def test_no_name_is_every_hut_in_ls_order_and_a_name_one(self):
+        self._create("b")
+        self._create("a")
+        self._uninspected("c")
+        found, host = self._rows(runner=self._host())
+        self.assertEqual([n for n, _ in found], ["a", "b", "c"])
+        self.assertEqual([n for n, _ in self._rows(
+            "b", runner=self._host())[0]], ["b"])
+        with self.assertRaisesRegex(huts.HutError, "no hut d"):
+            self._rows("d")
+        with self.assertRaisesRegex(huts.HutError, "a hut's name"):
+            self._rows("../a")
+        self.assertEqual(self._one(self._up("c"), "c")[1:], [doctor.Row(
+            "inspected", doctor.OK,
+            "not inspected: created with --network-policy none")])
+
+    def test_selinux_not_enforcing_warns_once_and_fails_nothing(self):
+        self._create("a")
+        self._create("b")
+        report = self._rows(runner=self._host(), enforcing=False)
+        self.assertEqual([(r.check, r.verdict) for r in report[1]],
+                         [("selinux", doctor.WARN)])
+        self.assertFalse(doctor.failed(report))
+        self.assertTrue(all(r.check != "selinux"
+                            for _, rows in report[0] for r in rows))
+
+    def test_the_command_line_exits_1_on_a_failing_row(self):
+        """Through cli, which dispatches the command to doctor: text by
+        default, and a warning alone exits 0."""
+        from moathut import cli
+        self._create()
+        for runner, code in ((self._up(), 0),
+                             (self._up(rules=False), 1)):
+            with self.subTest(code=code), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) \
+                    as out, mock.patch.object(
+                        cli, "doctor", partial(doctor.doctor,
+                                               runner=runner)):
+                self.assertEqual(cli.run_command(
+                    parse(["doctor"]), tool=(), environ=self.env,
+                    cwd=self.home, isatty=False), code)
+            self.assertTrue(out.getvalue().startswith("hut agent\n  OK"),
+                            out.getvalue())
+
+    def test_doctor_json_has_every_published_path(self):
+        from tests.test_interface import _assert_paths, status_paths
+        self._create()
+        doc = self._json(["doctor", "--json"], doctor=partial(
+            doctor.doctor, runner=self._up(rules=False)))
+        _assert_paths(self, doc, status_paths("moathut doctor --json"))
+        self.assertTrue(doc["failed"])
+        self.assertIn({"check": "protected", "verdict": "fail",
+                       "detail": doc["huts"][0]["rows"][4]["detail"],
+                       "subject": None}, doc["huts"][0]["rows"])
 
 
 if __name__ == "__main__":

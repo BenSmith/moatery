@@ -92,8 +92,8 @@ _moathut() {
         "")
             options="--version"
             names="create enter cp log explain allow block rules
-                network-policy request-filters stop rm ls credential
-                ptyxis" ;;
+                network-policy request-filters stop rm ls doctor
+                credential ptyxis" ;;
         create)
             options="--network-policy --image --mount --autostart --seccomp
                 --request-filters --like --dry-run" ;;
@@ -137,6 +137,9 @@ _moathut() {
             ((n == 0)) && names=$(_moathut_huts) ;;
         ls)
             options="--json" ;;
+        doctor)
+            options="--json"
+            ((n == 0)) && names=$(_moathut_huts) ;;
         credential)
             case ${pos[1]} in
                 "") names="add ls rm" ;;
