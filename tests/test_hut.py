@@ -3294,6 +3294,18 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertIn("credential k sealed", said)
         self.assertIn("hut b: its broker holds it; the new variable", said)
 
+    def test_the_command_line_says_an_interrupt_and_exits_130(self):
+        """A Ctrl-C at a question ends the command as a shell's job does,
+        with a line on stderr, not a traceback."""
+        from moathut import cli
+        with mock.patch.object(cli, "run_command",
+                               side_effect=KeyboardInterrupt), \
+                mock.patch("sys.stderr") as err:
+            code = main(["moathut", "stop", "agent"], environ=self.env)
+        self.assertEqual(code, 130)
+        said = "".join(c.args[0] for c in err.write.call_args_list)
+        self.assertEqual(said.strip(), "moathut: interrupted")
+
     def test_the_command_line_reports_a_refusal_and_exits_1(self):
         with mock.patch("sys.stderr") as err:
             code = main(["moathut", "stop", "nosuch"], environ=self.env)
@@ -3584,6 +3596,21 @@ with mock.patch.object(cli, "unit_netns", held):
             self._edit(missing)
         self.assertEqual(hut.policy.read_text(), before)
         self.assertFalse(list(hut.config.glob(".*")))
+
+    def test_at_the_end_of_its_input_a_bad_edit_is_not_edited_again(self):
+        """No answer to edit it again? is no, not the yes it defaults to:
+        asked again, it would get no answer again."""
+        hut, _ = self._create()
+        before = hut.policy.read_text()
+        edit, runs = self._editor('{"hosts": "x"}')
+
+        def ended(_question):
+            raise EOFError
+        with mock.patch("sys.stderr"), mock.patch("sys.stdout"), \
+                self.assertRaisesRegex(huts.HutError, "unchanged"):
+            self._edit(edit, isatty=True, ask=ended)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(hut.policy.read_text(), before)
 
     def test_at_a_terminal_a_policy_that_does_not_load_is_edited_again(self):
         hut, _ = self._create()
@@ -3930,6 +3957,26 @@ with mock.patch.object(cli, "unit_netns", held):
                 ask=answer, pause=self.fail, write=lambda _line: None)
         self.assertEqual(host.calls, [])
         self.assertFalse(hut.config.exists())
+
+    def test_rules_at_the_end_of_its_input_applies_nothing(self):
+        """No answer to apply? is no: the policy and the hut's directory
+        are as they were."""
+        hut, _ = self._create()
+        self._requests(hut, (1, "GET", "a.example", "/x"))
+
+        def ended(_question):
+            raise EOFError
+        before = hut.policy.read_text()
+        host = self._host()
+        with mock.patch("sys.stdout"):
+            applied = policy_edit.rules(
+                "agent", dirs=self.dirs, environ=self.env, isatty=True,
+                runner=host, edit=self._rewriter(self._set("/x", "allow")),
+                ask=ended, pause=self.fail, write=lambda _line: None)
+        self.assertIsNone(applied)
+        self.assertEqual(host.calls, [])
+        self.assertEqual(hut.policy.read_text(), before)
+        self.assertFalse(list(hut.config.glob(".*")))
 
     def test_rules_interrupted_at_its_question_leaves_nothing(self):
         hut, _ = self._create()

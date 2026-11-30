@@ -470,3 +470,9 @@ def main(argv=None, environ=os.environ):
     except (HutError, CommandFailed, NetnsError) as exc:
         print(f"moathut: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        # A Ctrl-C at a question, an editor or a wait. What the command
+        # had begun is unwound by then (a staged draft removed, a copy
+        # half unpacked taken away), so it ends as a shell's job does.
+        print("\nmoathut: interrupted", file=sys.stderr)
+        return 130

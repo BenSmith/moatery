@@ -206,7 +206,7 @@ def rules(name, narrow=None, *, since=None, dirs, environ, isatty,
         for line in hut_rules.said(hut_rules.replay(policy, after,
                                                     grouped)):
             write(line)
-        if ask("apply? [y/N] ").strip().lower() not in ("y", "yes"):
+        if _answer(ask, "apply? [y/N] ") not in ("y", "yes"):
             return None
         with _unchanged(name, dirs, before, staged) as (hut, settings):
             return _apply_policy(hut, settings, staged, broker, runner,
@@ -269,11 +269,21 @@ def _edited(named, original, what, check, *, environ, isatty, edit, ask):
                 if not isatty:
                     raise
                 warn_stderr(str(exc))
-                if ask("edit it again? [Y/n] ").strip().lower() in ("n",
-                                                                    "no"):
+                if _answer(ask, "edit it again? [Y/n] ") in ("n", "no"):
                     raise HutError(f"{what} is unchanged") from None
     finally:
         draft.unlink(missing_ok=True)
+
+
+def _answer(ask, question):
+    """The answer to a question, lowered; at the end of the input, no:
+    nothing more is coming to say yes with, and a question asked again
+    would get the same."""
+    try:
+        return ask(question).strip().lower()
+    except EOFError:
+        print()
+        return "n"
 
 
 def _checked(hut, text, dirs):
