@@ -117,6 +117,15 @@ def _keys(text, key):
             for word in value.split()]
 
 
+def _section(text, name):
+    """The keys of one [name] section, each with its values' words."""
+    body = re.search(rf"^\[{name}\]\n(.*?)(?=^\[|\Z)", text,
+                     re.M | re.S)
+    return {} if body is None else {
+        key: _keys(body.group(1), key)
+        for key in re.findall(r"^(\w+)=", body.group(1), re.M)}
+
+
 def _exec_words(text, key):
     """An Exec line's words as systemd hands them over: continuations
     joined, quotes removed, `%%` and `$$` undone."""
@@ -364,6 +373,15 @@ class TestUnits(unittest.TestCase):
         self.assertIn(self.hut.netns_service, _keys(self.pod, "After"))
         self.assertNotIn("ExecStartPost", self.pod)
         self.assertEqual(_keys(self.pod, "UserNS"), ["keep-id"])
+
+    def test_neither_quadlet_unit_waits_for_the_hosts_network(self):
+        """Quadlet's default wait is on a system target nothing need
+        start, and the start enter makes would wait its timeout out; the
+        pasta the hut's traffic leaves by is the netns unit's."""
+        for text in (self.pod, self.work):
+            self.assertEqual(_section(text, "Quadlet"),
+                             {"DefaultDependencies": ["false"]})
+        self.assertNotIn("[Quadlet]", self.netns)
 
     def test_the_pod_has_no_cgroup_or_host_names_and_pastas_resolver(self):
         args = _keys(self.pod, "PodmanArgs")

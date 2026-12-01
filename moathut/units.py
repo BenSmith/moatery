@@ -196,6 +196,16 @@ NotifyAccess=all
 """
 
 
+# Quadlet orders a user's units after a wait for the host's
+# network-online.target, which nothing may start: every start, enter's
+# included, then waits out its 90 seconds. The hut's network is the
+# netns unit's pasta, which neither the pod nor the workload starts.
+NO_NETWORK_WAIT = """
+[Quadlet]
+DefaultDependencies=false
+"""
+
+
 def pod_unit(hut, settings):
     after = ("listeners and the workload start" if settings.inspected
              else "workload starts")
@@ -219,7 +229,7 @@ PodmanArgs={_hosts(settings)} --share-parent=false{_pod_level(settings)}
 
 [Service]
 Environment={_quoted(f"CONTAINERS_CONF_OVERRIDE={hut.containers_conf}")}
-"""
+{NO_NETWORK_WAIT}"""
 
 
 def _wants(hut, settings, *more):
@@ -311,7 +321,7 @@ SeccompProfile={_value(hut.seccomp)}
 {_environment(settings)}ExecStartPost=-{_exec_line(
     _tool(settings, "sudoers", hut.name))}
 SuccessExitStatus=143
-""" + (_AUTOSTART if settings.autostart else "")
+{NO_NETWORK_WAIT}""" + (_AUTOSTART if settings.autostart else "")
 
 
 def _after(hut, settings):
