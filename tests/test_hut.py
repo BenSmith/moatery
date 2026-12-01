@@ -1811,6 +1811,9 @@ class FakeHost:
         elif argv[:3] == ["systemctl", "--user", "is-active"] and \
                 argv[-1].endswith("-pod.service"):
             out = self.pod_state + "\n"
+        elif argv[:3] == ["systemctl", "--user", "is-active"] and \
+                len(argv) == 4 and argv[-1] in self.up:
+            out = "active\n"
         elif argv[:3] == ["systemctl", "--user", "try-restart"] or (
                 argv[:3] == ["systemctl", "--user", "start"] and argv[-1]
                 .endswith(("-inspect.service", "-resolve.service"))):
@@ -2665,6 +2668,19 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(argv[-3:], ["agent", "/bin/bash", "-l"])
         self.assertNotIn("--preserve-fds", argv)
 
+    def test_enter_into_a_running_hut_starts_nothing_of_it(self):
+        """A start of a running unit still queues a job, which waits on
+        all the unit is ordered after, holding the lock: every enter
+        behind it waits too."""
+        self._create()
+        host, ran = FakeHost(self.home, up={"moathut-agent.service"}), []
+        lifecycle.enter("agent", ["id"], root=False, dirs=self.dirs,
+                        cwd=self.home, environ=self.env, isatty=False,
+                        runner=host, execvp=lambda f, argv: ran.append(argv))
+        self.assertNotIn(["systemctl", "--user", "start",
+                          "moathut-agent.service"], host.calls)
+        self.assertEqual(ran[0][-2:], ["agent", "id"])
+
     def test_enter_passes_the_descriptors_it_is_asked_to(self):
         """podman exec passes on descriptors 3 to N+2 only when told: a
         pipe the caller gave moathut is the command's in the hut."""
@@ -2809,6 +2825,26 @@ with mock.patch.object(cli, "unit_netns", held):
                 self.assertEqual([str(e) for e in raised],
                                  [f"no hut {name}"])
                 self.assertEqual(host.calls, [])
+
+    @staticmethod
+    def _hold(hut):
+        with huts.locked(hut):
+            pass
+
+    def test_a_command_waiting_on_the_lock_says_so(self):
+        """Nothing else shows why it has not returned; one that finds
+        the lock free says nothing."""
+        hut, _ = self._create()
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            with huts.locked(hut):
+                pass
+            self.assertEqual(err.getvalue(), "")
+            fd = self._locked(hut)
+            thread, _ = self._behind(partial(self._hold, hut))
+            os.close(fd)
+            thread.join(5)
+        self.assertEqual(err.getvalue(), "moathut: waiting for another "
+                         "moathut command on hut agent to finish\n")
 
     def test_a_removal_waits_on_a_start(self):
         hut, _ = self._create()

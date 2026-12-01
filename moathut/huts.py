@@ -51,14 +51,20 @@ def locked(hut):
     policy or request filters at a time, so a start that waited on a
     removal finds no hut, and a change that waited on another reads what
     that one wrote. Held across no editor or question, which would hold
-    every other up. A hut with no directory has nothing to hold."""
+    every other up. A hut with no directory has nothing to hold. A wait
+    is said, as nothing else shows why the command has not returned."""
     try:
         fd = os.open(hut.config, os.O_RDONLY | os.O_DIRECTORY)
     except FileNotFoundError:
         yield
         return
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            warn_stderr(f"waiting for another moathut command on hut "
+                        f"{hut.name} to finish")
+            fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
         os.close(fd)
@@ -294,8 +300,11 @@ def start_hut(hut, settings, dirs, runner, warn):
         _refresh(hut, settings, dirs, runner)
     if hut.broker_file.exists() and broker_state(hut, runner) != "active":
         reset_broker(hut, runner)
+    # A start of a running unit still queues a job, which waits on every
+    # unit the hut's is ordered after, and the lock is held until it ends.
     try:
-        runner(["systemctl", "--user", "start", hut.service])
+        if unit_state(hut.service, runner) != "active":
+            runner(["systemctl", "--user", "start", hut.service])
     except CommandFailed as exc:
         raise HutError(f"hut {name} did not start ({exc}); see "
                        f"journalctl --user -u '{hut.unit}*'") from None
