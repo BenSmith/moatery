@@ -15,6 +15,7 @@ from moatery.egress_record import (
     DROP_BLOCKED, DROP_CLOSED_AT_RELOAD, DROP_READINGS_SPLIT,
     DROP_SPLICED_SINCE, SUSPECT_REASONS,
 )
+from moatery.rule_draft import line_overrides as overrides
 
 # The reasons a rule gives, which the policy on disk is asked again.
 _DECIDED = (DROP_BLOCKED, DROP_READINGS_SPLIT)
@@ -121,16 +122,6 @@ def _parse(raw):
     except ValueError:
         return None
     return doc if isinstance(doc, dict) else None
-
-
-def overrides(doc):
-    """A line's method overrides, as `decide` takes them: () where it has
-    none, or holds anything but a list of names."""
-    found = doc.get("method_override")
-    if not isinstance(found, list) or not all(
-            isinstance(m, str) and m for m in found):
-        return ()
-    return tuple(found)
 
 
 def format_line(doc):

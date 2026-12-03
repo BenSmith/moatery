@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import types
 import unittest
 from functools import partial
 from pathlib import Path
@@ -44,10 +45,11 @@ from moatery.inspect_document import INSPECT_DIGEST_KEY, inspect_policy_digest
 from moatery.inspect_policy import load_policy, policy_from_document
 from moatery.resolve_policy import load_static
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY
-from moathut import (credential_commands, doctor, document, huts,
-                     lifecycle, netns, policy_edit, process, record, seccomp,
-                     transfer, unit_commands, views)
-from moathut import rules as hut_rules
+from moatery import rule_draft, rule_writes
+from moathut import (credential_commands, doctor, huts, lifecycle, netns,
+                     policy_edit, process, record, seccomp, transfer,
+                     unit_commands, views)
+from moathut.rule_wording import EDIT_POLICY, WORDING
 from moathut.cli import main, parse
 from moathut.credentials import (Broker, Credential, CredentialError,
                                      brokering, describe)
@@ -62,6 +64,21 @@ from moathut.units import (ALL_CAPABILITIES, ANSWER, BROKER_HARDENING,
 
 DESIGN = Path(REPO_ROOT) / "docs" / "DESIGN.md"
 
+
+# moatery's rule_writes and rule_draft, called with moathut's wording as
+# moathut's policy_edit calls them.
+document = types.SimpleNamespace(
+    RuleRefused=rule_writes.RuleRefused, kept_keys=rule_writes.kept_keys,
+    allow=partial(rule_writes.allow, edit_policy=EDIT_POLICY),
+    block=rule_writes.block,
+    host_name=partial(rule_writes.host_name, edit_policy=EDIT_POLICY),
+    dumps=policy_edit._dumps)
+hut_rules = types.SimpleNamespace(
+    groups=rule_draft.groups, decided=rule_draft.decided,
+    replay=rule_draft.replay, said=rule_draft.said,
+    outcome=rule_draft.outcome, word=rule_draft.word,
+    draft=partial(rule_draft.draft, wording=WORDING),
+    written=partial(rule_draft.written, wording=WORDING))
 
 def setUpModule():
     """The host enforces SELinux, whatever this one does."""
@@ -1527,6 +1544,31 @@ class TestRulesDraft(unittest.TestCase):
         self.assertRegex(text, r"(?m)\s/p/22\s")
         self.assertIn("# 3 more under * files.example /p/*\nblock", text)
         self.assertIn("moathut rules NAME HOST, shows every line", text)
+
+    def test_another_program_s_wording_is_its_own(self):
+        """moatery's draft and refusals name the calling program's
+        commands, from its Wording, and none of moathut's."""
+        wording = rule_draft.Wording(
+            edit_policy="tool edit W", write_rule="tool suggest W",
+            keyed_rule="tool suggest W --credential",
+            one_host="tool draft W HOST")
+        groups = self._groups(*((i + 1, "GET", "files.example", f"/p/{i}")
+                                for i in range(23)),
+                              (1, "*", "odd.example", "/"))
+        policy = _policy(self, "* files.example /p/* allow")
+        text, original = rule_draft.draft(policy, groups, wording=wording)
+        for said in ("# with tool suggest W --credential.",
+                     "# one host, tool draft W HOST, shows every line.",
+                     "# nothing: tool suggest W writes a rule."):
+            self.assertIn(said, text)
+        self.assertNotIn("moathut", text)
+        edited = text + "allow GET never.example / \n"
+        with self.assertRaisesRegex(ValueError, "written with tool edit W$"):
+            rule_draft.written({"rules": []}, edited, original, groups,
+                               wording=wording)
+        with self.assertRaisesRegex(rule_writes.RuleRefused,
+                                    "written with tool edit W$"):
+            rule_writes.host_name("*.example", edit_policy="tool edit W")
 
     def test_a_draft_narrowed_to_a_host_shows_every_line(self):
         """A `# N more` line writes nothing, so a draft that folds can't

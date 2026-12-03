@@ -1,5 +1,6 @@
-"""The hut's copy of the policy document, and what `allow` and `block`
-write into it.
+"""What an allow or a block of a host writes into a policy document, for
+a program that writes or suggests rules for a person, as moathut's
+`allow` and `block` do.
 
 Each writes a rule for each method and path it is given, `*` for the one
 not given, replacing a rule with the same method, host and path; a path
@@ -11,26 +12,25 @@ rule decides"), so a rule written here never edits a broader one.
 
 import json
 
-from moatery.inspect_document import (BLOCK_STATUS, hostname_bad_character,
-                                      hostname_empty_label,
-                                      hostname_odd_address,
-                                      normalize_hostname, parse_rule,
-                                      path_readings, rule_host,
-                                      rule_method, rule_path)
+from .inspect_document import (BLOCK_STATUS, hostname_bad_character,
+                               hostname_empty_label, hostname_odd_address,
+                               normalize_hostname, parse_rule, path_readings,
+                               rule_host, rule_method, rule_path)
 
 
 class RuleRefused(ValueError):
     """A rule the document cannot say."""
 
 
-def host_name(text):
+def host_name(text, *, edit_policy):
     """A host name as a rule names one, or raise: a pattern is the
-    document's to hold, written with `moathut network-policy`."""
+    document's to hold, written with `edit_policy`, the calling program's
+    command that edits the whole policy."""
     host = normalize_hostname(text)
     if (not host or hostname_bad_character(host)
             or hostname_empty_label(host)):
         raise RuleRefused(f"{text!r} is not a host name; a pattern is "
-                           "written with moathut network-policy NAME")
+                           f"written with {edit_policy}")
     address = hostname_odd_address(host)
     if address is not None:
         raise RuleRefused(f"{text!r} is the address {address} spelt "
@@ -39,19 +39,20 @@ def host_name(text):
 
 
 def allow(doc, policy, host, methods=(), paths=(), credential=None,
-          internal=False):
+          internal=False, *, edit_policy):
     """The document with HOST allowed, or None if every rule asked for is
     an allow already. `doc` is the parsed document and `policy` the same
     document loaded; `host` is a host_name. With `credential`, the rules
     are keyed with it; without, they are keyless, on a brokered host too,
     but for a keyed allow asked for again, which keeps its key. With
-    `internal`, HOST is in `internal_expected` too.
+    `internal`, HOST is in `internal_expected` too. `edit_policy` is as
+    host_name's.
     """
     if policy.tls == "splice":
         raise RuleRefused(
             "the document's tls is \"splice\", under which nothing is "
             "decrypted and a name let through is spliced: write a splice "
-            "rule with moathut network-policy NAME")
+            f"rule with {edit_policy}")
     held = policy.credential_for(host)
     if credential is not None and held not in (None, credential):
         raise RuleRefused(
@@ -134,7 +135,3 @@ def _key(table):
         return parse_rule(table)[:3]
     except ValueError:
         return None
-
-
-def dumps(doc):
-    return json.dumps(doc, indent=2) + "\n"

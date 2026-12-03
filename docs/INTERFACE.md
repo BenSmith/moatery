@@ -42,6 +42,9 @@ moatery.inspect_explain   document report
 moatery.inspect_policy    Policy policy_from_document
 moatery.request_filter    REQUEST_FILTERS_DIGEST_KEY
                           load_request_filters
+moatery.rule_draft        LITERAL Wording draft groups replay said
+                          written
+moatery.rule_writes       RuleRefused allow block host_name
 moatery.sd_listen         NotSocketActivated
                           inherited_listening_sockets
 ```
@@ -62,6 +65,28 @@ one host, and with one request to it when `method`, `path` or
 promised. `inspect_explain.document`, with the same arguments, says it
 as an object whose keys are promised below. Both take `host` as
 `normalize_hostname` returns it, and do not normalise it themselves.
+
+`rule_writes.allow(doc, policy, host, methods=(), paths=(),
+credential=None, internal=False, *, edit_policy)` and
+`rule_writes.block(doc, policy, host, methods=(), paths=(),
+status=None)` return a copy of the policy document `doc` with the rules
+that allow or block the host written, one per method and path, or
+None where it says so already; `policy` is `doc` loaded. They raise
+`RuleRefused`, a `ValueError`, for a rule the document cannot hold.
+`host_name(text, *, edit_policy)` is the host an allow names. Where a
+refusal says to edit the whole policy, it names `edit_policy`, the
+calling program's command for that.
+
+`rule_draft.groups(docs)` groups the inspector's record lines, as
+parsed objects, by request. `rule_draft.draft(policy, groups,
+narrow=None, *, wording)` returns a draft of rules for a person to edit,
+and what a line left alone repeats; `rule_draft.written(doc, text,
+original, groups, *, wording)` returns `doc` with the rules an edited
+draft spells, or None, and raises `ValueError` naming a line it
+refuses. `rule_draft.replay(before, after, groups)` is what the new
+policy changes, and `rule_draft.said` that as lines. A `Wording` names
+the calling program's commands in the draft's notes and refusals. The
+draft's layout and wording are not promised.
 
 Some of these are unused inside moatery (`clear_status`, `leaf_dir`,
 `denial_dir`); they are here for such a program and are not dead code.

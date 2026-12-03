@@ -6,14 +6,15 @@ import time
 from moatery.inspect_document import INSPECT_DIGEST_KEY
 from moatery.inspect_explain import document as explain_document, report
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY
+from moatery.rule_writes import RuleRefused, host_name
 
-from . import credentials, document, record, seccomp
+from . import credentials, record, seccomp
 from .credentials import CredentialError
-from .document import RuleRefused
 from .huts import (HutError, NO_POLICY, every_hut, filtered_policy,
                    inspected_hut, policy_at, running_pid, unit_state,
                    unprotected)
 from .netns import drop_counts, rules_loaded
+from .rule_wording import EDIT_POLICY
 from .process import run
 
 
@@ -101,7 +102,7 @@ def explain(name, host, *, method=None, path=None, overrides=(), dirs,
     hut, _settings = inspected_hut(name, dirs)
     policy = filtered_policy(hut)
     try:
-        host = document.host_name(host)
+        host = host_name(host, edit_policy=EDIT_POLICY)
     except RuleRefused as exc:
         raise HutError(f"explain: {exc}") from None
     if path is not None and not path.startswith("/"):

@@ -14,15 +14,21 @@ from moatery.inspect_document import host_matches, rule_host
 from moatery.inspect_policy import load_policy, policy_from_document
 from moatery.request_filter import (REQUEST_FILTERS_DIGEST_KEY,
                                     load_request_filters)
+from moatery.rule_draft import draft as draft_rules
+from moatery.rule_draft import groups as record_groups
+from moatery.rule_draft import replay, said
+from moatery.rule_draft import written as drafted_rules
+from moatery.rule_writes import RuleRefused, host_name
+from moatery.rule_writes import allow as allow_rules
+from moatery.rule_writes import block as block_rules
 
-from . import document, record
-from . import rules as hut_rules
-from .document import RuleRefused
+from . import record
 from .huts import (HutError, broker_for, checked_filters, clear_broker,
                    hut_named, hut_writable, inspected_hut, listeners, locked,
                    policy_at, private_new, reset_broker, unit_state,
                    warn_stderr, write_units)
 from .process import CommandFailed, run
+from .rule_wording import EDIT_POLICY, WORDING
 from .units import render
 
 
@@ -36,9 +42,10 @@ def allow(name, host, *, methods, paths, credential=None, internal=False,
         policy = policy_at(hut.policy)
         before = json.loads(hut.policy.read_text())
         try:
-            host = document.host_name(host)
-            doc = document.allow(before, policy, host, methods, paths,
-                                 credential, internal)
+            host = host_name(host, edit_policy=EDIT_POLICY)
+            doc = allow_rules(before, policy, host, methods, paths,
+                              credential, internal,
+                              edit_policy=EDIT_POLICY)
         except RuleRefused as exc:
             raise HutError(f"allow: {exc}") from None
         if doc is None:
@@ -73,8 +80,8 @@ def block(name, host, *, methods, paths, status=None, dirs, runner=run,
         hut, settings = inspected_hut(name, dirs)
         policy = policy_at(hut.policy)
         try:
-            doc = document.block(json.loads(hut.policy.read_text()),
-                                 policy, host, methods, paths, status)
+            doc = block_rules(json.loads(hut.policy.read_text()),
+                              policy, host, methods, paths, status)
         except RuleRefused as exc:
             raise HutError(f"block: {exc}") from None
         if doc is None:
@@ -82,9 +89,13 @@ def block(name, host, *, methods, paths, status=None, dirs, runner=run,
         return _put(hut, settings, doc, dirs, runner, pause)
 
 
+def _dumps(doc):
+    return json.dumps(doc, indent=2) + "\n"
+
+
 def _put(hut, settings, doc, dirs, runner, pause):
     """DOC checked, staged and applied as the policy of a hut held."""
-    staged, broker = _checked(hut, document.dumps(doc), dirs)
+    staged, broker = _checked(hut, _dumps(doc), dirs)
     try:
         return _apply_policy(hut, settings, staged, broker, runner, pause)
     finally:
@@ -174,7 +185,7 @@ def rules(name, narrow=None, *, since=None, dirs, environ, isatty,
             for doc in record.lines(path))
     if start is not None:
         docs = record.since(docs, start)
-    grouped = hut_rules.groups(docs)
+    grouped = record_groups(docs)
     shown = grouped if narrow is None else [
         g for g in grouped if host_matches(narrow, g.host)]
     if not shown:
@@ -182,16 +193,17 @@ def rules(name, narrow=None, *, since=None, dirs, environ, isatty,
               + ("" if narrow is None else f" to {narrow}")
               + ("" if since is None else f" in the last {since}"))
         return None
-    text, drafted = hut_rules.draft(policy, grouped, narrow)
+    text, drafted = draft_rules(policy, grouped, narrow, wording=WORDING)
 
     def check(edited):
         try:
-            new = hut_rules.written(doc, edited, drafted, grouped)
+            new = drafted_rules(doc, edited, drafted, grouped,
+                                wording=WORDING)
         except ValueError as exc:
             raise HutError(f"rules: {exc}") from None
         if new is None:
             return None
-        return _checked(hut, document.dumps(new), dirs)
+        return _checked(hut, _dumps(new), dirs)
     checked = _edited(hut.config / ".rules.edit", text, "the policy",
                       check, environ=environ, isatty=isatty, edit=edit,
                       ask=ask)
@@ -203,8 +215,7 @@ def rules(name, narrow=None, *, since=None, dirs, environ, isatty,
             after = load_policy(staged)
         except (OSError, ValueError) as exc:
             raise HutError(f"policy: {exc}") from None
-        for line in hut_rules.said(hut_rules.replay(policy, after,
-                                                    grouped)):
+        for line in said(replay(policy, after, grouped)):
             write(line)
         if _answer(ask, "apply? [y/N] ") not in ("y", "yes"):
             return None

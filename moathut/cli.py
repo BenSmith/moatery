@@ -8,6 +8,8 @@ import signal
 import sys
 from pathlib import Path
 
+from moatery.rule_draft import LITERAL
+
 from .credential_commands import credential_add, credential_ls, credential_rm
 from .doctor import doctor, doctor_document, failed, lines
 from .huts import DEFAULT_LIBEXEC, HutError
@@ -17,7 +19,6 @@ from .paths import user_dirs
 from .policy_edit import allow, block, edit_policy, edit_request_filters, rules
 from .process import CommandFailed
 from .ptyxis import ptyxis_add, ptyxis_remove
-from .rules import LITERAL
 from .transfer import cp
 from .unit_commands import unit_exec, unit_netns, unit_rotate, unit_sudoers
 from .views import explain, log, ls, ls_document, refused, refused_document

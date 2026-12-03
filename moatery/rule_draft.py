@@ -1,5 +1,9 @@
-"""`moathut rules`: a hut's record, grouped by request, as a draft of
-rules; the rules an edited draft spells; and what they would change.
+"""An inspector's record, grouped by request, as a draft of rules for a
+person to edit; the rules an edited draft spells; and what they would
+change. moathut's `rules` is one program built on it.
+
+The draft's notes name the calling program's commands, from its
+Wording.
 
 Every line's action and its `decided by` come from the policy, by the
 inspector's own `decide` and `sole`, never from the record: what was done
@@ -9,12 +13,10 @@ then is the record's, and what would be done now is this.
 from collections import Counter, defaultdict
 from typing import NamedTuple
 
-from moatery.inspect_document import (BLOCK_STATUS, host_matches,
-                                      parse_rule, path_readings)
-from moatery.inspect_policy import readings
-
-from .document import kept_keys
-from .record import overrides as line_overrides
+from .inspect_document import (BLOCK_STATUS, host_matches, parse_rule,
+                               path_readings)
+from .inspect_policy import readings
+from .rule_writes import kept_keys
 
 # How many of one host's groups under one rule a whole draft shows; the
 # rest fold into one `#` line, which writes nothing. A draft narrowed to
@@ -29,6 +31,30 @@ _OVERRIDE = "override="
 PER_REQUEST = "?"
 
 _HEADER = ("action", "method", "host", "path", "n", "decided by")
+
+
+class Wording(NamedTuple):
+    """The calling program's commands, as a draft's notes and refusals
+    name them."""
+
+    # Edits the whole policy, for a rule no request in the record needs.
+    edit_policy: str
+    # Writes one rule from the command line, for a line the draft cannot.
+    write_rule: str
+    # Writes a rule keyed with a credential.
+    keyed_rule: str
+    # The draft for one host, which shows every line.
+    one_host: str
+
+
+def line_overrides(doc):
+    """A record line's method overrides, as `decide` takes them: () where
+    it has none, or holds anything but a list of names."""
+    found = doc.get("method_override")
+    if not isinstance(found, list) or not all(
+            isinstance(m, str) and m for m in found):
+        return ()
+    return tuple(found)
 
 
 class Group(NamedTuple):
@@ -133,10 +159,11 @@ def _own(group, name):
         "*" if f == "-" else f for f in group.fields)
 
 
-def draft(policy, all_groups, narrow=None):
+def draft(policy, all_groups, narrow=None, *, wording):
     """The draft's text, and its lines as ((action, method, host, path)
     words, overrides), which a line left alone repeats. `narrow` is a
-    host or pattern the draft is limited to."""
+    host or pattern the draft is limited to; `wording` names the
+    commands its notes point to."""
     shown = [g for g in all_groups
              if narrow is None or host_matches(narrow, g.host)]
     rows, folded, original = [], defaultdict(list), set()
@@ -195,21 +222,21 @@ def draft(policy, all_groups, narrow=None):
     lines.append("# writes nothing. An action is allow, block (a 403), a")
     lines.append("# block's status (202), or splice; - is *.")
     lines.append("# A rule written here is keyless: a credential is given")
-    lines.append("# with moathut allow --credential or network-policy.")
+    lines.append(f"# with {wording.keyed_rule}.")
     if any(g.overrides for g in shown if g in keep):
         lines.append("# A line with override= is decided with those methods")
         lines.append("# too, but writes a rule for the method as sent alone.")
     if any_folded:
         lines.append("# A `# N more` line writes nothing; the draft for")
-        lines.append("# one host, moathut rules NAME HOST, shows every line.")
+        lines.append(f"# one host, {wording.one_host}, shows every line.")
     if any(g.literal for g in shown if g in keep):
         lines.append(f"# A line ending {LITERAL} holds a * or - the workload")
         lines.append("# sent, which a rule reads as any, so it writes")
-        lines.append("# nothing: moathut allow or block writes a rule.")
+        lines.append(f"# nothing: {wording.write_rule} writes a rule.")
     return "\n".join(lines) + "\n", original
 
 
-def _rule_of(words, all_groups):
+def _rule_of(words, all_groups, wording):
     """The rule a changed line spells, as a table, or ValueError."""
     action, method, host, path = ("*" if w == "-" else w for w in words)
     table = {"method": method, "host": host, "path": path}
@@ -222,7 +249,7 @@ def _rule_of(words, all_groups):
         raise ValueError(
             f"{' '.join(words)}: rule {rule.name} matches no request in "
             f"the record; a rule for requests never seen is written with "
-            f"moathut network-policy")
+            f"{wording.edit_policy}")
     return rule
 
 
@@ -233,10 +260,11 @@ def _covers(rule, group):
                for reading, loose in readings(group.path))
 
 
-def written(doc, text, original, all_groups):
+def written(doc, text, original, all_groups, *, wording):
     """The document with the rules the edited draft `text` spells, or
     None if it spells none; ValueError naming a line refused. `original`
-    is the draft's own lines' words and overrides."""
+    is the draft's own lines' words and overrides; `wording` is
+    draft's."""
     rules, pairs = {}, []
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
@@ -255,7 +283,7 @@ def written(doc, text, original, all_groups):
         if (words, named) in original:
             continue
         try:
-            rule = _rule_of(words, all_groups)
+            rule = _rule_of(words, all_groups, wording)
         except ValueError as exc:
             raise ValueError(f"line {number}: {exc}") from None
         made = [rule]

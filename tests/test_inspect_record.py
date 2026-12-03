@@ -750,7 +750,7 @@ class TestTheReplayAgreesWithTheInspector(_Records):
               "GET ok.example /x block 451", "* *.apple.com * splice")
 
     def test_each_line_replays_to_what_the_listener_did(self):
-        from moathut import rules as hut_rules
+        from moatery import rule_draft as hut_rules
         policy = rules_policy(*self.POLICY)
         feeds = (b"GET /a/b HTTP/1.1\r\nHost: ok.example\r\n\r\n",
                  b"GET /a%2Fb HTTP/1.1\r\nHost: ok.example\r\n\r\n",
@@ -775,7 +775,7 @@ class TestTheReplayAgreesWithTheInspector(_Records):
                    "blocked"), [202, 403, 403, 451])
 
     def test_a_line_with_an_override_replays_to_what_the_listener_did(self):
-        from moathut import rules as hut_rules
+        from moatery import rule_draft as hut_rules
         policy = rules_policy("* ok.example * allow",
                               "DELETE ok.example /r/* block")
         for over in (b"DELETE", b"PUT"):
