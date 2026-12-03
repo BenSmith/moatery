@@ -88,6 +88,19 @@ policy changes, and `rule_draft.said` that as lines. A `Wording` names
 the calling program's commands in the draft's notes and refusals. The
 draft's layout and wording are not promised.
 
+The two programs over these name their commands alike, where they do
+the same thing:
+
+| | moathut, of a hut | workloadctl, of a workload |
+|---|---|---|
+| what the rules decide of a host or request | `explain NAME HOST` | `explain W HOST` |
+| rules drafted from the record | `rules NAME [HOST]` | `rules W [HOST]` |
+| one rule from flags | `allow`, `block NAME HOST` | `suggest W HOST [--block]` |
+
+moathut writes the rules into the policy document it owns. workloadctl
+writes nothing: its rules live in the operator's TOML, comments and
+all, so `rules` and `suggest` print the tables to add with `edit`.
+
 Some of these are unused inside moatery (`clear_status`, `leaf_dir`,
 `denial_dir`); they are here for such a program and are not dead code.
 Any other name in the package may be renamed or removed in any release.
