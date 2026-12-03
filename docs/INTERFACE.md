@@ -38,6 +38,7 @@ moatery.inspect_document  INSPECT_DIGEST_KEY RULE_ACTIONS Rule
                           hostname_control_character hostname_match
                           inspect_policy_digest matching_rules
                           normalise_path normalize_hostname
+                          parse_rule rule_host
 moatery.inspect_explain   document report
 moatery.inspect_policy    Policy policy_from_document
 moatery.request_filter    REQUEST_FILTERS_DIGEST_KEY
