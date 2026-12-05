@@ -275,6 +275,7 @@ huts[].seccomp              its profile's name, null for its own
 huts[].autostart
 huts[].inspected            false for network-policy none
 huts[].unprotected          its namespace has no moatery rules
+huts[].ssh                  false for create --no-ssh
 ```
 
 ## moathut doctor --json

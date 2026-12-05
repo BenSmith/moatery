@@ -50,12 +50,12 @@ def ls(*, dirs, runner=run):
 
 def ls_document(*, dirs, runner=run):
     """What `ls` says, as a JSON object. `seccomp` is null for the hut's
-    own profile."""
+    own profile; `ssh` is false for `create --no-ssh`."""
     return {"huts": [
         {"name": hut.name, "state": state, "image": settings.image,
          "seccomp": settings.seccomp or None,
          "autostart": settings.autostart, "inspected": settings.inspected,
-         "unprotected": exposed}
+         "unprotected": exposed, "ssh": settings.ssh}
         for hut, settings, state, exposed in _listed(dirs, runner)]}
 
 

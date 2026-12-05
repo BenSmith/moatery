@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from moathut import cli, huts, lifecycle, ssh
+from moathut import cli, huts, lifecycle, ssh, views
 from moathut.cli import parse
 from moathut.paths import user_dirs
 from tests.test_hut import FakeHost, _document
@@ -93,6 +93,11 @@ class TestSshCommands(unittest.TestCase):
                            dirs=self.dirs))
         with self.assertRaisesRegex(huts.HutError, "--no-ssh"):
             ssh.ssh_config("closed", via=None, user="ben", dirs=self.dirs)
+
+    def test_ls_json_says_which_huts_take_it(self):
+        doc = views.ls_document(dirs=self.dirs, runner=FakeHost(self.home))
+        self.assertEqual({h["name"]: h["ssh"] for h in doc["huts"]},
+                         {"agent": True, "closed": False})
 
     def test_the_command_line_hands_them_on(self):
         with mock.patch.object(cli, "ssh") as called:
