@@ -37,7 +37,7 @@ _moathut_takes_value() {
             --request-filters | --method | --path | --host | --env | \
             --auth-header | --auth-format | --placeholder-prefix | \
             --preserve-fds | --status | --credential | --override | \
-            --since)
+            --since | --via)
             return 0 ;;
     esac
     return 1
@@ -94,7 +94,7 @@ _moathut() {
             options="--version"
             names="create enter cp log explain allow block rules
                 network-policy request-filters stop rm ls doctor
-                credential ptyxis" ;;
+                credential ssh ssh-config ptyxis" ;;
         create)
             options="--network-policy --image --mount --autostart --seccomp
                 --request-filters --no-ssh --like --dry-run" ;;
@@ -135,6 +135,11 @@ _moathut() {
             ((n == 0)) && names=$(_moathut_huts) ;;
         rm)
             options="--home"
+            ((n == 0)) && names=$(_moathut_huts) ;;
+        ssh)
+            ((n == 0)) && names=$(_moathut_huts) ;;
+        ssh-config)
+            options="--via"
             ((n == 0)) && names=$(_moathut_huts) ;;
         ptyxis)
             options="--remove"

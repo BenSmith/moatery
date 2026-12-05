@@ -133,6 +133,8 @@ class TestTheCompletion(unittest.TestCase):
                      "moathut stop ",
                      "moathut rm ",
                      "moathut ptyxis ", "moathut ptyxis --remove ",
+                     "moathut ssh ", "moathut ssh-config ",
+                     "moathut ssh-config --via h ",
                      "moathut create x --like ",
                      "moathut create x --like=",
                      "moathut create x --like=w",

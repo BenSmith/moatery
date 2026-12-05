@@ -19,13 +19,14 @@ from .paths import user_dirs
 from .policy_edit import allow, block, edit_policy, edit_request_filters, rules
 from .process import CommandFailed
 from .ptyxis import ptyxis_add, ptyxis_remove
+from .ssh import ssh, ssh_config
 from .transfer import cp
 from .unit_commands import unit_exec, unit_netns, unit_rotate, unit_sudoers
 from .views import explain, log, ls, ls_document, refused, refused_document
 
 PUBLIC = ("{create,enter,cp,log,explain,allow,block,rules,"
           "network-policy,request-filters,stop,rm,ls,doctor,credential,"
-          "ptyxis}")
+          "ssh,ssh-config,ptyxis}")
 
 # The release's VERSION, which the RPM installs beside the package.
 VERSION = Path(__file__).with_name("VERSION")
@@ -181,6 +182,14 @@ def build_parser():
                    help="the hut; every hut if none is given")
     p.add_argument("--json", action="store_true",
                    help="print the findings as JSON")
+    p = sub.add_parser("ssh", help="sshd in a hut on stdin and stdout: an "
+                                   "ssh client's ProxyCommand")
+    p.add_argument("name")
+    p = sub.add_parser("ssh-config", help="the ssh client's stanza for a "
+                                          "hut")
+    p.add_argument("name")
+    p.add_argument("--via", metavar="HOST",
+                   help="reach the hut over ssh to this host, from another")
     p = sub.add_parser("ptyxis", help="a Ptyxis profile that opens the hut "
                                       "with moathut enter")
     p.add_argument("name")
@@ -420,6 +429,13 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
             print(f"moathut rm --home {args.name} removes the home")
         if ptyxis_remove(args.name):
             print(f"hut {args.name}'s Ptyxis profile removed")
+    elif args.command == "ssh":
+        ssh(args.name, dirs=dirs, cwd=cwd, environ=environ, isatty=isatty)
+    elif args.command == "ssh-config":
+        if not environ.get("USER"):
+            raise HutError("USER is not set, and names the hut's user")
+        print(ssh_config(args.name, via=args.via, user=environ["USER"],
+                         dirs=dirs), end="")
     elif args.command == "ptyxis" and args.remove:
         if not ptyxis_remove(args.name):
             raise HutError(f"hut {args.name} has no Ptyxis profile")
