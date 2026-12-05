@@ -573,6 +573,25 @@ a mount, so it persists, and with it anything installed under it (`pip
 install --user`, an installer that writes to `~/.local`). The image's
 filesystem does not, and neither does a `dnf install`.
 
+## What the image needs
+
+Fedora and Debian images, slim ones too, have all of it but sshd and
+sudo. An image with no shell, such as a distroless one, can't be a hut.
+What persists has to be in the image (above), so build sshd and sudo
+into it.
+
+- Every hut: `/bin/sh` and `sleep`, the workload's process.
+- An inspected hut: a system trust store at one of `TRUST_PATHS` in
+  `moathut/lifecycle.py`, or `create` refuses the image.
+- bash, as the login shell. Without it, `/bin/sh`.
+- `getent`, `cut` and `id`, for `enter` to find the login shell.
+  Without them, `/bin/sh -l`.
+- `tar` and `test`, for `cp`.
+- sudo, reading `/etc/sudoers.d`, for the user's sudo without a
+  password. `enter --root` works without it.
+- openssh-server (`/usr/sbin/sshd`), `ssh-keygen` and `/usr/bin/echo`,
+  for `ssh`.
+
 ## Credentials
 
 **credential add** reads the secret from standard input, or the
