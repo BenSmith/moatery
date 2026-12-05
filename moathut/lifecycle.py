@@ -126,11 +126,11 @@ def _own_profile(given, cwd):
 def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
            libexec, pythonpath, uid, gid, cwd, environ, autostart=False,
            dry_run=False, like=None, profile=None, request_filters=None,
-           runner=run, warn=warn_stderr):
+           ssh=None, runner=run, warn=warn_stderr):
     """The hut; with dry_run, what would be written, path to text, and
     nothing is. A hut `like` another starts from its policy, image,
-    mounts, seccomp profile and request filters: a policy, image,
-    profile or filter document given replaces its, and a mount given
+    mounts, seccomp profile, request filters and ssh: a policy, image,
+    profile, filter document or ssh given replaces its, and a mount given
     joins its, replacing one at the same target. `profile` names one of
     seccomp's or a file, copied in; `request_filters`, a filter
     document, copied in. `policy_path` NO_POLICY makes a hut with no
@@ -161,6 +161,8 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
             policy_path = (other.policy if other_settings.inspected
                            else NO_POLICY)
         image = image or other_settings.image
+        if ssh is None:
+            ssh = other_settings.ssh
         if other_settings.filtered:
             filters = other.request_filters.read_text()
         targets = {mount.target for mount, _ in given}
@@ -223,7 +225,8 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
                         libexec=str(libexec), pythonpath=pythonpath,
                         autostart=autostart, seccomp=profile,
                         level=free_level(dirs), inspected=inspected,
-                        filtered=filters is not None)
+                        filtered=filters is not None,
+                        ssh=ssh is not False)
     warn_unenforced(name, settings, warn)
     if dry_run:
         return {**rendered_files(hut, settings, broker),

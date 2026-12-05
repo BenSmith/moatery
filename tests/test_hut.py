@@ -522,6 +522,37 @@ class TestUnits(unittest.TestCase):
             start_new_session=True)
         return done.stderr, done.stdout
 
+    def _login_shell(self, shell, interactive, ssh=True):
+        """What the prompt runs when read by `shell`, given that name as
+        $0: the bash it would exec stands in as a script that says so."""
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bash = tmp / "bash"
+        bash.write_text('#!/bin/sh\necho "bash $*"\n')
+        bash.chmod(0o755)
+        script = tmp / "prompt.sh"
+        text = prompt(self.hut, ssh=ssh)
+        self.assertEqual(text.count("/usr/bin/bash"), 2 if ssh else 0)
+        script.write_text(text.replace("/usr/bin/bash", str(bash)))
+        return subprocess.run(
+            ["sh", *(["-i"] if interactive else []), "-c",
+             f'. "{script}"; echo stayed', shell],
+            env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True,
+            check=True, stdin=subprocess.DEVNULL,
+            start_new_session=True).stdout.strip()
+
+    def test_an_interactive_login_sh_becomes_bash(self):
+        """sshd starts the passwd shell, /bin/sh, as -sh; bash, a script
+        and a hut made --no-ssh are left as they are."""
+        for shell, interactive, ssh, want in (
+                ("-sh", True, True, "bash -l"),
+                ("/bin/sh", True, True, "bash -l"),
+                ("-sh", False, True, "stayed"),
+                ("-bash", True, True, "stayed"),
+                ("-sh", True, False, "stayed")):
+            with self.subTest(shell=shell, interactive=interactive, ssh=ssh):
+                self.assertEqual(
+                    self._login_shell(shell, interactive, ssh), want)
+
     def test_a_shell_in_the_rules_namespace_is_not_warned(self):
         """Whoever opened it: the rules are where it is, and a shell
         `podman exec --privileged` opens holds its capabilities in a user
@@ -2244,6 +2275,42 @@ class TestCommands(unittest.TestCase):
                       hut.container_file.read_text())
         self.assertEqual(lifecycle._workdir(
             settings, linked / "projects" / "p", root=False), target)
+
+    def test_a_hut_has_ssh_unless_created_without_it(self):
+        """A hut.json from before the setting has it; --no-ssh's prompt
+        leaves the login shell alone; a hut like another keeps its,
+        unless given --no-ssh."""
+        hut, _ = self._create()
+        settings = Settings.from_json(hut.settings.read_text())
+        self.assertTrue(settings.ssh)
+        self.assertEqual(hut.prompt.read_text(), prompt(hut, ssh=True))
+        doc = json.loads(hut.settings.read_text())
+        del doc["ssh"]
+        self.assertTrue(Settings.from_json(json.dumps(doc)).ssh)
+        closed, _ = self._create("closed", ssh=False)
+        self.assertFalse(
+            Settings.from_json(closed.settings.read_text()).ssh)
+        self.assertEqual(closed.prompt.read_text(),
+                         prompt(closed, ssh=False))
+        self.assertNotEqual(prompt(closed, ssh=False), prompt(closed))
+        for name, other, kwargs, want in (
+                ("twin", "agent", {}, True),
+                ("shut", "agent", {"ssh": False}, False),
+                ("closed-twin", "closed", {}, False)):
+            with self.subTest(name=name):
+                like = self._like(name, other, **kwargs)
+                self.assertEqual(
+                    Settings.from_json(like.settings.read_text()).ssh, want)
+
+    def test_the_command_line_hands_no_ssh_on(self):
+        from moathut import cli
+        for words, want in (([], None), (["--no-ssh"], False)):
+            args = parse(["create", "twin", "--like", "agent", *words])
+            with mock.patch.object(cli, "create") as create, \
+                    mock.patch("builtins.print"):
+                cli.run_command(args, tool=(), environ=self.env,
+                                cwd=self.home, isatty=False)
+            self.assertIs(create.call_args.kwargs["ssh"], want)
 
     def test_create_gives_a_new_home_a_bashrc_that_reads_the_prompt(self):
         hut, _ = self._create()

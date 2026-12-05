@@ -170,7 +170,8 @@ def rendered_files(hut, settings, broker):
     that is written with them: a hut's own seccomp profile is not, and
     stays as it was copied in."""
     written = {**render(hut, settings, broker),
-               hut.prompt: prompt(hut, settings.inspected),
+               hut.prompt: prompt(hut, settings.inspected,
+                                       settings.ssh),
                hut.containers_conf: containers_conf(hut)}
     if settings.inspected:
         written[hut.resolve_static] = resolve_static(hut)

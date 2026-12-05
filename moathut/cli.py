@@ -59,12 +59,16 @@ def build_parser():
     p.add_argument("--request-filters", metavar="FILE",
                    help="the inspector's request-filter document, copied "
                         "in")
+    p.add_argument("--no-ssh", dest="ssh", action="store_const",
+                   const=False,
+                   help="refuse moathut ssh into it, and leave its login "
+                        "shell as the image has it")
     p.add_argument("--like", metavar="HUT",
                    help="start from another hut's policy, image, mounts, "
-                        "seccomp profile and request filters; "
-                        "--network-policy, --image, --seccomp and "
-                        "--request-filters replace its, and --mount adds "
-                        "to them")
+                        "seccomp profile, request filters and ssh; "
+                        "--network-policy, --image, --seccomp, "
+                        "--request-filters and --no-ssh replace its, and "
+                        "--mount adds to them")
     p.add_argument("--dry-run", action="store_true",
                    help="print the files it would write, and write none; "
                         "the image is pulled, to find its trust store")
@@ -349,7 +353,7 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
                      environ=environ, autostart=args.autostart,
                      dry_run=args.dry_run, like=args.like,
                      profile=args.seccomp,
-                     request_filters=args.request_filters)
+                     request_filters=args.request_filters, ssh=args.ssh)
         if args.dry_run:
             for path, text in hut.items():
                 print(f"# {path}\n{text}")

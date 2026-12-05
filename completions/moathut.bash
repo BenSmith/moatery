@@ -97,7 +97,7 @@ _moathut() {
                 credential ptyxis" ;;
         create)
             options="--network-policy --image --mount --autostart --seccomp
-                --request-filters --like --dry-run" ;;
+                --request-filters --no-ssh --like --dry-run" ;;
         enter)
             options="--root --preserve-fds"
             ((n == 0)) && names=$(_moathut_huts) ;;

@@ -97,6 +97,8 @@ class Settings(NamedTuple):
     inspected: bool = True
     # Whether its inspector reads request-filters.json.
     filtered: bool = False
+    # False for `create --no-ssh`: `moathut ssh` refuses it.
+    ssh: bool = True
 
     def to_json(self):
         doc = self._asdict()
@@ -498,8 +500,21 @@ OnUnitActiveSec=10min
 """
 
 
-def prompt(hut, inspected=True):
-    """Read by every shell in the hut. In a hut with a network policy, an
+# sshd starts the user's login shell from the image's passwd, /bin/sh in
+# most; an interactive one becomes bash, as `moathut enter` starts.
+_SSH_LOGIN = """\
+case $- in
+*i*)
+    case ${0##*/} in
+    sh|-sh) [ -x /usr/bin/bash ] && exec /usr/bin/bash -l ;;
+    esac ;;
+esac
+"""
+
+
+def prompt(hut, inspected=True, ssh=True):
+    """Read by every shell in the hut. With `ssh`, an interactive login
+    /bin/sh, as sshd starts, becomes bash. In a hut with a network policy, an
     interactive one in another namespace than the rules were loaded
     into, as a container started from the hut's files by hand is, says
     the moat does not cover it. Then bash's prompt, the hut's name
@@ -538,7 +553,7 @@ case $- in
     fi ;;
 esac
 """, ""
-    return head + f"""\
+    return (_SSH_LOGIN if ssh else "") + head + f"""\
 if [ -n "${{BASH_VERSION:-}}" ] && [ -n "${{PS1:-}}" ]; then
     case $PS1 in
     *'⬢ {name}'*) ;;
