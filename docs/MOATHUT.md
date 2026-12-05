@@ -732,7 +732,9 @@ units differ from the example's in these ways:
   `/bin/sh`, so sshd and an IDE's terminal start bash. `create` writes
   the whole entry into `hut.json` (`$USER`, uid, gid, home, shell), and
   the workload's `PodmanArgs=--passwd-entry=` passes it on. podman's own
-  template would name the user after `User=`, the uid.
+  template would name the user after `User=`, the uid. In a pod,
+  podman names the user's group after its gid, so `create` also writes
+  a group entry named for `$USER`, which `--group-entry=` passes on.
 - Each hut has an SELinux level of its own, two categories no other hut
   has, drawn at `create` and kept in `hut.json`. Its pod and its
   workload run at it (the pod's `--security-opt label=level:`, the

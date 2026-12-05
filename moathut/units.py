@@ -103,6 +103,9 @@ class Settings(NamedTuple):
     # IDE's terminal start, where the image had it at `create`; None,
     # podman's own, whose shell is /bin/sh.
     passwd: str | None = None
+    # The user's group entry, named for $USER at `create`; None, podman's
+    # own, which in a pod names the group by its gid.
+    group: str | None = None
 
     def to_json(self):
         doc = self._asdict()
@@ -296,6 +299,8 @@ def container_unit(hut, settings, broker):
     if settings.passwd is not None:
         # Whole: podman's template would name the user by User=, its uid.
         lines.append(f"PodmanArgs=--passwd-entry={_value(settings.passwd)}")
+    if settings.group is not None:
+        lines.append(f"PodmanArgs=--group-entry={_value(settings.group)}")
     lines += [f"Volume={_value(v)}" for v in volumes]
     lines += [f"Environment={_quoted(f'{v}={settings.trust_path}')}"
               for v in (CA_VARIABLES if settings.inspected else ())]

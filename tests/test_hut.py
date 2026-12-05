@@ -2284,7 +2284,7 @@ class TestCommands(unittest.TestCase):
             Settings.from_json(hut.settings.read_text()).passwd, want)
         self.assertEqual(
             _keys(hut.container_file.read_text(), "PodmanArgs"),
-            [f"--passwd-entry={want}"])
+            [f"--passwd-entry={want}", "--group-entry=ben:x:1000:"])
         bare, _ = self._create("bare", host=FakeHost(self.home, bash=False))
         del self.env["USER"]
         nameless, _ = self._create("nameless")
@@ -2296,6 +2296,28 @@ class TestCommands(unittest.TestCase):
         doc = json.loads(hut.settings.read_text())
         del doc["passwd"]
         self.assertIsNone(Settings.from_json(json.dumps(doc)).passwd)
+
+    def test_the_users_group_is_named_for_the_user(self):
+        """In a pod podman names the user's group by its gid; the entry
+        given names it for $USER, with or without bash. Without USER,
+        and in a hut.json from before the setting, podman's own."""
+        self.env["USER"] = "ben"
+        hut, _ = self._create()
+        bare, _ = self._create("bare", host=FakeHost(self.home, bash=False))
+        for named in (hut, bare):
+            self.assertEqual(
+                Settings.from_json(named.settings.read_text()).group,
+                "ben:x:1000:")
+            self.assertIn("PodmanArgs=--group-entry=ben:x:1000:\n",
+                          named.container_file.read_text())
+        del self.env["USER"]
+        nameless, _ = self._create("nameless")
+        self.assertIsNone(
+            Settings.from_json(nameless.settings.read_text()).group)
+        self.assertNotIn("group-entry", nameless.container_file.read_text())
+        doc = json.loads(hut.settings.read_text())
+        del doc["group"]
+        self.assertIsNone(Settings.from_json(json.dumps(doc)).group)
 
     def test_the_command_line_hands_no_ssh_on(self):
         from moathut import cli

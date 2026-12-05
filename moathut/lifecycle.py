@@ -212,6 +212,7 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
     user = environ.get("USER")
     passwd = (f"{user}:*:{uid}:{gid}::{home_path}:{BASH}"
               if user and _has_bash(image, runner) else None)
+    group = f"{user}:x:{gid}:" if user else None
     covered = tuple(path for path in (home_path, trust_path, PROMPT_PATH,
                                       MARK_PATH) if path is not None)
     for mount, origin in inherited + given:
@@ -240,7 +241,8 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
                         autostart=autostart, seccomp=profile,
                         level=free_level(dirs), inspected=inspected,
                         filtered=filters is not None,
-                        ssh=ssh is not False, passwd=passwd)
+                        ssh=ssh is not False, passwd=passwd,
+                        group=group)
     warn_unenforced(name, settings, warn)
     if dry_run:
         return {**rendered_files(hut, settings, broker),
