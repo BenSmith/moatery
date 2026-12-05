@@ -84,7 +84,8 @@ the promise and with the keys in [INTERFACE.md](INTERFACE.md).
 daemon-reload`. Nothing starts. A file given to `--network-policy`,
 `--seccomp` or `--request-filters` is copied to the hut's settings on
 the host, under `~/.config/moatery/hut/NAME/` ("Files", below), where
-nothing in the hut can reach it; the file given is not read again. The
+nothing in the hut can reach it; the file given is read once, so what
+is checked is what is copied, and not read again. The
 image defaults to
 `registry.fedoraproject.org/fedora-toolbox:45`, Fedora's own, which has
 the git, Python, ssh client and manual pages `fedora:45` leaves out.
@@ -106,6 +107,12 @@ the git, Python, ssh client and manual pages `fedora:45` leaves out.
   read-only ("What is not closed", below).
 - `--network-policy none`: a hut with no network policy ("A hut with
   no network policy", above).
+- `--network-policy block-all` or `allow-all`: a policy of that
+  `default` alone, which `create` writes itself: every request blocked,
+  to allow what the hut needs from its refusals (`allow`), or every
+  request allowed, to draft rules from its record (`rules`) and then
+  block the rest (`network-policy`). A file of either name, or of
+  `none`, is given as `./block-all`.
 - `--seccomp`: the workload's seccomp profile ("Seccomp", below):
   `strict`, the default, `debug`, or a file.
 - `--request-filters FILE`: the inspector's request-filter document

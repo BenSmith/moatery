@@ -257,17 +257,23 @@ def load_policy(path):
     """
     with open(path) as f:
         text = f.read()
+    return policy_from_text(text, path)
+
+
+def policy_from_text(text, where):
+    """A Policy from a document's text, or ValueError naming `where`:
+    load_policy's whole reading but opening the file."""
     # From the text parsed, not a second read: a rewrite between the two would
     # advertise the new digest while enforcing the old document.
     digest = inspect_policy_digest(text)
     doc = json.loads(text)
     if not isinstance(doc, dict):
         raise ValueError(
-            f"{path}: expected a JSON object, got {type(doc).__name__}")
+            f"{where}: expected a JSON object, got {type(doc).__name__}")
     try:
         return policy_from_document(doc)._replace(digest=digest)
     except ValueError as exc:
-        raise ValueError(f"{path}: {exc}") from None
+        raise ValueError(f"{where}: {exc}") from None
 
 
 def policy_from_document(doc):

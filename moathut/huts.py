@@ -3,6 +3,7 @@ units and starting it."""
 
 import contextlib
 import fcntl
+import json
 import os
 import random
 import shutil
@@ -10,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from moatery.inspect_policy import load_policy
+from moatery.inspect_policy import load_policy, policy_from_text
 from moatery.request_filter import load_request_filters
 
 from . import credentials, seccomp
@@ -26,6 +27,13 @@ DEFAULT_LIBEXEC = "/usr/libexec/moatery"
 # What `--network-policy` takes for a hut whose network is not inspected.
 # A file of that name is given as ./none.
 NO_POLICY = "none"
+
+# The policies `--network-policy` takes by name, for a hut to start from:
+# every request blocked, to allow what it needs from its refusals; or
+# every request allowed, to draft rules from its record and block the
+# rest. create writes them itself, so no file stands between the word
+# and the hut's copy. A file of either name is given as ./block-all.
+STARTER_POLICIES = {"block-all": "block", "allow-all": "allow"}
 
 PASSED_THROUGH = ("TERM", "COLORTERM", "LANG")
 
@@ -126,6 +134,25 @@ def policy_at(path):
     try:
         return load_policy(path)
     except (OSError, ValueError) as exc:
+        raise HutError(f"policy: {exc}") from None
+
+
+def given_policy(source):
+    """(the document's bytes, its Policy) for what `--network-policy`
+    names: a starter's, or the file's, read once, so what is checked is
+    what is copied."""
+    if str(source) in STARTER_POLICIES:
+        action = STARTER_POLICIES[str(source)]
+        data = (json.dumps({"default": {"action": action}}, indent=2)
+                + "\n").encode()
+    else:
+        try:
+            data = Path(source).read_bytes()
+        except OSError as exc:
+            raise HutError(f"policy: {exc}") from None
+    try:
+        return data, policy_from_text(data.decode(), source)
+    except ValueError as exc:
         raise HutError(f"policy: {exc}") from None
 
 

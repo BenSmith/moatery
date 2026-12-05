@@ -4440,6 +4440,33 @@ with mock.patch.object(cli, "unit_netns", held):
                       "reloaded", said)
         self.assertIsNone(parse(["block", "agent", "x.example"]).status)
 
+    def test_a_starter_policy_is_written_by_create_itself(self):
+        """block-all and allow-all are a policy of that default alone,
+        which no file stands in for: a file of that name is ./block-all."""
+        (self.home / "block-all").write_text(_document("* pypi.org * allow"))
+        for word, action in (("block-all", "block"), ("allow-all", "allow")):
+            hut, _ = self._create(word, policy=word)
+            self.assertEqual(json.loads(hut.policy.read_text()),
+                             {"default": {"action": action}})
+            self.assertTrue(Settings.from_json(
+                hut.settings.read_text()).inspected)
+        file, _ = self._create("file", policy=self.home / "block-all")
+        self.assertIn("pypi.org", file.policy.read_text())
+
+    def test_the_policy_copied_is_the_policy_checked(self):
+        """The file is read once: one rewritten after create checked it
+        is not what the hut gets."""
+        checked = self.policy.read_text()
+        shared = lifecycle._shared
+
+        def rewritten(*args, **kwargs):
+            self.policy.write_text(_document("* * * allow"))
+            return shared(*args, **kwargs)
+
+        with mock.patch.object(lifecycle, "_shared", rewritten):
+            hut, _ = self._create()
+        self.assertEqual(hut.policy.read_text(), checked)
+
     def _uninspected(self, name="agent", **kwargs):
         return self._create(name, policy=huts.NO_POLICY, **kwargs)
 

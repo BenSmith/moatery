@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 from . import seccomp
 from .huts import (HutError, NO_POLICY, PASSED_THROUGH, UP_STATES, broker_for,
                    checked_filters, clear_broker, every_hut, existing,
-                   free_level, hut_named, hut_writable, locked, policy_at,
+                   free_level, given_policy, hut_named, hut_writable, locked,
                    rendered_files, start_hut, warn_stderr, warn_unenforced,
                    write_units)
 from .mounts import MountRefused, parse_mount, refuse
@@ -200,12 +200,12 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
     elif not inspected:
         filters = None
     if inspected:
-        policy = policy_at(policy_path)
+        policy_data, policy = given_policy(policy_path)
         broker = broker_for(policy, dirs)
         host_bundle = _host_bundle()
         trust_path = _trust_path(image, runner)
     else:
-        broker = host_bundle = trust_path = None
+        policy_data = broker = host_bundle = trust_path = None
         _pull(image, runner)
     home_path = str(dirs.home)
     user = environ.get("USER")
@@ -226,8 +226,7 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
             raise HutError(f"{origin} {exc}") from None
     mounts = tuple(mount for mount, _ in inherited + given)
     for other, policed, source in _shared(
-            name, mounts, Path(policy_path).read_bytes() if inspected
-            else None, dirs):
+            name, mounts, policy_data, dirs):
         warn(f"hut {other} shares {source}, under "
              + ("another network policy" if policed
                 else f"--network-policy {NO_POLICY}")
@@ -255,7 +254,7 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
                    if filters is not None else {})}
     home_existed = hut.home.exists()
     try:
-        _lay_out(hut, settings, broker, policy_path, host_bundle, environ,
+        _lay_out(hut, settings, broker, policy_data, host_bundle, environ,
                  own, filters, runner)
     except BaseException:
         _discard(hut, home=not home_existed, runner=runner)
@@ -263,7 +262,7 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
     return hut
 
 
-def _lay_out(hut, settings, broker, policy_path, host_bundle, environ,
+def _lay_out(hut, settings, broker, policy_data, host_bundle, environ,
              own_profile, filters, runner):
     for path in (hut.config, hut.state, hut.logs, hut.home):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -278,7 +277,7 @@ def _lay_out(hut, settings, broker, policy_path, host_bundle, environ,
                        (".bash_profile", _BASH_PROFILE)):
         _home_file(hut.home / name, text)
     if settings.inspected:
-        hut.policy.write_bytes(Path(policy_path).read_bytes())
+        hut.policy.write_bytes(policy_data)
         hut.policy.chmod(0o600)
         if filters is not None:
             _private(hut.request_filters, filters)

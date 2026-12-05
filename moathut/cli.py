@@ -45,8 +45,9 @@ def build_parser():
     p.add_argument("name")
     p.add_argument("--network-policy", metavar="FILE",
                    help="the inspector's policy document, copied to the "
-                        "hut's settings on the host; or none, for a hut "
-                        "whose network is not inspected")
+                        "hut's settings on the host; block-all or "
+                        "allow-all, a policy of that default alone; or "
+                        "none, for a hut whose network is not inspected")
     p.add_argument("--image",
                    help=f"default {DEFAULT_IMAGE}, or the --like hut's")
     p.add_argument("--mount", action="append", default=[],
