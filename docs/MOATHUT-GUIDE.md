@@ -191,6 +191,32 @@ project you mounted, since the hut could redirect the copy with a link.
 A mounted project is in the hut already: copy inside the hut instead,
 or through a directory only you write, like `~/Downloads`.
 
+## Connecting an IDE
+
+An IDE's remote development (JetBrains Gateway, VS Code Remote-SSH)
+reaches a hut over ssh, through `moathut ssh`. Nothing listens: each
+connection starts an sshd in the hut on the connection itself. The
+hut's image needs openssh-server, so build on yours:
+
+```
+FROM registry.fedoraproject.org/fedora-toolbox:45
+RUN dnf -y install openssh-server && dnf clean all
+```
+
+Then print the stanza for your ssh config:
+
+```
+moathut ssh-config work                   # an IDE on this machine
+moathut ssh-config work --via me@host     # an IDE on another machine
+```
+
+and add it to `~/.ssh/config` where the IDE runs. Connect to
+`moathut-work`. Any key is accepted, since getting that far already
+took logging into the host as you. Sessions see the hut's own
+environment and its policy: a forwarded port (`-L`) connects from
+inside the hut, through the inspector, and nothing is forwarded back
+out to you. A hut made with `--no-ssh` refuses it.
+
 ## Working on a repository in a hut
 
 Whatever runs in a hut can write anything in a read-write mount, and

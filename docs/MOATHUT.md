@@ -50,7 +50,7 @@ decided at `create`: to add or drop one, make another hut `--like` it.
 moathut create NAME (--network-policy FILE | --like HUT)
                    [--image IMAGE] [--mount SRC[:DST][:ro]]...
                    [--seccomp PROFILE] [--request-filters FILE]
-                   [--autostart] [--dry-run]
+                   [--no-ssh] [--autostart] [--dry-run]
 moathut enter NAME [--root] [--preserve-fds N] [-- COMMAND...]
 moathut cp SRC... DEST
 moathut log NAME [--refused] [--json]
@@ -68,6 +68,8 @@ moathut credential ls
 moathut credential rm ID
 moathut stop NAME
 moathut rm NAME [--home]
+moathut ssh NAME
+moathut ssh-config NAME [--via HOST]
 moathut ptyxis NAME [--remove]
 moathut ls [--json]
 moathut doctor [NAME] [--json]
@@ -104,10 +106,13 @@ the git, Python, ssh client and manual pages `fedora:45` leaves out.
   `strict`, the default, `debug`, or a file, copied in.
 - `--request-filters FILE`: the inspector's request-filter document,
   copied in ("Request filters", below).
+- `--no-ssh`: `ssh` refuses the hut, and its prompt leaves the login
+  shell as the image has it (**ssh**, below).
 - `--like HUT`: it starts from another hut's policy, as edited since,
-  its image, its mounts, its seccomp profile and its request filters.
-  `--network-policy`, `--image`, `--seccomp` and `--request-filters`
-  replace its, and a `--mount` joins its,
+  its image, its mounts, its seccomp profile, its request filters and
+  whether it has ssh. `--network-policy`, `--image`, `--seccomp`,
+  `--request-filters` and `--no-ssh` replace its, and a `--mount` joins
+  its,
   replacing one at the same target. The new hut gets a home and an
   SELinux level of its own, and is not autostarted without
   `--autostart`. A mount whose source has gone since is refused, naming
@@ -217,6 +222,33 @@ retrying its connection, waits for it, and then finds no hut. A unit of
 the hut that another start brought back is stopped, and a namespace its
 holder was killed holding is let go. If a unit still runs, or the
 namespace is still held, `rm` says so and names what to run.
+
+**ssh** is an ssh client's ProxyCommand, for an IDE's remote
+development: it runs `sshd -i` in the hut as `enter` would run a
+command, on its own stdin and stdout, so nothing in the hut or on the
+host listens. sshd is configured wholly on its command line
+(`moathut/ssh.py`, `SCRIPT`), with no file in the hut: it accepts any
+key as the hut's user, since reaching it took the host's sshd and
+`enter`, as the user; it forwards nothing back out of the hut (no
+agent, X11, tunnel, or remote TCP or socket forwarding), and a `-L`
+forward connects from the hut, through its policy. Its host key is
+the hut's own, made on first use at
+`~/.config/moathut/ssh_host_ed25519` in the hut's home. A session gets
+the hut's environment, its CA and placeholder variables, less what a
+shell or program would load as code (`BASH_ENV`, `ENV`, `LD_*`,
+`NODE_OPTIONS`, `PERL5LIB`, `PYTHONSTARTUP`, `PROMPT_COMMAND`) and
+values with a newline. sshd starts the user's login shell, `/bin/sh`
+under `UserNS=keep-id`; the hut's prompt turns an interactive one into
+`bash -l` where the image has bash. The image needs openssh-server;
+without `/usr/sbin/sshd`, checked at each connection, `ssh` says so.
+A hut made `--no-ssh` is refused, and so is a terminal, which is a
+person rather than a client.
+
+**ssh-config** prints the client's stanza for the hut, `Host
+moathut-NAME`, as the user, with `moathut ssh NAME` as its
+ProxyCommand; with `--via HOST`, `ssh -T -a -x HOST moathut ssh NAME`,
+for a client on another machine. It writes nothing: add it to
+`~/.ssh/config` where the client runs.
 
 **ptyxis** writes a Ptyxis profile, `moathut NAME`, whose tabs run
 `moathut enter NAME` on the host (`default-container` `session`) and
@@ -925,6 +957,9 @@ What stays open, and is warned about:
   gssproxy and syslog. Without SELinux enforcing it connects to every
   socket in its mounts; `create` and every start of a hut with a mount
   warn of a host not enforcing (`/sys/fs/selinux/enforce`).
+- `ssh` accepts any key: whoever can run `moathut ssh` as the user can
+  already `enter`. The hut can replace its own host key, which only
+  misleads a client about a hut the workload already holds.
 - A container run by hand from the hut's image is not the hut: podman
   gives it a network of its own, without the rules. An interactive shell
   in one that mounts the hut's prompt and mark warns; one that mounts
@@ -972,7 +1007,8 @@ user's ranges in `/etc/subuid` and `/etc/subgid`; util-linux's `unshare`,
 `nsenter` and `umount`;
 systemd 256 or later (`LoadCredentialEncrypted=` in a user unit); a
 lingering user (`loginctl enable-linger`) for a hut to outlive the login
-session.
+session. For `ssh`, openssh-server in the hut's image: the one command
+that depends on what the image holds.
 
 ## Proving it
 
