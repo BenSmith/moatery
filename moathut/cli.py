@@ -62,8 +62,7 @@ def build_parser():
                         "in")
     p.add_argument("--no-ssh", dest="ssh", action="store_const",
                    const=False,
-                   help="refuse moathut ssh into it, and leave its login "
-                        "shell as the image has it")
+                   help="refuse moathut ssh into it")
     p.add_argument("--like", metavar="HUT",
                    help="start from another hut's policy, image, mounts, "
                         "seccomp profile, request filters and ssh; "

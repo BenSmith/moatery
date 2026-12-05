@@ -522,37 +522,6 @@ class TestUnits(unittest.TestCase):
             start_new_session=True)
         return done.stderr, done.stdout
 
-    def _login_shell(self, shell, interactive, ssh=True):
-        """What the prompt runs when read by `shell`, given that name as
-        $0: the bash it would exec stands in as a script that says so."""
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        bash = tmp / "bash"
-        bash.write_text('#!/bin/sh\necho "bash $*"\n')
-        bash.chmod(0o755)
-        script = tmp / "prompt.sh"
-        text = prompt(self.hut, ssh=ssh)
-        self.assertEqual(text.count("/usr/bin/bash"), 2 if ssh else 0)
-        script.write_text(text.replace("/usr/bin/bash", str(bash)))
-        return subprocess.run(
-            ["sh", *(["-i"] if interactive else []), "-c",
-             f'. "{script}"; echo stayed', shell],
-            env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True,
-            check=True, stdin=subprocess.DEVNULL,
-            start_new_session=True).stdout.strip()
-
-    def test_an_interactive_login_sh_becomes_bash(self):
-        """sshd starts the passwd shell, /bin/sh, as -sh; bash, a script
-        and a hut made --no-ssh are left as they are."""
-        for shell, interactive, ssh, want in (
-                ("-sh", True, True, "bash -l"),
-                ("/bin/sh", True, True, "bash -l"),
-                ("-sh", False, True, "stayed"),
-                ("-bash", True, True, "stayed"),
-                ("-sh", True, False, "stayed")):
-            with self.subTest(shell=shell, interactive=interactive, ssh=ssh):
-                self.assertEqual(
-                    self._login_shell(shell, interactive, ssh), want)
-
     def test_a_shell_in_the_rules_namespace_is_not_warned(self):
         """Whoever opened it: the rules are where it is, and a shell
         `podman exec --privileged` opens holds its capabilities in a user
@@ -1818,8 +1787,11 @@ class FakeHost:
                  unshare=True, broker=True, broker_state="active",
                  listeners=True, listener_state="active", dirs=None,
                  reloads=True, pod=False, pod_state="inactive", up=(),
-                 raced=False, stops=True, counted=(0, 0), resolved=None):
+                 raced=False, stops=True, counted=(0, 0), resolved=None,
+                 bash=True):
         self.calls = []
+        # Whether the image has /bin/bash.
+        self.bash = bash
         self.inputs = []
         self.state_root = state_root
         self.rules = rules
@@ -1912,6 +1884,9 @@ class FakeHost:
             ca.parent.mkdir(exist_ok=True)
             ca.write_text(HUT_CA)
             out = f"{ca}\n"
+        elif argv[:3] == ["podman", "run", "--rm"] and \
+                argv[-1] == "test -x /bin/bash":
+            code = 0 if self.bash else 1
         elif argv[:3] == ["podman", "run", "--rm"]:
             out = TRUST + "\n"
         elif "LoadState" in line:
@@ -2277,22 +2252,17 @@ class TestCommands(unittest.TestCase):
             settings, linked / "projects" / "p", root=False), target)
 
     def test_a_hut_has_ssh_unless_created_without_it(self):
-        """A hut.json from before the setting has it; --no-ssh's prompt
-        leaves the login shell alone; a hut like another keeps its,
-        unless given --no-ssh."""
+        """A hut.json from before the setting has it; a hut like another
+        keeps its, unless given --no-ssh."""
         hut, _ = self._create()
         settings = Settings.from_json(hut.settings.read_text())
         self.assertTrue(settings.ssh)
-        self.assertEqual(hut.prompt.read_text(), prompt(hut, ssh=True))
         doc = json.loads(hut.settings.read_text())
         del doc["ssh"]
         self.assertTrue(Settings.from_json(json.dumps(doc)).ssh)
         closed, _ = self._create("closed", ssh=False)
         self.assertFalse(
             Settings.from_json(closed.settings.read_text()).ssh)
-        self.assertEqual(closed.prompt.read_text(),
-                         prompt(closed, ssh=False))
-        self.assertNotEqual(prompt(closed, ssh=False), prompt(closed))
         for name, other, kwargs, want in (
                 ("twin", "agent", {}, True),
                 ("shut", "agent", {"ssh": False}, False),
@@ -2301,6 +2271,31 @@ class TestCommands(unittest.TestCase):
                 like = self._like(name, other, **kwargs)
                 self.assertEqual(
                     Settings.from_json(like.settings.read_text()).ssh, want)
+
+    def test_the_users_login_shell_is_bash_where_the_image_has_it(self):
+        """The passwd entry sshd and an IDE's terminal read, written
+        whole: podman's template would name the user by User=, its uid,
+        and sshd would know no such user. Without bash, without USER,
+        and in a hut.json from before the setting, podman's own entry."""
+        self.env["USER"] = "ben"
+        hut, _ = self._create()
+        want = f"ben:*:1000:1000::{self.home}:/bin/bash"
+        self.assertEqual(
+            Settings.from_json(hut.settings.read_text()).passwd, want)
+        self.assertEqual(
+            _keys(hut.container_file.read_text(), "PodmanArgs"),
+            [f"--passwd-entry={want}"])
+        bare, _ = self._create("bare", host=FakeHost(self.home, bash=False))
+        del self.env["USER"]
+        nameless, _ = self._create("nameless")
+        for other in (bare, nameless):
+            self.assertIsNone(
+                Settings.from_json(other.settings.read_text()).passwd)
+            self.assertNotIn("passwd-entry",
+                             other.container_file.read_text())
+        doc = json.loads(hut.settings.read_text())
+        del doc["passwd"]
+        self.assertIsNone(Settings.from_json(json.dumps(doc)).passwd)
 
     def test_the_command_line_hands_no_ssh_on(self):
         from moathut import cli
@@ -4416,7 +4411,8 @@ with mock.patch.object(cli, "unit_netns", held):
                          {hut.netns_file, hut.pod_file, hut.container_file})
         self.assertIn(["podman", "image", "exists", "img"], host.calls)
         self.assertFalse([c for c in host.calls if "moat-mint-ca" in
-                          " ".join(c) or c[:3] == ["podman", "run", "--rm"]])
+                          " ".join(c) or c[:3] == ["podman", "run", "--rm"]
+                          and c[-1] != "test -x /bin/bash"])
         self.assertEqual(hut.prompt.read_text(), prompt(hut, False))
 
     def test_the_namespace_of_a_hut_with_no_network_policy_has_no_rules(

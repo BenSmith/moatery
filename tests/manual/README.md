@@ -756,10 +756,13 @@ python3 tests/manual/ssh_rig.py                       # every row green
 python3 tests/manual/ssh_rig.py --any-key-unset       # session red
 python3 tests/manual/ssh_rig.py --tcp-forwarding      # outward's -R red
 python3 tests/manual/ssh_rig.py --no-ssh-unchecked    # refused red
+python3 tests/manual/ssh_rig.py --sh-passwd           # login, terminal red
 ```
 
-Each break flag patches `moathut.ssh` by a sitecustomize the wrapper
-puts on `PYTHONPATH`, so only the client's `moathut ssh` runs it. The
+Each break flag patches moathut by a sitecustomize the wrapper puts
+on `PYTHONPATH`; every moathut the rig runs is the wrapper. The terminal
+row starts the user's passwd shell as `SHELL -i`, as an IDE's backend
+starts its terminal, and reads its `$0` and prompt. The
 outward rows each have a control: the same client with no forward
 connects. The forward rows' control is the allowed host answering
 through the same `-L`; the blocked host's 403 is the inspector's, and

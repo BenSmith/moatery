@@ -99,6 +99,10 @@ class Settings(NamedTuple):
     filtered: bool = False
     # False for `create --no-ssh`: `moathut ssh` refuses it.
     ssh: bool = True
+    # The user's passwd entry, with bash as the login shell sshd and an
+    # IDE's terminal start, where the image had it at `create`; None,
+    # podman's own, whose shell is /bin/sh.
+    passwd: str | None = None
 
     def to_json(self):
         doc = self._asdict()
@@ -289,6 +293,9 @@ def container_unit(hut, settings, broker):
              for i in range(0, len(DROPPED), 5)]
     if settings.level is not None:
         lines.append(f"SecurityLabelLevel={settings.level}")
+    if settings.passwd is not None:
+        # Whole: podman's template would name the user by User=, its uid.
+        lines.append(f"PodmanArgs=--passwd-entry={_value(settings.passwd)}")
     lines += [f"Volume={_value(v)}" for v in volumes]
     lines += [f"Environment={_quoted(f'{v}={settings.trust_path}')}"
               for v in (CA_VARIABLES if settings.inspected else ())]
@@ -500,21 +507,8 @@ OnUnitActiveSec=10min
 """
 
 
-# sshd starts the user's login shell from the image's passwd, /bin/sh in
-# most; an interactive one becomes bash, as `moathut enter` starts.
-_SSH_LOGIN = """\
-case $- in
-*i*)
-    case ${0##*/} in
-    sh|-sh) [ -x /usr/bin/bash ] && exec /usr/bin/bash -l ;;
-    esac ;;
-esac
-"""
-
-
-def prompt(hut, inspected=True, ssh=True):
-    """Read by every shell in the hut. With `ssh`, an interactive login
-    /bin/sh, as sshd starts, becomes bash. In a hut with a network policy, an
+def prompt(hut, inspected=True):
+    """Read by every shell in the hut. In a hut with a network policy, an
     interactive one in another namespace than the rules were loaded
     into, as a container started from the hut's files by hand is, says
     the moat does not cover it. Then bash's prompt, the hut's name
@@ -553,7 +547,7 @@ case $- in
     fi ;;
 esac
 """, ""
-    return (_SSH_LOGIN if ssh else "") + head + f"""\
+    return head + f"""\
 if [ -n "${{BASH_VERSION:-}}" ] && [ -n "${{PS1:-}}" ]; then
     case $PS1 in
     *'⬢ {name}'*) ;;

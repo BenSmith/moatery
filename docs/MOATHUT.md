@@ -106,8 +106,7 @@ the git, Python, ssh client and manual pages `fedora:45` leaves out.
   `strict`, the default, `debug`, or a file, copied in.
 - `--request-filters FILE`: the inspector's request-filter document,
   copied in ("Request filters", below).
-- `--no-ssh`: `ssh` refuses the hut, and its prompt leaves the login
-  shell as the image has it (**ssh**, below).
+- `--no-ssh`: `ssh` refuses the hut (**ssh**, below).
 - `--like HUT`: it starts from another hut's policy, as edited since,
   its image, its mounts, its seccomp profile, its request filters and
   whether it has ssh. `--network-policy`, `--image`, `--seccomp`,
@@ -237,9 +236,9 @@ the hut's own, made on first use at
 the hut's environment, its CA and placeholder variables, less what a
 shell or program would load as code (`BASH_ENV`, `ENV`, `LD_*`,
 `NODE_OPTIONS`, `PERL5LIB`, `PYTHONSTARTUP`, `PROMPT_COMMAND`) and
-values with a newline. sshd starts the user's login shell, `/bin/sh`
-under `UserNS=keep-id`; the hut's prompt turns an interactive one into
-`bash -l` where the image has bash. The image needs openssh-server;
+values with a newline. sshd starts the user's login shell, and so does
+an IDE's terminal, which its backend starts itself: bash, where the
+image has it (below). The image needs openssh-server;
 without `/usr/sbin/sshd`, checked at each connection, `ssh` says so.
 A hut made `--no-ssh` is refused, and so is a terminal, which is a
 person rather than a client.
@@ -722,7 +721,13 @@ units differ from the example's in these ways:
   user to the same name and uid inside. The user's own home directory
   is never mounted. The workload's working directory is that path too:
   podman writes the passwd entry of a user keep-id brings in with the
-  working directory as its home, and `HOME` from it.
+  working directory as its home, and `HOME` from it. Its login shell is
+  podman's `/bin/sh` unless the image had `/bin/bash` at `create`, which
+  `create` runs the image to find: then `create` writes the whole entry,
+  `$USER`, the uid and gid, the home and `/bin/bash`, into `hut.json`,
+  and the workload's `PodmanArgs=--passwd-entry=` gives it, so sshd and
+  an IDE's terminal start bash. podman's own template would name the
+  user by `User=`, which is the uid.
 - Each hut has an SELinux level of its own, two categories no other hut
   has, drawn at `create` and kept in `hut.json`. Its pod and its
   workload run at it (the pod's `--security-opt label=level:`, the

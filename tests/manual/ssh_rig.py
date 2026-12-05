@@ -8,7 +8,7 @@ ordinary user, from a checkout:
 
     python3 tests/manual/ssh_rig.py [--keep] [--any-key-unset]
                                     [--tcp-forwarding]
-                                    [--no-ssh-unchecked]
+                                    [--no-ssh-unchecked] [--sh-passwd]
 
 The tool is the checkout's bin/moathut running the checkout's
 programs, or, with MOATERY_LIBEXEC=/usr/libexec/moatery, the installed
@@ -20,6 +20,9 @@ THE ROWS
 
   session   the stanza's client gets a shell as the hut's user, with the
             hut's SSL_CERT_FILE; an interactive login is bash.
+  terminal  the user's passwd shell, started interactive and not as a
+            login, as an IDE's backend starts its terminal, is bash and
+            shows the hut's mark.
   outward   -R, a TCP port and a unix socket, fails to forward; -A gives
             the session no agent socket; each with a control that the
             same connection without the flag works.
@@ -40,6 +43,11 @@ Break flags, each of which must turn its rows red:
   --tcp-forwarding    AllowTcpForwarding yes: outward's -R red.
   --no-ssh-unchecked  moathut ssh does not check the setting: refused
                       red.
+  --sh-passwd         create keeps podman's /bin/sh as the login shell:
+                      session's login row and terminal red.
+
+Every moathut the rig runs, the stanza's included, is a wrapper that
+puts the break's sitecustomize on PYTHONPATH.
 """
 
 import argparse
@@ -94,13 +102,18 @@ ssh.SCRIPT = ssh.SCRIPT.replace("AllowTcpForwarding=local",
 from moathut import ssh, lifecycle
 ssh._ssh_hut = lifecycle.existing
 """,
+    "sh_passwd": """
+from moathut import lifecycle
+lifecycle._has_bash = lambda image, runner: False
+""",
 }
 
 
 def hut(*args, timeout=180, **kw):
+    """moathut by the wrapper, with nothing on its stdin unless given."""
     kw.setdefault("stdin", subprocess.DEVNULL)
-    return run([*TOOL, *args], check=False, env=TOOL_ENV, timeout=timeout,
-               **kw)
+    return run([str(STATE / "bin" / "moathut"), *args], check=False,
+               env=CLIENT_ENV, timeout=timeout, **kw)
 
 
 def client(*args, command="true", timeout=60, **kw):
@@ -257,6 +270,22 @@ def session_rows():
         f"rc={login.returncode} {said[-1:] or login.stdout[-160:]!r}")
 
 
+def terminal_rows():
+    say("terminal")
+    # What JetBrains' ijent does: the passwd entry's shell, as `SHELL -i`.
+    got = hut("enter", HUT, "--", "sh", "-c",
+              'exec "$(getent passwd "$(id -u)" | cut -d: -f7)" -i',
+              stdin=None,
+              input='printf "S=%s|%s\\n" "$0" "$PS1"; exit\n')
+    said = [ln for ln in got.stdout.splitlines() if ln.startswith("S=")]
+    shell, _, ps1 = (said[-1][2:] if said else "").partition("|")
+    row("terminal: the passwd shell, interactive and not a login, is bash "
+        "with the hut's mark",
+        shell.endswith("bash") and f"\u2b22 {HUT}" in ps1,
+        f"rc={got.returncode} shell {shell!r}, prompt {ps1[:60]!r}; "
+        f"{got.stderr.strip()[-120:]}")
+
+
 def outward_rows():
     say("outward")
     control = client("-o", "ExitOnForwardFailure=yes")
@@ -370,6 +399,7 @@ def main():
         CLIENT_ENV.pop("SSH_AUTH_SOCK", None)
         create()
         session_rows()
+        terminal_rows()
         outward_rows()
         forward_rows()
         refused_rows()
