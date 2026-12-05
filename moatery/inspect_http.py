@@ -488,6 +488,11 @@ def _relay_response(insp, up, client, conn, req, where="", rec=None):
             status = int(fields[1])
             if rec is not None:
                 rec.set(status=status)
+            if status == 101 and not req.upgrade:
+                raise RequestUnreadable(
+                    "the upstream switched protocols on a request that "
+                    "offered no upgrade, and what follows a 101 is never "
+                    "read")
             framing = response_framing(status, req.method, headers)
         except RequestUnreadable as exc:
             raise _HeadRefused(str(exc)) from None

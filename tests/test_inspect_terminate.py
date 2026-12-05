@@ -1028,6 +1028,28 @@ class TestUpgradesAreRelayedAfterThePolicyCheck(TerminationCase):
         self.assertIn(b"\x81\x03xyz", b"".join(origin.requests),
                       "the guest's pipelined frame must reach the origin")
 
+    def test_a_101_to_a_request_that_offered_none_is_refused(self):
+        """Past a 101 no request is read, so an origin that switches
+        protocols unasked would end the per-request check on the
+        connection. Nothing of its answer reaches the guest, which is told
+        502."""
+        mod = _mod()
+        origin = _Origin(
+            self.origin_pem,
+            response=b"HTTP/1.1 101 Switching Protocols\r\n"
+                     b"Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+                     b"\x81\x03abc")
+        self.addCleanup(origin.close)
+        listener, out = self._listener(mod, origin)
+        response, _error = self._exchange(
+            listener, origin,
+            request=b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        self.assertIn(b"502 Bad Gateway", response)
+        self.assertNotIn(b"101", response)
+        self.assertNotIn(b"\x81\x03abc", response)
+        self.assertIn("offered no upgrade", out.getvalue())
+        self.assertNotIn("policy no longer applies", out.getvalue())
+
     def test_an_h2c_upgrade_is_not_carried(self):
         """HTTP/2 is the one upgrade that would cost the per-request check.
 
