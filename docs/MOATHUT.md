@@ -575,10 +575,10 @@ filesystem does not, and neither does a `dnf install`.
 
 ## What the image needs
 
-Fedora and Debian images, slim ones too, have all of it but sshd and
-sudo. An image with no shell, such as a distroless one, can't be a hut.
-What persists has to be in the image (above), so build sshd and sudo
-into it.
+The usual distributions' images, slim ones too, have all of it but
+sshd and sudo (below). An image with no shell, such as a distroless
+one, can't be a hut. What persists has to be in the image (above), so
+build sshd and sudo into it.
 
 - Every hut: `/bin/sh` and `sleep`, the workload's process.
 - An inspected hut: a system trust store at one of `TRUST_PATHS` in
@@ -591,6 +591,22 @@ into it.
   password. `enter --root` works without it.
 - openssh-server (`/usr/sbin/sshd`), `ssh-keygen` and `/usr/bin/echo`,
   for `ssh`.
+
+What each image lacks, and the packages that add it:
+
+| image | packages |
+|---|---|
+| `fedora-toolbox` | `openssh-server` |
+| Debian, Ubuntu | `openssh-server sudo` |
+| Arch | `openssh sudo` |
+| openSUSE Tumbleweed | `openssh-server sudo` |
+| Alpine | `openssh-server openssh-keygen sudo`, and `bash` |
+
+- openSUSE's sudo asks for root's password; the user's entry in
+  `/etc/sudoers.d` doesn't.
+- Alpine has no `/usr/bin/echo`, even with coreutils, so `ssh` to an
+  Alpine hut fails. Its packages come from `cdn.alpinelinux.org`.
+- Clear Linux's trust store is none of `TRUST_PATHS`.
 
 ## Credentials
 
