@@ -217,6 +217,10 @@ environment and its policy: a forwarded port (`-L`) connects from
 inside the hut, through the inspector, and nothing is forwarded back
 out to you. A hut made with `--no-ssh` refuses it.
 
+Your shell in the hut is bash, prompt and all, in the IDE's terminal as
+over ssh, as long as the image had bash when the hut was created. If
+the image had none, you get `/bin/sh`; add bash and make the hut again.
+
 ## Working on a repository in a hut
 
 Whatever runs in a hut can write anything in a read-write mount, and

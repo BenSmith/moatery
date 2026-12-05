@@ -627,6 +627,7 @@ For hut NAME, credential ID:
 | CA, certificates, status files, the namespace's name | `~/.local/state/moatery/hut/NAME/` |
 | record | `~/.local/state/log/moatery/hut/NAME/requests.log`, and `.1` to `.4.gz` |
 | the hut's home | `~/.local/share/moatery/hut/NAME/home/` |
+| its ssh host key, made by `ssh` | the home's `.config/moathut/ssh_host_ed25519` |
 | namespace | `~/.config/systemd/user/moathut-NAME-netns.service` |
 | the namespace, held | `$XDG_RUNTIME_DIR/moathut-netns/NAME` |
 | pod, workload | `~/.config/containers/systemd/moathut-NAME.{pod,container}` |
@@ -1078,6 +1079,14 @@ line ([tests/manual/README.md](../tests/manual/README.md)):
 - a hut made `--network-policy none` has no table in its namespace, and
   reaches a port on the host's address that the rig's hut, beside it,
   is dropped on.
+
+Another, `tests/manual/ssh_rig.py`, proves `ssh` and `ssh-config`: a
+client with a key the hut has never seen gets a shell as the hut's
+user, with its CA variables, by the stanza `ssh-config` prints; the
+user's passwd shell, started as an IDE's backend starts it, is bash
+with the hut's prompt; `-R` and `-A` give nothing back out; a `-L`
+forward is decided by the hut's policy and recorded; a `--no-ssh` hut
+and an image without sshd are refused; and no AVC is logged.
 
 Unit tests hold the generated units' dependencies to the chain above,
 each one broken on purpose once, and the refusals.

@@ -164,8 +164,8 @@ keeps, and how a release is made.
 
 Each placement, and moathut, has a rig that runs it end to end on a
 real host: `tests/manual/host_rig.py`, `netns_rig.py`,
-`sidecar_rig.py`, `vm_rig.py`, `vm_placement_rig.py` and `hut_rig.py`
-([tests/manual/README.md](tests/manual/README.md)); each run's result
+`sidecar_rig.py`, `vm_rig.py`, `vm_placement_rig.py`, `hut_rig.py` and
+`ssh_rig.py` ([tests/manual/README.md](tests/manual/README.md)); each run's result
 is in the commit message of the change it proved.
 
 ## Licence
