@@ -50,7 +50,7 @@ exec /usr/sbin/sshd -i -f /dev/null -h "$key" \
     -o PidFile=none \
     -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
     -o AuthorizedKeysFile=none \
-    -o "AuthorizedKeysCommand /usr/bin/echo %t %k" \
+    -o "AuthorizedKeysCommand /bin/echo %t %k" \
     -o "AuthorizedKeysCommandUser $(id -un)" \
     -o AllowAgentForwarding=no -o AllowTcpForwarding=local \
     -o AllowStreamLocalForwarding=local \

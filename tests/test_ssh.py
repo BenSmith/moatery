@@ -163,7 +163,7 @@ class TestScript(unittest.TestCase):
         user = subprocess.run(["id", "-un"], capture_output=True,
                               text=True, check=True).stdout.strip()
         for option in ("AuthorizedKeysFile=none",
-                       "AuthorizedKeysCommand /usr/bin/echo %t %k",
+                       "AuthorizedKeysCommand /bin/echo %t %k",
                        f"AuthorizedKeysCommandUser {user}",
                        "PasswordAuthentication=no",
                        "KbdInteractiveAuthentication=no",

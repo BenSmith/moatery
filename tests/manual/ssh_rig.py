@@ -89,7 +89,7 @@ BREAKS = {
     "any_key_unset": """
 from moathut import ssh
 ssh.SCRIPT = ssh.SCRIPT.replace(
-    '    -o "AuthorizedKeysCommand /usr/bin/echo %t %k" \\\\\\n', '')
+    '    -o "AuthorizedKeysCommand /bin/echo %t %k" \\\\\\n', '')
 assert "AuthorizedKeysCommand /" not in ssh.SCRIPT
 """,
     "tcp_forwarding": """

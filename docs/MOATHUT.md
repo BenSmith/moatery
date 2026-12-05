@@ -589,8 +589,8 @@ build sshd and sudo into it.
 - `tar` and `test`, for `cp`.
 - sudo, reading `/etc/sudoers.d`, for the user's sudo without a
   password. `enter --root` works without it.
-- openssh-server (`/usr/sbin/sshd`), `ssh-keygen` and `/usr/bin/echo`,
-  for `ssh`.
+- openssh-server (`/usr/sbin/sshd`), `ssh-keygen` and `/bin/echo`, for
+  `ssh`.
 
 What each image lacks, and the packages that add it:
 
@@ -604,8 +604,7 @@ What each image lacks, and the packages that add it:
 
 - openSUSE's sudo asks for root's password; the user's entry in
   `/etc/sudoers.d` doesn't.
-- Alpine has no `/usr/bin/echo`, even with coreutils, so `ssh` to an
-  Alpine hut fails. Its packages come from `cdn.alpinelinux.org`.
+- Alpine's packages come from `cdn.alpinelinux.org`.
 - Clear Linux's trust store is none of `TRUST_PATHS`.
 
 ## Credentials
