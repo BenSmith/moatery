@@ -197,6 +197,8 @@ class TestScript(unittest.TestCase):
 
 @unittest.skipUnless(os.access(SSHD, os.X_OK) and shutil.which("ssh"),
                      "no sshd and ssh client")
+@unittest.skipIf(os.geteuid() == 0, "sshd as root changes user and SELinux "
+                 "context; the hut runs it as the hut's user")
 class TestRealSshd(unittest.TestCase):
     """A real client and sshd over the script, as the hut would run it
     for a ProxyCommand, read from a file: the client expands `%` in a
