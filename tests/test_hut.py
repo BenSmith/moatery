@@ -1790,7 +1790,7 @@ class FakeHost:
                  raced=False, stops=True, counted=(0, 0), resolved=None,
                  bash=True, sshd=True):
         self.calls = []
-        # Whether the image has /bin/bash, and /usr/sbin/sshd.
+        # Whether the image has /bin/bash and /usr/sbin/sshd.
         self.bash = bash
         self.sshd = sshd
         self.inputs = []
@@ -2277,8 +2277,8 @@ class TestCommands(unittest.TestCase):
                     Settings.from_json(like.settings.read_text()).ssh, want)
 
     def test_an_image_without_sshd_is_warned_of_unless_no_ssh(self):
-        """moathut ssh runs the image's sshd and fails without it, so
-        create says so then; a hut refusing ssh has no use for one."""
+        """moathut ssh fails without the image's sshd, so create warns;
+        a hut made --no-ssh isn't checked."""
         for name, host, kwargs, warned in (
                 ("bare", FakeHost(self.home, sshd=False), {}, True),
                 ("closed", FakeHost(self.home, sshd=False),

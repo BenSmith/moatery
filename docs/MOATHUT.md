@@ -243,8 +243,8 @@ hut or on the host.
   `LD_*`, `NODE_OPTIONS`, `PERL5LIB`, `PYTHONSTARTUP`,
   `PROMPT_COMMAND`) and values with a newline.
 - The login shell is bash if the image had it at `create` (below).
-- The image needs openssh-server. Without `/usr/sbin/sshd`, `create`
-  warns, unless `--no-ssh`, and `ssh` says so.
+- The image needs openssh-server: without `/usr/sbin/sshd`, `create`
+  warns, unless `--no-ssh`, and `ssh` fails saying so.
 - It refuses a hut made `--no-ssh`, and a terminal: a person, not an
   ssh client.
 
@@ -575,37 +575,34 @@ filesystem does not, and neither does a `dnf install`.
 
 ## What the image needs
 
-The usual distributions' images, slim ones too, have all of it but
-sshd and sudo (below). An image with no shell, such as a distroless
-one, can't be a hut. What persists has to be in the image (above), so
-build sshd and sudo into it.
+An image with no shell, such as a distroless one, can't be a hut. The
+usual distributions' images, slim ones too, have all of the below but
+sshd and sudo; build those in, since an install in a running hut is
+gone at its next start (above).
 
-- Every hut: `/bin/sh` and `sleep`, the workload's process.
-- An inspected hut: a system trust store at one of `TRUST_PATHS` in
+- Every hut: `/bin/sh`, and `sleep`, the workload's process.
+- An inspected hut: a trust store at one of `TRUST_PATHS` in
   `moathut/lifecycle.py`, or `create` refuses the image.
-- bash, as the login shell. Without it, `/bin/sh`.
-- `getent`, `cut` and `id`, for `enter` to find the login shell.
-  Without them, `/bin/sh -l`.
+- `bash`, the login shell; without it, `/bin/sh`.
+- `getent`, `cut` and `id`, for `enter` to find the login shell;
+  without them, `/bin/sh -l`.
 - `tar` and `test`, for `cp`.
-- sudo, reading `/etc/sudoers.d`, for the user's sudo without a
-  password. `enter --root` works without it.
-- openssh-server (`/usr/sbin/sshd`), `ssh-keygen` and `/bin/echo`, for
-  `ssh`.
+- `sudo`, reading `/etc/sudoers.d`, for the user's sudo without a
+  password; `enter --root` needs none.
+- `/usr/sbin/sshd`, `ssh-keygen` and `/bin/echo`, for `ssh`.
 
-What each image lacks, and the packages that add it:
-
-| image | packages |
+| image | lacks, by package |
 |---|---|
 | `fedora-toolbox` | `openssh-server` |
 | Debian, Ubuntu | `openssh-server sudo` |
 | Arch | `openssh sudo` |
 | openSUSE Tumbleweed | `openssh-server sudo` |
-| Alpine | `openssh-server openssh-keygen sudo`, and `bash` |
+| Alpine | `openssh-server openssh-keygen sudo bash` |
 
-- openSUSE's sudo asks for root's password; the user's entry in
-  `/etc/sudoers.d` doesn't.
-- Alpine's packages come from `cdn.alpinelinux.org`.
-- Clear Linux's trust store is none of `TRUST_PATHS`.
+- openSUSE's sudoers asks for root's password; the user's entry in
+  `/etc/sudoers.d` asks for none.
+- Alpine's `apk` needs `cdn.alpinelinux.org` allowed.
+- Clear Linux's trust store is at none of `TRUST_PATHS`.
 
 ## Credentials
 
