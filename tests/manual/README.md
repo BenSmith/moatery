@@ -743,13 +743,13 @@ must go red.
 
 ## ssh_rig.py — an ssh client into a hut through moathut ssh
 
-`docs/MOATHUT.md`, **ssh** and **ssh-config**: a client with a key the
-hut has never seen connects by the stanza `ssh-config` prints, the
-stanza's `moathut` a wrapper the rig puts on the client's PATH. The hut's
-image is the toolbox image with openssh-server added, built for the run;
-a hut on `fedora:45`, which has no sshd, and one made `--no-ssh` are the
-refusals. The policy allows `example.com` and nothing else; the forward
-rows reach it and `example.net` over the host's own network.
+`docs/MOATHUT.md`, **ssh** and **ssh-config**. A client with a new key
+connects through the entry `ssh-config` prints. The rig puts a
+`moathut` wrapper first on the client's PATH. The hut's image is the
+toolbox image plus openssh-server, built for the run. The refusals are
+a hut made `--no-ssh` and a hut on `fedora:45`, which has no sshd. The
+policy allows `example.com` only; the forward rows try it and
+`example.net` over the host's network.
 
 ```bash
 python3 tests/manual/ssh_rig.py                       # every row green
@@ -759,11 +759,13 @@ python3 tests/manual/ssh_rig.py --no-ssh-unchecked    # refused red
 python3 tests/manual/ssh_rig.py --sh-passwd           # login, terminal red
 ```
 
-Each break flag patches moathut by a sitecustomize the wrapper puts
-on `PYTHONPATH`; every moathut the rig runs is the wrapper. The terminal
-row starts the user's passwd shell as `SHELL -i`, as an IDE's backend
-starts its terminal, and reads its `$0` and prompt. The
-outward rows each have a control: the same client with no forward
-connects. The forward rows' control is the allowed host answering
-through the same `-L`; the blocked host's 403 is the inspector's, and
-its record says so.
+Every moathut the rig runs is the wrapper, and each break flag patches
+moathut through a sitecustomize the wrapper puts on `PYTHONPATH`.
+
+- The terminal row starts the user's login shell as `SHELL -i`, as an
+  IDE starts its terminal, and reads `$0` and the prompt.
+- Each outward row has a control: the same client, with no forward,
+  connects.
+- The forward rows' control is the allowed host answering through the
+  same `-L`. The blocked host's 403 comes from the inspector, and its
+  record says so.

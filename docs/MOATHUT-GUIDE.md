@@ -193,33 +193,35 @@ or through a directory only you write, like `~/Downloads`.
 
 ## Connecting an IDE
 
-An IDE's remote development (JetBrains Gateway, VS Code Remote-SSH)
-reaches a hut over ssh, through `moathut ssh`. Nothing listens: each
-connection starts an sshd in the hut on the connection itself. The
-hut's image needs openssh-server, so build on yours:
+An IDE's remote development (JetBrains, VS Code Remote-SSH) reaches a
+hut over ssh, through `moathut ssh`. Nothing listens: each connection
+starts its own sshd in the hut.
+
+The hut's image needs openssh-server. Build on yours:
 
 ```
 FROM registry.fedoraproject.org/fedora-toolbox:45
 RUN dnf -y install openssh-server && dnf clean all
 ```
 
-Then print the stanza for your ssh config:
+Print the entry for your ssh config:
 
 ```
 moathut ssh-config work                   # an IDE on this machine
 moathut ssh-config work --via me@host     # an IDE on another machine
 ```
 
-and add it to `~/.ssh/config` where the IDE runs. Connect to
-`moathut-work`. Any key is accepted, since getting that far already
-took logging into the host as you. Sessions see the hut's own
-environment and its policy: a forwarded port (`-L`) connects from
-inside the hut, through the inspector, and nothing is forwarded back
-out to you. A hut made with `--no-ssh` refuses it.
+Add it to `~/.ssh/config` where the IDE runs, and connect to
+`moathut-work`.
 
-Your shell in the hut is bash, prompt and all, in the IDE's terminal as
-over ssh, as long as the image had bash when the hut was created. If
-the image had none, you get `/bin/sh`; add bash and make the hut again.
+- Any key works: you already logged in to the host to get there.
+- Sessions get the hut's environment and its policy. A forwarded port
+  (`-L`) connects from inside the hut, through the inspector. Nothing
+  is forwarded back to you.
+- The shell, in the IDE's terminal too, is bash with the hut's prompt,
+  if the image had bash when you made the hut. If not, you get
+  `/bin/sh`: add bash to the image and make the hut again.
+- A hut made with `--no-ssh` refuses ssh.
 
 ## Working on a repository in a hut
 

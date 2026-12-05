@@ -222,31 +222,32 @@ the hut that another start brought back is stopped, and a namespace its
 holder was killed holding is let go. If a unit still runs, or the
 namespace is still held, `rm` says so and names what to run.
 
-**ssh** is an ssh client's ProxyCommand, for an IDE's remote
-development: it runs `sshd -i` in the hut as `enter` would run a
-command, on its own stdin and stdout, so nothing in the hut or on the
-host listens. sshd is configured wholly on its command line
-(`moathut/ssh.py`, `SCRIPT`), with no file in the hut: it accepts any
-key as the hut's user, since reaching it took the host's sshd and
-`enter`, as the user; it forwards nothing back out of the hut (no
-agent, X11, tunnel, or remote TCP or socket forwarding), and a `-L`
-forward connects from the hut, through its policy. Its host key is
-the hut's own, made on first use at
-`~/.config/moathut/ssh_host_ed25519` in the hut's home. A session gets
-the hut's environment, its CA and placeholder variables, less what a
-shell or program would load as code (`BASH_ENV`, `ENV`, `LD_*`,
-`NODE_OPTIONS`, `PERL5LIB`, `PYTHONSTARTUP`, `PROMPT_COMMAND`) and
-values with a newline. sshd starts the user's login shell, and so does
-an IDE's terminal, which its backend starts itself: bash, where the
-image has it (below). The image needs openssh-server;
-without `/usr/sbin/sshd`, checked at each connection, `ssh` says so.
-A hut made `--no-ssh` is refused, and so is a terminal, which is a
-person rather than a client.
+**ssh** is the ProxyCommand an ssh client uses to reach the hut, for
+an IDE's remote development. It runs `sshd -i` in the hut, as `enter`
+runs a command, on its own stdin and stdout. Nothing listens, in the
+hut or on the host.
 
-**ssh-config** prints the client's stanza for the hut, `Host
-moathut-NAME`, as the user, with `moathut ssh NAME` as its
-ProxyCommand; with `--via HOST`, `ssh -T -a -x HOST moathut ssh NAME`,
-for a client on another machine. It writes nothing: add it to
+- sshd's settings are all on its command line (`moathut/ssh.py`,
+  `SCRIPT`); no file in the hut sets them.
+- It accepts any key, as the hut's user. Getting this far already took
+  the host's sshd and `enter`.
+- Nothing is forwarded out of the hut: no agent, X11, tunnel or `-R`.
+  A `-L` forward connects from inside the hut, through its policy.
+- The host key is the hut's own, made on first use.
+- A session gets the hut's environment (its CA and placeholder
+  variables), less variables that load code (`BASH_ENV`, `ENV`,
+  `LD_*`, `NODE_OPTIONS`, `PERL5LIB`, `PYTHONSTARTUP`,
+  `PROMPT_COMMAND`) and values with a newline.
+- The login shell is bash if the image had it at `create` (below).
+- The image needs openssh-server. Without `/usr/sbin/sshd`, `ssh` says
+  so.
+- It refuses a hut made `--no-ssh`, and a terminal: a person, not an
+  ssh client.
+
+**ssh-config** prints the ssh client's entry for the hut: `Host
+moathut-NAME`, as you, with `moathut ssh NAME` as the ProxyCommand.
+With `--via HOST`, the ProxyCommand is `ssh -T -a -x HOST moathut ssh
+NAME`, for a client on another machine. It writes nothing: add it to
 `~/.ssh/config` where the client runs.
 
 **ptyxis** writes a Ptyxis profile, `moathut NAME`, whose tabs run
@@ -722,13 +723,12 @@ units differ from the example's in these ways:
   user to the same name and uid inside. The user's own home directory
   is never mounted. The workload's working directory is that path too:
   podman writes the passwd entry of a user keep-id brings in with the
-  working directory as its home, and `HOME` from it. Its login shell is
-  podman's `/bin/sh` unless the image had `/bin/bash` at `create`, which
-  `create` runs the image to find: then `create` writes the whole entry,
-  `$USER`, the uid and gid, the home and `/bin/bash`, into `hut.json`,
-  and the workload's `PodmanArgs=--passwd-entry=` gives it, so sshd and
-  an IDE's terminal start bash. podman's own template would name the
-  user by `User=`, which is the uid.
+  working directory as its home, and `HOME` from it. If the image has
+  `/bin/bash` at `create`, the entry's login shell is bash, not podman's
+  `/bin/sh`, so sshd and an IDE's terminal start bash. `create` writes
+  the whole entry into `hut.json` (`$USER`, uid, gid, home, shell), and
+  the workload's `PodmanArgs=--passwd-entry=` passes it on. podman's own
+  template would name the user after `User=`, the uid.
 - Each hut has an SELinux level of its own, two categories no other hut
   has, drawn at `create` and kept in `hut.json`. Its pod and its
   workload run at it (the pod's `--security-opt label=level:`, the
@@ -963,9 +963,9 @@ What stays open, and is warned about:
   gssproxy and syslog. Without SELinux enforcing it connects to every
   socket in its mounts; `create` and every start of a hut with a mount
   warn of a host not enforcing (`/sys/fs/selinux/enforce`).
-- `ssh` accepts any key: whoever can run `moathut ssh` as the user can
-  already `enter`. The hut can replace its own host key, which only
-  misleads a client about a hut the workload already holds.
+- `ssh` accepts any key: anyone who can run `moathut ssh` as the user
+  can already `enter`. The workload can replace the hut's host key,
+  which only fools a client about a hut the workload already holds.
 - A container run by hand from the hut's image is not the hut: podman
   gives it a network of its own, without the rules. An interactive shell
   in one that mounts the hut's prompt and mark warns; one that mounts
@@ -1013,8 +1013,8 @@ user's ranges in `/etc/subuid` and `/etc/subgid`; util-linux's `unshare`,
 `nsenter` and `umount`;
 systemd 256 or later (`LoadCredentialEncrypted=` in a user unit); a
 lingering user (`loginctl enable-linger`) for a hut to outlive the login
-session. For `ssh`, openssh-server in the hut's image: the one command
-that depends on what the image holds.
+session. `ssh` also needs openssh-server in the hut's image; it is the only
+command that depends on the image.
 
 ## Proving it
 
@@ -1080,13 +1080,16 @@ line ([tests/manual/README.md](../tests/manual/README.md)):
   reaches a port on the host's address that the rig's hut, beside it,
   is dropped on.
 
-Another, `tests/manual/ssh_rig.py`, proves `ssh` and `ssh-config`: a
-client with a key the hut has never seen gets a shell as the hut's
-user, with its CA variables, by the stanza `ssh-config` prints; the
-user's passwd shell, started as an IDE's backend starts it, is bash
-with the hut's prompt; `-R` and `-A` give nothing back out; a `-L`
-forward is decided by the hut's policy and recorded; a `--no-ssh` hut
-and an image without sshd are refused; and no AVC is logged.
+`tests/manual/ssh_rig.py` proves `ssh` and `ssh-config`:
+
+- a new key gets a shell as the hut's user, with its CA variables,
+  through the entry `ssh-config` prints;
+- the login shell, started as an IDE starts its terminal, is bash with
+  the hut's prompt;
+- `-R` and `-A` give nothing back out;
+- a `-L` forward goes through the hut's policy, and is recorded;
+- a `--no-ssh` hut and an image without sshd are refused;
+- no AVC is logged.
 
 Unit tests hold the generated units' dependencies to the chain above,
 each one broken on purpose once, and the refusals.
