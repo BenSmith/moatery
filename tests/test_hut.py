@@ -2746,8 +2746,8 @@ import signal
 from unittest import mock
 from moathut import cli
 def held(name, *, dirs):
-    print("held", flush=True)
     try:
+        print("held", flush=True)
         signal.pause()
     finally:
         signal.raise_signal(signal.SIGTERM)
