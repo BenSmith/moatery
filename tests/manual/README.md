@@ -740,3 +740,27 @@ fingerprint; only the fingerprint goes into the hut.
 scan look for it, so the last row must go red. `--probe-permitted`
 sends the refusal probes to a route the policy permits, so their rows
 must go red.
+
+## ssh_rig.py — an ssh client into a hut through moathut ssh
+
+`docs/MOATHUT.md`, **ssh** and **ssh-config**: a client with a key the
+hut has never seen connects by the stanza `ssh-config` prints, the
+stanza's `moathut` a wrapper the rig puts on the client's PATH. The hut's
+image is the toolbox image with openssh-server added, built for the run;
+a hut on `fedora:45`, which has no sshd, and one made `--no-ssh` are the
+refusals. The policy allows `example.com` and nothing else; the forward
+rows reach it and `example.net` over the host's own network.
+
+```bash
+python3 tests/manual/ssh_rig.py                       # every row green
+python3 tests/manual/ssh_rig.py --any-key-unset       # session red
+python3 tests/manual/ssh_rig.py --tcp-forwarding      # outward's -R red
+python3 tests/manual/ssh_rig.py --no-ssh-unchecked    # refused red
+```
+
+Each break flag patches `moathut.ssh` by a sitecustomize the wrapper
+puts on `PYTHONPATH`, so only the client's `moathut ssh` runs it. The
+outward rows each have a control: the same client with no forward
+connects. The forward rows' control is the allowed host answering
+through the same `-L`; the blocked host's 403 is the inspector's, and
+its record says so.

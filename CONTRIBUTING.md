@@ -73,6 +73,7 @@ python3 tests/manual/sidecar_rig.py         # same; builds container/ first
 python3 tests/manual/vm_rig.py              # same; a VM in the container (/dev/kvm)
 python3 tests/manual/vm_placement_rig.py --placement netns  # or sidecar
 python3 tests/manual/hut_rig.py             # same; a hut, through moathut
+python3 tests/manual/ssh_rig.py             # same; an ssh client into a hut
 ```
 
 `.github/workflows/unit.yml` (and `.forgejo/workflows/unit.yml` on a
