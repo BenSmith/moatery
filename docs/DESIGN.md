@@ -273,7 +273,7 @@ What remains:
 moatery decides by name, and the inspector checks the address it then
 dials (`moatery/egress_upstream.py`, `Upstream.connect`). The name is
 resolved once per dial, and an address in `INTERNAL_NETWORKS` —
-loopback, private, shared, link-local and documentation space, the
+loopback, private, shared and link-local space, 192.0.2.0/24, the
 broadcast address, and the IPv6 prefixes that carry an IPv4 address
 into them — is skipped unless the name is in the policy's
 `internal_expected` and was pinned to that address. The socket is
@@ -284,7 +284,9 @@ port 80 and 443, spliced or terminated: a wildcard over a domain where
 anyone can add a name, a record pointed at `127.0.0.1`, or a `Host` of
 `192.168.0.1` on port 80 under an open `default`. Where the programs
 run on the host as the user, that is what keeps a workload off the
-host's loopback and the local network.
+host's loopback and a privately addressed local network. An address in
+public space is dialled as it resolves, the host's own public or
+global IPv6 address included.
 
 Each `internal_expected` name is pinned when the inspector loads its
 policy, at start and at every reload (`pin_internal`): the internal

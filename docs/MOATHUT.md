@@ -272,8 +272,8 @@ request the workload makes is decided by one of the document's rules,
 or by its `default` ([POLICY.md](POLICY.md), "Which rule decides").
 A hut whose rules are not yet trusted runs with `default` `allow`; its
 record then holds everything it sent, and `rules` shows what tighter
-rules would have done to it before they apply. Even then a host on the
-local network, or the host's own loopback, is reached only by a name
+rules would have done to it before they apply. Even then a host at a
+private address, or the host's own loopback, is reached only by a name
 the policy's `internal_expected` lists ([POLICY.md](POLICY.md),
 "`internal_expected`"), which `allow --internal` writes; any other is
 refused as an `internal destination`.
