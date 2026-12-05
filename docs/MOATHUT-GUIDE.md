@@ -602,11 +602,11 @@ moathut create dbg --like work --seccomp debug
 ```
 
 `debug` allows gdb, strace and profilers, and still no namespace. For
-anything else, pass a seccomp profile of your own, which is copied in;
-`--seccomp /usr/share/containers/seccomp.json` is podman's default,
-which allows the namespaces nested containers need. A hut made `--like`
-another gets its profile. `moathut ls` names a hut's profile if it isn't
-the default.
+anything else, pass a seccomp profile of your own, which `create` copies
+to the hut's settings on the host; `--seccomp
+/usr/share/containers/seccomp.json` is podman's default, which allows
+the namespaces nested containers need. A hut made `--like` another gets
+its profile. `moathut ls` names a hut's profile if it isn't the default.
 [MOATHUT.md](MOATHUT.md), "Seccomp", lists what is refused.
 
 ## A hut without the moat

@@ -168,7 +168,7 @@ def broker_for(policy, dirs, load=None):
 def rendered_files(hut, settings, broker):
     """Path to text, for each file the units are and each they read
     that is written with them: a hut's own seccomp profile is not, and
-    stays as it was copied in."""
+    stays as create copied it to the hut's settings."""
     written = {**render(hut, settings, broker),
                hut.prompt: prompt(hut, settings.inspected),
                hut.containers_conf: containers_conf(hut)}

@@ -81,7 +81,11 @@ the promise and with the keys in [INTERFACE.md](INTERFACE.md).
 
 **create** writes the hut's files (below), mints its CA with
 `moat-mint-ca`, builds its bundle, and runs `systemctl --user
-daemon-reload`. Nothing starts. The image defaults to
+daemon-reload`. Nothing starts. A file given to `--network-policy`,
+`--seccomp` or `--request-filters` is copied to the hut's settings on
+the host, under `~/.config/moatery/hut/NAME/` ("Files", below), where
+nothing in the hut can reach it; the file given is not read again. The
+image defaults to
 `registry.fedoraproject.org/fedora-toolbox:45`, Fedora's own, which has
 the git, Python, ssh client and manual pages `fedora:45` leaves out.
 
@@ -103,9 +107,9 @@ the git, Python, ssh client and manual pages `fedora:45` leaves out.
 - `--network-policy none`: a hut with no network policy ("A hut with
   no network policy", above).
 - `--seccomp`: the workload's seccomp profile ("Seccomp", below):
-  `strict`, the default, `debug`, or a file, copied in.
-- `--request-filters FILE`: the inspector's request-filter document,
-  copied in ("Request filters", below).
+  `strict`, the default, `debug`, or a file.
+- `--request-filters FILE`: the inspector's request-filter document
+  ("Request filters", below).
 - `--no-ssh`: `ssh` refuses the hut (**ssh**, below).
 - `--like HUT`: it starts from another hut's policy, as edited since,
   its image, its mounts, its seccomp profile, its request filters and
@@ -525,9 +529,9 @@ section). A hut's tools are better built into its image.
 A request filter ([POLICY.md](POLICY.md), "Request filters") is a
 program the inspector runs on each request body for the hosts its
 document names, and forwards what it writes. `create --request-filters
-FILE` copies the document in, mode 0600, and the inspector's unit
-passes it with `--request-filters`; a hut made without one has no
-filters, and its inspector is started without the flag.
+FILE` copies the document to the hut's settings, mode 0600, and the
+inspector's unit passes it with `--request-filters`; a hut made without
+one has no filters, and its inspector is started without the flag.
 
 - **request-filters** opens a copy of the hut's document in the editor,
   as `network-policy` does, or `{"filters": []}` for a hut without one.

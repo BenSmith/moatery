@@ -44,8 +44,9 @@ def build_parser():
     p = sub.add_parser("create", help="lay out a hut; nothing starts")
     p.add_argument("name")
     p.add_argument("--network-policy", metavar="FILE",
-                   help="the inspector's policy document, copied in; or "
-                        "none, for a hut whose network is not inspected")
+                   help="the inspector's policy document, copied to the "
+                        "hut's settings on the host; or none, for a hut "
+                        "whose network is not inspected")
     p.add_argument("--image",
                    help=f"default {DEFAULT_IMAGE}, or the --like hut's")
     p.add_argument("--mount", action="append", default=[],
@@ -56,10 +57,11 @@ def build_parser():
                         "if the user lingers")
     p.add_argument("--seccomp", metavar="PROFILE",
                    help="strict, the default; debug, which allows "
-                        "ptrace; or a seccomp profile file, copied in")
+                        "ptrace; or a seccomp profile file, copied to "
+                        "the hut's settings on the host")
     p.add_argument("--request-filters", metavar="FILE",
                    help="the inspector's request-filter document, copied "
-                        "in")
+                        "to the hut's settings on the host")
     p.add_argument("--no-ssh", dest="ssh", action="store_const",
                    const=False,
                    help="refuse moathut ssh into it")

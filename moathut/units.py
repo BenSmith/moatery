@@ -87,7 +87,7 @@ class Settings(NamedTuple):
     libexec: str
     pythonpath: str | None
     autostart: bool = False
-    # A profile seccomp renders, or None for the hut's own, copied in.
+    # A profile seccomp renders, or None for the hut's own copy of a file.
     seccomp: str | None = "strict"
     # The SELinux level its pod and workload run at, and its own files
     # are labelled with: two categories no other hut's has. None, podman

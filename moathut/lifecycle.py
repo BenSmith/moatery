@@ -142,8 +142,9 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
     mounts, seccomp profile, request filters and ssh: a policy, image,
     profile, filter document or ssh given replaces its, and a mount given
     joins its, replacing one at the same target. `profile` names one of
-    seccomp's or a file, copied in; `request_filters`, a filter
-    document, copied in. `policy_path` NO_POLICY makes a hut with no
+    seccomp's or a file; `request_filters`, a filter document. A file
+    given is copied to the hut's settings, which the hut cannot reach,
+    and not read again. `policy_path` NO_POLICY makes a hut with no
     network policy, which has neither rules nor listeners nor filters;
     one like it is one too, unless given a policy."""
     hut = hut_named(name, dirs)
