@@ -513,7 +513,7 @@ def h2_rows(pid, dns):
     row("h2: an HTTPS query gets no records",
         got.stdout.strip() == "nodata",
         got.stdout.strip() or got.stderr.strip())
-    line = f"  {name} HTTPS -> nodata"
+    line = f'  "{name}" HTTPS -> nodata'
     row("h2: the responder logged it",
         line in journal("resolve").splitlines(), repr(line))
     status = riglib.await_status(RESOLVE_STATUS.read_text, asked)

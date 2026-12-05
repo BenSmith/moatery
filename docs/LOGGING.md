@@ -227,12 +227,12 @@ program may rely on. Those most read by hand:
 
 ## The responder
 
-moat-resolve writes a line per query, with the name, the type and
-what it was answered:
+moat-resolve writes a line per query, with the name, quoted, the type
+and what it was answered:
 
 ```
-  api.example A -> synthesised: 1 record(s)
-  api.example HTTPS -> nodata
+  "api.example" A -> synthesised: 1 record(s)
+  "api.example" HTTPS -> nodata
 ```
 
 Only A and AAAA are answered; every other type gets an empty answer.

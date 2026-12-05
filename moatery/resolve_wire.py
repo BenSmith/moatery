@@ -6,6 +6,7 @@ nameserver: pack_address is inet_pton, never getaddrinfo, and
 tests/test_resolve.py parses this file to keep it that way.
 """
 
+import json
 import socket
 import struct
 
@@ -155,7 +156,7 @@ def build_answer(query, policy, budget=None, counters=None):
         # TXT, PTR, MX, SRV and a CHAOS-class version.bind land here.
         if counters is not None:
             counters.record_nodata(qtype)
-        log(f"  {name or '.'} {type_name(qtype, qclass)} -> nodata")
+        log(f"  {_shown(name)} {type_name(qtype, qclass)} -> nodata")
         return HEADER.pack(ident, base | RCODE_NOERROR, 1, 0, 0, 0) + question
 
     addresses, source = policy.answers(name, qtype)
@@ -178,12 +179,18 @@ def build_answer(query, policy, budget=None, counters=None):
 
     if counters is not None:
         counters.record_answer(name, source, count, policy.on_a_list(name))
-    log(f"  {name or '.'} {type_name(qtype, qclass)} -> "
+    log(f"  {_shown(name)} {type_name(qtype, qclass)} -> "
         f"{source}: {count} record(s)"
         + (" (truncated; retry over TCP)" if truncated else ""))
     flags_out = base | RCODE_NOERROR | (FLAG_TC if truncated else 0)
     return (HEADER.pack(ident, flags_out, 1, count, 0, 0)
             + question + bytes(records))
+
+
+def _shown(name):
+    """A name as one field of a log line: quoted, since a label may carry
+    a space or a quote, which would make a line read otherwise."""
+    return json.dumps(name or ".")
 
 
 def type_name(qtype, qclass=CLASS_IN):

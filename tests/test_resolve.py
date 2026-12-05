@@ -338,7 +338,7 @@ class TestStaticMap(unittest.TestCase):
         self.logged.clear()
         _answer(self.policy, "git.local", TYPE_A)
         self.assertEqual(self.logged,
-                         ["  git.local A -> static: 1 record(s)"])
+                         ['  "git.local" A -> static: 1 record(s)'])
 
 
 class TestLoadStatic(unittest.TestCase):
@@ -534,6 +534,17 @@ class TestLogInjectionViaLabel(unittest.TestCase):
     def setUp(self):
         self.logged = _silenced_log()
         self.policy = _policy(listed=_listed("allowed.example"))
+
+    def test_a_space_or_a_quote_stays_inside_the_name(self):
+        """A label may carry them, and unquoted they would let a name read
+        as the rest of a line."""
+        self.logged.clear()
+        resolve_wire.build_answer(
+            query('x A -> static: 9 record(s) "', TYPE_A), self.policy)
+        self.assertEqual(
+            self.logged,
+            ['  "x a -> static: 9 record(s) \\"" A -> synthesised: '
+             '1 record(s)'])
 
     def test_a_label_with_a_newline_is_malformed(self):
         with self.assertRaises(resolve_wire.Malformed):
@@ -1025,9 +1036,9 @@ class TestCounters(unittest.TestCase):
         self.answer("a.example", 99)
         self.answer("version.bind", TYPE_TXT, qclass=CLASS_CH)
         self.assertEqual(self.logged, [
-            "  a.example HTTPS -> nodata",
-            "  a.example TYPE99 -> nodata",
-            "  version.bind TXT CLASS3 -> nodata"])
+            '  "a.example" HTTPS -> nodata',
+            '  "a.example" TYPE99 -> nodata',
+            '  "version.bind" TXT CLASS3 -> nodata'])
 
     def test_an_aaaa_with_no_v6_address_is_nodata(self):
         policy = _policy(address6=None, listed=_listed("allowed.example"))
@@ -1053,8 +1064,8 @@ class TestCounters(unittest.TestCase):
         self.answer("allowed.example", TYPE_A)
         self.answer("elsewhere.example", TYPE_AAAA)
         self.assertEqual(self.logged,
-                         ["  allowed.example A -> synthesised: 1 record(s)",
-                          "  elsewhere.example AAAA -> synthesised: "
+                         ['  "allowed.example" A -> synthesised: 1 record(s)',
+                          '  "elsewhere.example" AAAA -> synthesised: '
                           "1 record(s)"])
 
 
