@@ -42,10 +42,21 @@ def forwarded_headers(incoming, profile, keyed=True):
     same strip either way, and the key only when `keyed`.
 
     Compared lowercased: the dict keeps the caller's spelling, so a caller's
-    `x-custom-key` would otherwise go up beside our `X-Custom-Key`.
+    `x-custom-key` would otherwise go up beside our `X-Custom-Key`. A
+    field sent more than once goes up once, its values joined with ", "
+    (RFC 9110 §5.3), since a dict holds one value per name.
     """
     strip = STRIP_FROM_REQUEST | HOP_BY_HOP | {profile.auth_header.lower()}
-    headers = {k: v for k, v in incoming.items() if k.lower() not in strip}
+    headers, spelled = {}, {}
+    for name, value in incoming.items():
+        lower = name.lower()
+        if lower in strip:
+            continue
+        if lower in spelled:
+            headers[spelled[lower]] += ", " + value
+        else:
+            spelled[lower] = name
+            headers[name] = value
     if keyed:
         headers[profile.auth_header] = profile.auth_value
     headers["Host"] = profile.host

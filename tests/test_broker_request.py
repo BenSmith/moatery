@@ -123,6 +123,16 @@ class TestForwardedHeaders(unittest.TestCase):
         self.assertEqual(list(out.values()).count("ATTACKER"), 0)
         self.assertEqual(out["X-Custom-Key"], "REAL-SECRET")
 
+    def test_a_repeated_field_goes_up_with_every_value(self):
+        """A dict holds one value per name, so a field sent twice would
+        otherwise reach the provider with its last value alone."""
+        msg = Message()
+        msg["anthropic-beta"] = "a"
+        msg["Anthropic-Beta"] = "b"
+        out = broker_request.forwarded_headers(msg, profile())
+        self.assertEqual(out["anthropic-beta"], "a, b")
+        self.assertNotIn("Anthropic-Beta", out)
+
     def test_hop_by_hop_headers_do_not_cross(self):
         out = broker_request.forwarded_headers(
             headers(Connection="keep-alive", TE="trailers",
