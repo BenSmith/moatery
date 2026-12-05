@@ -100,18 +100,10 @@ def _trust_path(image, runner):
     return found.stdout.strip()
 
 
-def _has_bash(image, runner):
-    """Whether the image has bash, for the user's passwd entry: sshd and
-    an IDE's terminal start its shell, and podman's is /bin/sh."""
+def _image_has(image, path, runner):
     return runner(["podman", "run", "--rm", "--network", "none",
                    "--entrypoint", "/bin/sh", image, "-c",
-                   f"test -x {BASH}"], check=False).returncode == 0
-
-
-def _has_sshd(image, runner):
-    return runner(["podman", "run", "--rm", "--network", "none",
-                   "--entrypoint", "/bin/sh", image, "-c",
-                   f"test -x {SSHD}"], check=False).returncode == 0
+                   f"test -x {path}"], check=False).returncode == 0
 
 
 def _host_bundle():
@@ -217,10 +209,12 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
         _pull(image, runner)
     home_path = str(dirs.home)
     user = environ.get("USER")
+    # sshd and an IDE's terminal start the passwd entry's shell, and
+    # podman's entry names /bin/sh.
     passwd = (f"{user}:*:{uid}:{gid}::{home_path}:{BASH}"
-              if user and _has_bash(image, runner) else None)
+              if user and _image_has(image, BASH, runner) else None)
     group = f"{user}:x:{gid}:" if user else None
-    if ssh is not False and not _has_sshd(image, runner):
+    if ssh is not False and not _image_has(image, SSHD, runner):
         warn(f"{image} has no {SSHD}: moathut ssh to hut {name} fails "
              "until the image has openssh-server")
     covered = tuple(path for path in (home_path, trust_path, PROMPT_PATH,

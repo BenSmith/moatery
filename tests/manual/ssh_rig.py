@@ -104,7 +104,9 @@ ssh._ssh_hut = lifecycle.existing
 """,
     "sh_passwd": """
 from moathut import lifecycle
-lifecycle._has_bash = lambda image, runner: False
+has = lifecycle._image_has
+lifecycle._image_has = lambda image, path, runner: (
+    path != lifecycle.BASH and has(image, path, runner))
 """,
 }
 
