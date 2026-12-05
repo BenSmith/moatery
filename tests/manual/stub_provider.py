@@ -20,11 +20,14 @@ something can happen while it runs.
 
 `/upgrade/...` offering an Upgrade is answered 101 whatever its
 Authorization, and each line sent after it is logged as `echo` and sent
-back, so a row can see a tunnel carry on or end.
+back, so a row can see a tunnel carry on or end. `/switch/...` is
+answered so with no offer at all, as an origin that switches unasked.
 
 Every reply's JSON carries the request body's `body_length`,
 `body_sha256` and its first 256 bytes as `body_head`, so a row can see
-what arrived in place of what was sent.
+what arrived in place of what was sent, and every `anthropic-beta`
+field that arrived as `anthropic_beta`, joined with ", ", so a row can
+tell a value lost from one sent.
 """
 import hashlib
 import http.server
@@ -69,7 +72,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         sent = self._body()
         status = 200 if got == f"Bearer {SECRET}" else 401
         parts = self.path.split("/")
-        if parts[1:2] == ["upgrade"] and self.headers.get("upgrade"):
+        if parts[1:2] == ["switch"] or (
+                parts[1:2] == ["upgrade"] and self.headers.get("upgrade")):
             self._upgraded()
             return
         if status == 200 and parts[1:2] == ["slow"] and parts[2:3] \
@@ -80,7 +84,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "path": self.path, "authorization": got, "status": status,
             "body_length": len(sent),
             "body_sha256": hashlib.sha256(sent).hexdigest(),
-            "body_head": sent[:256].decode("utf-8", "replace")}).encode()
+            "body_head": sent[:256].decode("utf-8", "replace"),
+            "anthropic_beta": ", ".join(
+                self.headers.get_all("anthropic-beta") or [])}).encode()
         self.send_response(status)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))
@@ -100,7 +106,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _upgraded(self):
         self.send_response(101)
         self.send_header("connection", "upgrade")
-        self.send_header("upgrade", self.headers["upgrade"])
+        self.send_header("upgrade",
+                         self.headers.get("upgrade") or "moatery-rig")
         self.end_headers()
         self.close_connection = True
         try:

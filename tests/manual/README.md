@@ -384,6 +384,9 @@ python3 tests/manual/hut_rig.py --reload-keeps-relays  # must go red
 python3 tests/manual/hut_rig.py --literals-drafted  # must go red
 python3 tests/manual/hut_rig.py --unhardened        # must go red
 python3 tests/manual/hut_rig.py --image-hosts       # must go red
+python3 tests/manual/hut_rig.py --fields-collapsed  # must go red
+python3 tests/manual/hut_rig.py --unoffered-101-relayed  # must go red
+python3 tests/manual/hut_rig.py --cp-unreserved     # must go red
 python3 tests/manual/hut_rig.py --keep              # leave the hut
 python3 tests/manual/hut_rig.py --restarts 10       # more restarts of each
 ```
@@ -444,7 +447,14 @@ The break flags change the fixture so:
 - `--reload-keeps-relays`: the inspector's reload asks nothing of a
   splice, a tunnel or a request already relaying;
 - `--literals-drafted`: the `rules` of a PUT holding a `*` drafts it as
-  a line of its own.
+  a line of its own;
+- `--fields-collapsed`: the broker sends a field sent more than once
+  with its last value alone;
+- `--unoffered-101-relayed`: the inspector reads every answer as one to
+  a request that offered an upgrade, so a 101 to a plain GET is relayed
+  and tunnelled;
+- `--cp-unreserved`: `cp` takes what a hut sends whatever room the
+  destination has left.
 
 The provider is brokered: the rig seals a key with `credential add`, the
 hut holds a placeholder, and the stub answers 200 only to the sealed

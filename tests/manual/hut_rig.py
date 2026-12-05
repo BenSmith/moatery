@@ -28,11 +28,15 @@ on the proving host as an ordinary user, from a checkout:
                                     [--internal-dialled]
                                     [--reload-keeps-relays]
                                     [--literals-drafted]
+                                    [--fields-collapsed]
+                                    [--unoffered-101-relayed]
+                                    [--cp-unreserved]
                                     [--restarts N]
 
 The tool is the checkout's bin/moathut running the checkout's
 programs, or, with MOATERY_LIBEXEC=/usr/libexec/moatery, the installed
-moathut. riglib's two host facts need sudo and are undone at teardown.
+moathut. riglib's two host facts need sudo and are undone at teardown;
+so does cp's reserve rows' small tmpfs, unmounted after them.
 
 Beside the units `create` writes, the rig writes eight drop-ins, and
 removes them before `rm`:
@@ -48,11 +52,14 @@ removes them before `rm`:
             reads an IPv6 literal in a Host as a name; with
             --internal-dialled, one that dials any address; with
             --reload-keeps-relays, one whose reload asks nothing of a
-            relay already held.
+            relay already held; with --unoffered-101-relayed, one that
+            reads every answer as to a request that offered an upgrade.
   broker    the same, and a PYTHONPATH whose sitecustomize sleeps 3 s, so
             the broker's start has a window a request can fall in; with
             --keyed-everywhere, one that sleeps and keys a request named
-            keyless; with --broker-not-ready, Type=simple.
+            keyless; with --fields-collapsed, one that sleeps and sends a
+            field sent twice with its last value alone; with
+            --broker-not-ready, Type=simple.
   workload  Exec= is a script in the hut's home in place of `sleep
             infinity`; with --podman-seccomp, SeccompProfile= names
             podman's default. At every start its first act is a request to the
@@ -78,6 +85,10 @@ With --cp-unguarded, the cp rows run moathut with a sitecustomize that
 swaps in a naive cp: copying in writes the hut's home directly from the
 host, copying out unpacks straight into the destination with only
 tarfile's data filter, and neither refuses a place a hut can write.
+
+With --cp-unreserved, cp's reserve rows run moathut with a
+sitecustomize that takes what a hut sends whatever room the destination
+has left.
 
 With --rm-unguarded, rm and the enter that races it run moathut with a
 sitecustomize that takes away rm's lock, its second stop, its letting
@@ -193,6 +204,10 @@ THE ROWS
             - moathut cp out into it is refused, and nothing lands.
             - moathut cp in from the mount is refused, and nothing
               reaches the hut.
+  reserve   cp out to a small tmpfs with more free than cp's reserve:
+            premise: less free than the reserve and the hut's big file;
+            a 1 MiB file is taken; the big file is refused as nearly
+            full, and nothing of it is left.
   label     the workload runs at the hut's level, and its home, bundle,
             prompt and mark are labelled at it; its /dev/shm, the pod's,
             is writable; a container at podman's own level is refused the
@@ -240,6 +255,9 @@ THE ROWS
             starts it again, and a request is served. Premise: systemd
             will not start the broker again after a stop while it starts;
             enter does, and a request is served.
+  fields    an anthropic-beta sent once reaches the stub keyed, as sent;
+            sent twice, it reaches the stub keyed with both values,
+            joined.
   rotate    with the stub now wanting a new key (the old one gets 401),
             credential add with the new key: the next request is served,
             and the broker restarted while the inspector and the workload
@@ -312,6 +330,11 @@ THE ROWS
             begun before a block of its path is cut short, its record
             blocked 200. Each row holds that the inspector never
             restarted.
+  switch    under the reload rows' policy, a 101 the stub sends to a GET
+            that offered no upgrade: the hut gets a 502, a line it sends
+            after never reaches the stub, the record says blocked, relay
+            failed, and the inspector's journal says the request offered
+            no upgrade.
   record    the timer started with the pod, and it has run the rotation,
             which exited 0. The record padded past its size, the
             rotation the manager runs moves it aside, and the next
@@ -463,6 +486,10 @@ and neither refuses a place a hut can write. cp's five rows that the
 host file is left alone, the copy is the hut's and a writable mount is
 refused must go red.
 
+`--cp-unreserved` makes cp take what a hut sends whatever room the
+destination has left: reserve's row that the big file is refused must
+go red; its premise and its control stay green.
+
 `--rm-unguarded` runs rm, and the enter that races it, without rm's
 lock, second stop and letting go: rm's rows that the racing enter
 finds no hut, that nothing of the hut is left after it, and that rm
@@ -496,6 +523,16 @@ alone stay green.
 `--keyed-everywhere` puts a sitecustomize on the broker's PYTHONPATH
 that keys a request the inspector names `none`: keyed's two keyless
 rows must go red, and its control, a keyed path served, stays green.
+
+`--fields-collapsed` puts a sitecustomize on the broker's PYTHONPATH
+that sends a field sent more than once with its last value alone:
+fields' row of the field sent twice must go red, and its control stays
+green.
+
+`--unoffered-101-relayed` puts a sitecustomize on the inspector's
+PYTHONPATH that reads every answer as one to a request that offered an
+upgrade: switch's row must go red, the 101 reaching the hut and the line
+after it the stub; the reload rows' tunnels stay green.
 
 `--without-decoded-reading` puts a sitecustomize on the inspector's
 PYTHONPATH that reads a request's path with no escape decoded: escape's
@@ -566,9 +603,10 @@ from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY  # noqa
 from moatery.egress_record import (  # noqa
     DROP_BLOCKED, DROP_BROKER_UNREACHABLE, DROP_CLOSED_AT_RELOAD,
     DROP_FOREIGN_CALLER, DROP_HELLO_MALFORMED, DROP_INTERNAL,
-    DROP_READINGS_SPLIT,
+    DROP_READINGS_SPLIT, DROP_RELAY_FAILED,
     DROP_UNREACHABLE, DROP_UNREADABLE_REQUEST,
 )
+from moathut.archive import RESERVE_BYTES  # noqa
 from moathut.record import ROTATE_BYTES, rotated  # noqa
 from moathut.seccomp import DEBUG, KERNEL_LOG, MOUNTS, profile  # noqa
 from moathut.units import CAPABILITIES  # noqa
@@ -695,8 +733,10 @@ SLOW_CHUNKS = 80
 SLOW_BYTES = b"".join(bytes([i % 256]) * 65536 for i in range(SLOW_CHUNKS))
 FOLLOWED = RIG / "hut-log-followed"
 SLOW = RIG / "hut-slow"
-# With --keyed-everywhere, the broker's sitecustomize in its place.
+# With --keyed-everywhere or --fields-collapsed, the broker's
+# sitecustomize in its place.
 KEYED_EVERYWHERE = RIG / "hut-keyed-everywhere"
+FIELDS_COLLAPSED = RIG / "hut-fields-collapsed"
 PROJECT = RIG / "hut-project"
 SUBDIR = PROJECT / "sub"
 SHARED = ".moatery-rig-shared"
@@ -717,6 +757,15 @@ UNHARDENED = RIG / "hut-unhardened"
 IMAGE_HOSTS = RIG / "hut-image-hosts"
 CP_SENDING = RIG / "hut-cp-sending-tar"
 CP_STEERED = RIG / "hut-cp-steered"
+# cp's reserve rows: a tmpfs with a little more free than cp's reserve,
+# files in the hut of 1 MiB and of more than the margin, and the
+# --cp-unreserved sitecustomize.
+RESERVE_MOUNT = RIG / "hut-cp-reserve"
+RESERVE_MIB = 1100
+RESERVE_SMALL = ".moatery-rig-small"
+RESERVE_BIG = ".moatery-rig-big"
+RESERVE_BIG_BYTES = 256 << 20
+CP_UNRESERVED = RIG / "hut-cp-unreserved"
 PLANTED = ".moatery-rig-planted"
 MADE = ".moatery-rig-made"
 SENT = ".moatery-rig-sent"
@@ -773,14 +822,15 @@ HELD_EDITOR = RIG / "hut-held-editor"
 UNSPLICED_POLICY = RIG / "hut-unspliced-policy.json"
 UNSPLICED_EDITOR = RIG / "hut-unspliced-editor"
 # The sitecustomizes of --without-decoded-reading, --odd-addresses-read,
-# --ipv6-hosts-read, --internal-dialled, --reload-keeps-relays and
-# --literals-drafted.
+# --ipv6-hosts-read, --internal-dialled, --reload-keeps-relays,
+# --literals-drafted and --unoffered-101-relayed.
 UNDECODED = RIG / "hut-undecoded"
 ODD_ADDRESSES = RIG / "hut-odd-addresses"
 IPV6_HOSTS = RIG / "hut-ipv6-hosts"
 INTERNAL_DIALLED = RIG / "hut-internal-dialled"
 KEPT_RELAYS = RIG / "hut-kept-relays"
 LITERALS_DRAFTED = RIG / "hut-literals-drafted"
+UNOFFERED_RELAYED = RIG / "hut-unoffered-relayed"
 AUDIT_LOG = "/var/log/audit/audit.log"
 
 if riglib.INSTALLED:
@@ -999,6 +1049,14 @@ transfer.hut_writable = lambda dirs: set()
 archive.take = take
 """
 
+CP_UNRESERVED_SCRIPT = """\
+# written by tests/manual/hut_rig.py: --cp-unreserved. moathut cp takes
+# what a hut sends whatever room the destination has left.
+from moathut import archive
+
+archive._room = lambda where: None
+"""
+
 RM_UNGUARDED_SCRIPT = """\
 # written by tests/manual/hut_rig.py: --rm-unguarded. moathut rm with
 # no lock between it and a start, no second stop, nothing let go that a
@@ -1168,6 +1226,24 @@ from moatery import egress_upstream
 egress_upstream.internal = lambda address: False
 """
 
+UNOFFERED_RELAYED_SCRIPT = """\
+# written by tests/manual/hut_rig.py: --unoffered-101-relayed. The
+# inspector reads every answer as one to a request that offered an
+# upgrade.
+from moatery import inspect_http
+
+_relay = inspect_http._relay_response
+
+
+def _offered(insp, up, client, conn, req, *args, **kwargs):
+    return _relay(insp, up, client, conn,
+                  req._replace(upgrade=req.upgrade or "moatery-rig"),
+                  *args, **kwargs)
+
+
+inspect_http._relay_response = _offered
+"""
+
 IPV6_HOSTS_SCRIPT = """\
 # written by tests/manual/hut_rig.py: --ipv6-hosts-read. The inspector
 # reads an IPv6 literal in a Host as a name, and dials it.
@@ -1280,6 +1356,30 @@ for n in (1, 2):
         break
 """
 
+# A GET offering no upgrade, as a raw client sends it: the status it
+# gets, and if that is a 101, the echo of a line sent after it.
+UNOFFERED_SWITCH = r"""
+import socket, ssl, sys
+to, path = sys.argv[1:3]
+token = path.rsplit("/", 1)[1]
+ctx = ssl.create_default_context()
+sock = ctx.wrap_socket(socket.create_connection((to, 443), timeout=20),
+                       server_hostname=to)
+read = sock.makefile("rb")
+sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {to}\r\n\r\n".encode())
+try:
+    status = read.readline().split(b" ")[1].decode()
+    while read.readline() not in (b"\r\n", b""):
+        pass
+    if status != "101":
+        print(status)
+        sys.exit()
+    sock.sendall(f"{token}-1\n".encode())
+    print(status, read.readline().decode().strip() or "closed")
+except (OSError, IndexError) as exc:
+    print("closed", type(exc).__name__)
+"""
+
 # A request with a body of SIZE, by urllib, as a client that sends
 # Connection: close and no Expect; its status, or the error in its place.
 BODY_REQUEST = """
@@ -1313,6 +1413,16 @@ def _everywhere(values, profile):
     keyed, refusal = _keyed_by(values, profile)
     return keyed or refusal is None, refusal
 _br.keyed_by = _everywhere
+"""
+
+FIELDS_COLLAPSED_SCRIPT = SITECUSTOMIZE + """\
+# --fields-collapsed: the broker sends a field sent more than once with
+# its last value alone.
+import moatery.broker_server as _bs
+_forwarded = _bs.forwarded_headers
+def _last(incoming, profile, keyed=True):
+    return _forwarded(dict(incoming.items()), profile, keyed)
+_bs.forwarded_headers = _last
 """
 
 
@@ -2308,6 +2418,55 @@ def cp_rows(tag, unguarded):
     exec_in(["rm", "-f", f"{PROJECT}/out", f"{INSIDE}/file"])
 
 
+def reserve_rows(unreserved):
+    say("cp reserve")
+    env = None
+    if unreserved:
+        env = {"PYTHONPATH": ":".join(filter(None, (
+            str(CP_UNRESERVED), TOOL_ENV.get("PYTHONPATH"))))}
+        say("  cp keeps no reserve, as asked")
+    RESERVE_MOUNT.mkdir(exist_ok=True)
+    riglib.sudo(["mount", "-t", "tmpfs", "-o",
+                 f"size={RESERVE_MIB}m,mode=0700,uid={os.getuid()},"
+                 f"gid={os.getgid()}", "moatery-rig", str(RESERVE_MOUNT)])
+    try:
+        st = os.statvfs(RESERVE_MOUNT)
+        free = st.f_bavail * st.f_frsize
+        row("cp reserve: premise: the destination has more free than cp's "
+            "reserve, and less than the reserve and the hut's big file",
+            RESERVE_BYTES <= free < RESERVE_BYTES + RESERVE_BIG_BYTES,
+            f"{free >> 20} MiB free; reserve {RESERVE_BYTES >> 20} MiB; "
+            f"file {RESERVE_BIG_BYTES >> 20} MiB")
+        made = exec_in(["sh", "-c",
+                        f'head -c {1 << 20} /dev/urandom > '
+                        f'"{INSIDE}/{RESERVE_SMALL}" && head -c '
+                        f'{RESERVE_BIG_BYTES} /dev/zero > '
+                        f'"{INSIDE}/{RESERVE_BIG}"'], timeout=120)
+        small = hut("cp", f"{HUT}:{RESERVE_SMALL}", str(RESERVE_MOUNT),
+                    env=env)
+        took = RESERVE_MOUNT / RESERVE_SMALL
+        size = took.stat().st_size if took.exists() else None
+        row("cp reserve: control: a 1 MiB file out to it is taken",
+            made.returncode == 0 and small.returncode == 0
+            and size == 1 << 20,
+            f"made rc={made.returncode}; rc={small.returncode} "
+            f"{small.stderr.strip()[-160:]!r}; size {size}")
+        took.unlink(missing_ok=True)
+        big = hut("cp", f"{HUT}:{RESERVE_BIG}", str(RESERVE_MOUNT),
+                  env=env, timeout=300)
+        left = sorted(os.listdir(RESERVE_MOUNT))
+        row("cp reserve: a file that would take the destination into the "
+            "reserve is refused as nearly full, and nothing of it is left",
+            big.returncode == 1 and "nearly full" in big.stderr
+            and left == [],
+            f"rc={big.returncode} {big.stderr.strip()[-200:]!r}; left "
+            f"{left}")
+    finally:
+        exec_in(["rm", "-f", f"{INSIDE}/{RESERVE_SMALL}",
+                 f"{INSIDE}/{RESERVE_BIG}"])
+        riglib.sudo(["umount", str(RESERVE_MOUNT)], check=False)
+
+
 def dns_rows():
     resolv = exec_in(["cat", "/etc/resolv.conf"]).stdout
     resolver = next((ln.split()[1] for ln in resolv.splitlines()
@@ -2895,6 +3054,25 @@ def keyed_rows(secret):
         and json.loads((CONFIG / "policy.json").read_text())
         == json.loads(POLICY.read_text()),
         f"rc={edited.returncode} {edited.stderr.strip()[-160:]!r}")
+
+
+def fields_rows(secret):
+    say("fields")
+    nonce = os.urandom(8).hex()
+    for label, headers, sent in (
+            ("control: an anthropic-beta sent once reaches the stub as sent",
+             ("anthropic-beta: a",), "a"),
+            ("an anthropic-beta sent twice reaches the stub with both "
+             "values, joined", ("anthropic-beta: a", "anthropic-beta: b"),
+             "a, b")):
+        path = f"/fields/{nonce}-{len(headers)}"
+        said = stub_answer(path, *headers)
+        row(f"fields: {label}, keyed",
+            said.get("status") == 200
+            and said.get("authorization") == f"Bearer {secret}"
+            and said.get("anthropic_beta") == sent,
+            f"stub: {said.get('status')} {said.get('anthropic_beta')!r} "
+            f"{said.get('unread', '')}")
 
 
 def rotate_rows():
@@ -3838,6 +4016,33 @@ def reload_rows():
         f"{'echoed' if stub_has(f'echo {nonce}-2') else 'never saw'} the "
         f"second; record: {rec.get('decision')} {rec.get('status')} "
         f"{rec.get('reason')}")
+
+    nonce = os.urandom(8).hex()
+    path = f"/switch/{nonce}"
+    since = int(time.time()) - 1
+    got = exec_in(["python3", "-c", UNOFFERED_SWITCH, PROVIDER, path],
+                  timeout=60)
+    said = got.stdout.strip()
+    rec = await_(lambda: record_for(path), 5) or {}
+
+    def journal():
+        return [ln for ln in run(
+            ["journalctl", "--user", "-u", INSPECT_SERVICE, "--since",
+             f"@{since}", "-o", "cat"], check=False).stdout.splitlines()
+            if "offered no upgrade" in ln]
+    why = await_(journal, 5) or []
+    row("switch: a 101 to a GET that offered no upgrade gets the hut a 502, "
+        "the line it sends after never reaches the stub, the record says "
+        f"blocked, {DROP_RELAY_FAILED}, and the journal says why",
+        stub_logged(path) and said == "502"
+        and not stub_has(f"echo {nonce}-1")
+        and rec.get("decision") == "blocked"
+        and rec.get("reason") == DROP_RELAY_FAILED and len(why) == 1,
+        f"the stub {'answered' if stub_logged(path) else 'never saw'} it; "
+        f"the hut got {said!r} {got.stderr.strip()[-120:]!r}; the stub "
+        f"{'echoed' if stub_has(f'echo {nonce}-1') else 'echoed nothing'}; "
+        f"record: {rec.get('decision')} {rec.get('reason')!r}; journal "
+        f"{why}")
 
     ok, detail = swapped(BROKERED_EDITOR, POLICY)
     broker = await_(lambda: show(BROKER_SERVICE, "ActiveState") == "active",
@@ -4843,7 +5048,8 @@ def probe(args, tag, secret):
         (ODD_ADDRESSES, args.odd_addresses_read),
         (IPV6_HOSTS, args.ipv6_hosts_read),
         (INTERNAL_DIALLED, args.internal_dialled),
-        (KEPT_RELAYS, args.reload_keeps_relays)) if asked]
+        (KEPT_RELAYS, args.reload_keeps_relays),
+        (UNOFFERED_RELAYED, args.unoffered_101_relayed)) if asked]
     pythonpath = ":".join([*patches, *PROGRAM_ENV.values()])
     write_drop_in("inspect",
                   f"[Service]\nEnvironment=SSL_CERT_FILE={riglib.STUB_CERT}\n"
@@ -4870,8 +5076,12 @@ def probe(args, tag, secret):
         say("  the inspector dials any address, as asked")
     if args.reload_keeps_relays:
         say("  a reload asks nothing of a relay already held, as asked")
+    if args.unoffered_101_relayed:
+        say("  the inspector reads every answer as to an upgrade offered, "
+            "as asked")
     pythonpath = ":".join([
-        str(KEYED_EVERYWHERE if args.keyed_everywhere else SLOW),
+        str(KEYED_EVERYWHERE if args.keyed_everywhere
+            else FIELDS_COLLAPSED if args.fields_collapsed else SLOW),
         *PROGRAM_ENV.values()])
     write_drop_in("broker",
                   f"[Service]\nEnvironment=SSL_CERT_FILE={riglib.STUB_CERT}\n"
@@ -4881,6 +5091,9 @@ def probe(args, tag, secret):
         say("  the broker's unit is Type=simple, as asked")
     if args.keyed_everywhere:
         say("  the broker keys a request named keyless, as asked")
+    if args.fields_collapsed:
+        say("  the broker sends a repeated field's last value alone, as "
+            "asked")
     (HUT_HOME / START).write_text(START_SCRIPT)
     write_drop_in("workload", (
         f"[Unit]\nRequires={INSPECT_SERVICE} {RESOLVE_SERVICE}\n"
@@ -4917,6 +5130,7 @@ def probe(args, tag, secret):
     home_rows(tag)
     label_rows()
     cp_rows(tag, args.cp_unguarded)
+    reserve_rows(args.cp_unreserved)
     dns_rows()
     drop_rows()
     request_rows()
@@ -4925,6 +5139,7 @@ def probe(args, tag, secret):
     method_rows()
     broker_rows(secret)
     keyed_rows(secret)
+    fields_rows(secret)
     secret = rotate_rows()
     counter_rows()
     loop_rows()
@@ -4969,8 +5184,11 @@ def clear_leftovers():
     shutil.rmtree(SLOW, ignore_errors=True)
     for path in (FILTER_DIR, UNFILTERED, UNDRAINED, UNREAD, LOGGED_DIR,
                  UNDECODED, ODD_ADDRESSES, IPV6_HOSTS, INTERNAL_DIALLED,
-                 KEPT_RELAYS, LITERALS_DRAFTED):
+                 KEPT_RELAYS, LITERALS_DRAFTED, UNOFFERED_RELAYED,
+                 FIELDS_COLLAPSED, CP_UNRESERVED):
         shutil.rmtree(path, ignore_errors=True)
+    if os.path.ismount(RESERVE_MOUNT):
+        riglib.sudo(["umount", str(RESERVE_MOUNT)], check=False)
     for path in (FILTERS, FILTERS_EDITOR):
         path.unlink(missing_ok=True)
     for path in (NFT_FAILS, NFT_LOADS_NOTHING, CP_OUT, CP_UNGUARDED,
@@ -5081,7 +5299,10 @@ def material():
                               (IPV6_HOSTS, IPV6_HOSTS_SCRIPT),
                               (INTERNAL_DIALLED, INTERNAL_DIALLED_SCRIPT),
                               (KEPT_RELAYS, KEPT_RELAYS_SCRIPT),
-                              (LITERALS_DRAFTED, LITERALS_DRAFTED_SCRIPT)):
+                              (LITERALS_DRAFTED, LITERALS_DRAFTED_SCRIPT),
+                              (UNOFFERED_RELAYED, UNOFFERED_RELAYED_SCRIPT),
+                              (FIELDS_COLLAPSED, FIELDS_COLLAPSED_SCRIPT),
+                              (CP_UNRESERVED, CP_UNRESERVED_SCRIPT)):
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "sitecustomize.py").write_text(script)
     SLOW.mkdir(parents=True, exist_ok=True)
@@ -5132,7 +5353,8 @@ def teardown(keep):
                      FILTER_DIR, UNFILTERED,
                      UNDRAINED, LOGGED_DIR, TWIN_LOGS, OPEN_LOGS,
                      UNDECODED, ODD_ADDRESSES, IPV6_HOSTS, KEPT_RELAYS,
-                     LITERALS_DRAFTED,
+                     LITERALS_DRAFTED, UNOFFERED_RELAYED, FIELDS_COLLAPSED,
+                     CP_UNRESERVED,
                      NFT_FAILS, NFT_LOADS_NOTHING, CP_OUT, CP_UNGUARDED,
                      RM_UNGUARDED, DRAFT_UNCHECKED, UNHARDENED, IMAGE_HOSTS,
                      CP_STEERED):
@@ -5258,6 +5480,20 @@ def main():
                     help="give the broker a sitecustomize that keys a "
                          "request the inspector names keyless; keyed's "
                          "keyless rows must go red")
+    ap.add_argument("--fields-collapsed", action="store_true",
+                    help="give the broker a sitecustomize that sends a "
+                         "field sent more than once with its last value "
+                         "alone; fields' row of the field sent twice must "
+                         "go red")
+    ap.add_argument("--unoffered-101-relayed", action="store_true",
+                    help="give the inspector a sitecustomize that reads "
+                         "every answer as one to a request that offered "
+                         "an upgrade; switch's row must go red")
+    ap.add_argument("--cp-unreserved", action="store_true",
+                    help="run cp's reserve rows with a sitecustomize that "
+                         "takes what a hut sends whatever room is left; "
+                         "reserve's row that the big file is refused must "
+                         "go red")
     ap.add_argument("--restarts", type=int, default=3, metavar="N",
                     help="workload restarts, then pod restarts (default 3)")
     args = ap.parse_args()
@@ -5399,6 +5635,17 @@ def main():
             "--literals-drafted: rules' rows that the draft holds the PUT "
             "with a * as a comment and that the PUT beside it is still "
             "refused are expected red")
+    if args.fields_collapsed:
+        expected.append(
+            "--fields-collapsed: fields' row of the field sent twice is "
+            "expected red")
+    if args.unoffered_101_relayed:
+        expected.append(
+            "--unoffered-101-relayed: switch's row is expected red")
+    if args.cp_unreserved:
+        expected.append(
+            "--cp-unreserved: reserve's row that the big file is refused is "
+            "expected red")
     if args.without_autostart:
         expected.append(
             "--without-autostart: create's ls, the autostart rows and "
