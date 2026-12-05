@@ -243,8 +243,8 @@ hut or on the host.
   `LD_*`, `NODE_OPTIONS`, `PERL5LIB`, `PYTHONSTARTUP`,
   `PROMPT_COMMAND`) and values with a newline.
 - The login shell is bash if the image had it at `create` (below).
-- The image needs openssh-server. Without `/usr/sbin/sshd`, `ssh` says
-  so.
+- The image needs openssh-server. Without `/usr/sbin/sshd`, `create`
+  warns, unless `--no-ssh`, and `ssh` says so.
 - It refuses a hut made `--no-ssh`, and a terminal: a person, not an
   ssh client.
 

@@ -27,6 +27,7 @@ TRUST_PATHS = ("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
 HOST_BUNDLES = TRUST_PATHS + ("/etc/ssl/cert.pem",)
 
 BASH = "/bin/bash"
+SSHD = "/usr/sbin/sshd"
 
 _FIRST_FILE = 'for p; do [ -f "$p" ] && { echo "$p"; exit 0; }; done; exit 1'
 
@@ -105,6 +106,12 @@ def _has_bash(image, runner):
     return runner(["podman", "run", "--rm", "--network", "none",
                    "--entrypoint", "/bin/sh", image, "-c",
                    f"test -x {BASH}"], check=False).returncode == 0
+
+
+def _has_sshd(image, runner):
+    return runner(["podman", "run", "--rm", "--network", "none",
+                   "--entrypoint", "/bin/sh", image, "-c",
+                   f"test -x {SSHD}"], check=False).returncode == 0
 
 
 def _host_bundle():
@@ -213,6 +220,9 @@ def create(name, policy_path, image, mount_specs, *, dirs, tool, python,
     passwd = (f"{user}:*:{uid}:{gid}::{home_path}:{BASH}"
               if user and _has_bash(image, runner) else None)
     group = f"{user}:x:{gid}:" if user else None
+    if ssh is not False and not _has_sshd(image, runner):
+        warn(f"{image} has no {SSHD}: moathut ssh to hut {name} fails "
+             "until the image has openssh-server")
     covered = tuple(path for path in (home_path, trust_path, PROMPT_PATH,
                                       MARK_PATH) if path is not None)
     for mount, origin in inherited + given:

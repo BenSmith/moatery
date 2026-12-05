@@ -1788,10 +1788,11 @@ class FakeHost:
                  listeners=True, listener_state="active", dirs=None,
                  reloads=True, pod=False, pod_state="inactive", up=(),
                  raced=False, stops=True, counted=(0, 0), resolved=None,
-                 bash=True):
+                 bash=True, sshd=True):
         self.calls = []
-        # Whether the image has /bin/bash.
+        # Whether the image has /bin/bash, and /usr/sbin/sshd.
         self.bash = bash
+        self.sshd = sshd
         self.inputs = []
         self.state_root = state_root
         self.rules = rules
@@ -1887,6 +1888,9 @@ class FakeHost:
         elif argv[:3] == ["podman", "run", "--rm"] and \
                 argv[-1] == "test -x /bin/bash":
             code = 0 if self.bash else 1
+        elif argv[:3] == ["podman", "run", "--rm"] and \
+                argv[-1] == "test -x /usr/sbin/sshd":
+            code = 0 if self.sshd else 1
         elif argv[:3] == ["podman", "run", "--rm"]:
             out = TRUST + "\n"
         elif "LoadState" in line:
@@ -2271,6 +2275,27 @@ class TestCommands(unittest.TestCase):
                 like = self._like(name, other, **kwargs)
                 self.assertEqual(
                     Settings.from_json(like.settings.read_text()).ssh, want)
+
+    def test_an_image_without_sshd_is_warned_of_unless_no_ssh(self):
+        """moathut ssh runs the image's sshd and fails without it, so
+        create says so then; a hut refusing ssh has no use for one."""
+        for name, host, kwargs, warned in (
+                ("bare", FakeHost(self.home, sshd=False), {}, True),
+                ("closed", FakeHost(self.home, sshd=False),
+                 {"ssh": False}, False),
+                ("served", FakeHost(self.home), {}, False)):
+            with self.subTest(name=name):
+                said = []
+                self._create(name, host=host, warn=said.append, **kwargs)
+                self.assertEqual(
+                    [s for s in said if "/usr/sbin/sshd" in s],
+                    ["img has no /usr/sbin/sshd: moathut ssh to hut "
+                     f"{name} fails until the image has openssh-server"]
+                    if warned else [])
+                self.assertEqual(
+                    ["test -x /usr/sbin/sshd" in c for c in host.calls
+                     if c[:3] == ["podman", "run", "--rm"]].count(True),
+                    0 if kwargs else 1)
 
     def test_the_users_login_shell_is_bash_where_the_image_has_it(self):
         """The passwd entry sshd and an IDE's terminal read, written
@@ -4434,7 +4459,8 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertIn(["podman", "image", "exists", "img"], host.calls)
         self.assertFalse([c for c in host.calls if "moat-mint-ca" in
                           " ".join(c) or c[:3] == ["podman", "run", "--rm"]
-                          and c[-1] != "test -x /bin/bash"])
+                          and c[-1] not in ("test -x /bin/bash",
+                                            "test -x /usr/sbin/sshd")])
         self.assertEqual(hut.prompt.read_text(), prompt(hut, False))
 
     def test_the_namespace_of_a_hut_with_no_network_policy_has_no_rules(
