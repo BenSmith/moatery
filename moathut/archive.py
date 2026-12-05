@@ -10,6 +10,16 @@ class ArchiveRefused(Exception):
     """An archive a hut sent that is not taken."""
 
 
+# What an archive a hut sends must leave free on the filesystem it is
+# unpacked on, the larger of the two, so a hut cannot fill it: a home
+# can share one with what else the host runs.
+RESERVE_BYTES = 1 << 30
+RESERVE_SHARE = 0.05
+
+# How much of the archive is read between looks at the free space.
+CHECK_EVERY = 16 << 20
+
+
 def pack(sources, names, stream, warn):
     """SOURCES as a tar archive on STREAM, each under its name in NAMES.
     A source named through a link is sent as what it points to, as cp
@@ -37,9 +47,11 @@ def take(stream, into, base, name, warn):
     so nothing already in INTO is reached through what it holds; no link
     is taken, since one points wherever the hut chose; and nothing but
     BASE is moved out."""
+    _room(into)
     with tempfile.TemporaryDirectory(prefix=".moathut-cp-",
                                      dir=into) as staging:
-        with tarfile.open(fileobj=stream, mode="r|") as archive:
+        with tarfile.open(fileobj=_Bounded(stream, into),
+                          mode="r|") as archive:
             archive.extractall(staging, filter=_taking(base, warn))
         taken = os.path.join(staging, base)
         if not os.path.lexists(taken):
@@ -49,6 +61,36 @@ def take(stream, into, base, name, warn):
             raise ArchiveRefused(f"{target} exists")
         os.rename(taken, target)
     return target
+
+
+class _Bounded:
+    """STREAM, refused once the filesystem at WHERE has less free than
+    _room allows: looked at every CHECK_EVERY bytes read."""
+
+    def __init__(self, stream, where):
+        self._stream, self._where, self._read = stream, where, 0
+
+    def read(self, n=-1):
+        data = self._stream.read(n)
+        self._read += len(data)
+        if self._read >= CHECK_EVERY:
+            self._read = 0
+            _room(self._where)
+        return data
+
+
+def _room(where):
+    """Raise ArchiveRefused if the filesystem at WHERE has less free, in
+    bytes or in inodes, than the reserve."""
+    st = os.statvfs(where)
+    reserve = max(RESERVE_BYTES,
+                  int(st.f_blocks * st.f_frsize * RESERVE_SHARE))
+    if st.f_bavail * st.f_frsize < reserve or (
+            st.f_files and st.f_favail < st.f_files * RESERVE_SHARE):
+        raise ArchiveRefused(
+            f"{where}'s filesystem is nearly full, and cp leaves "
+            f"{reserve >> 20} MiB and {RESERVE_SHARE:.0%} of its inodes "
+            f"free")
 
 
 def _under(base, path):
