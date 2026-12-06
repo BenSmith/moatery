@@ -71,6 +71,7 @@ document = types.SimpleNamespace(
     RuleRefused=rule_writes.RuleRefused, kept_keys=rule_writes.kept_keys,
     allow=partial(rule_writes.allow, edit_policy=EDIT_POLICY),
     block=rule_writes.block,
+    splice=partial(rule_writes.splice, edit_policy=EDIT_POLICY),
     host_name=partial(rule_writes.host_name, edit_policy=EDIT_POLICY),
     dumps=policy_edit._dumps)
 hut_rules = types.SimpleNamespace(
@@ -1209,6 +1210,94 @@ class TestBlockDocument(unittest.TestCase):
                 self._block(host)
         with self.assertRaisesRegex(document.RuleRefused, "prefix rule"):
             self._block("example.com", paths=["/repos/*/pulls"])
+
+
+class TestSpliceDocument(unittest.TestCase):
+    """splice writes one rule of every method and path, and edits no
+    other but one of HOST's every method and path, which it replaces: a
+    rule a splice would leave unread is the person's to delete, so it
+    is named and the splice refused."""
+
+    DOC = policy_document("* pypi.org * allow", "GET api.y * allow",
+                          "POST api.y /x block", "* *.cdn.z * allow",
+                          "* ads.cdn.z * block")
+
+    _load = TestAllowDocument._load
+
+    def _splice(self, host, internal=False, doc=None):
+        doc = doc or self.DOC
+        doc = document.splice(doc, self._load(doc), host, internal)
+        return doc, doc and self._load(doc)
+
+    def test_a_name_is_spliced_and_the_rest_decided_as_before(self):
+        doc, after = self._splice("Git.Example")
+        self.assertEqual(doc["rules"][:-1], self.DOC["rules"])
+        self.assertEqual(doc["rules"][-1],
+                         {"method": "*", "host": "git.example", "path": "*",
+                          "action": "splice"})
+        self.assertEqual(after.decide("GET", "git.example", "/").action,
+                         "splice")
+        self.assertFalse(after.decide("GET", "pypi.org", "/x").blocked)
+
+    def test_a_whole_host_rule_of_its_own_is_replaced(self):
+        doc, _ = self._splice("pypi.org")
+        pypi = [r for r in doc["rules"] if r["host"] == "pypi.org"]
+        self.assertEqual(pypi, [{"method": "*", "host": "pypi.org",
+                                 "path": "*", "action": "splice"}])
+
+    def test_a_block_of_a_whole_name_inside_it_stays(self):
+        doc, after = self._splice("*.cdn.z")
+        self.assertIn({"method": "*", "host": "ads.cdn.z", "path": "*",
+                       "action": "block"}, doc["rules"])
+        self.assertTrue(after.decide("GET", "ads.cdn.z", "/").blocked)
+        self.assertEqual(after.decide("GET", "img.cdn.z", "/").action,
+                         "splice")
+
+    def test_every_rule_it_would_leave_unread_is_named(self):
+        """Both of api.y's: deleting one, the splice still would not load."""
+        with self.assertRaisesRegex(
+                document.RuleRefused,
+                r"^rules GET api\.y \*, POST api\.y /x are at or inside "
+                r"api\.y, .* Delete them first, with moathut network-policy"):
+            self._splice("api.y")
+        with self.assertRaisesRegex(document.RuleRefused,
+                                    r"^rule \* pypi\.org \* is at or inside "
+                                    r"\*\.org"):
+            self._splice("*.org")
+
+    def test_spliced_so_already_is_none(self):
+        doc, _ = self._splice("git.example")
+        self.assertEqual(self._splice("git.example", doc=doc), (None, None))
+
+    def test_a_host_inside_a_splice_is_spliced_already(self):
+        doc, _ = self._splice("*.git.example")
+        with self.assertRaisesRegex(document.RuleRefused,
+                                    r"inside splice \* \*\.git\.example \*"):
+            self._splice("a.git.example", doc=doc)
+
+    def test_every_host_is_tls_splice(self):
+        with self.assertRaisesRegex(document.RuleRefused, "tls \"splice\""):
+            self._splice("*")
+
+    def test_internal_lists_a_name_and_never_a_pattern(self):
+        doc, _ = self._splice("nas.lan", internal=True)
+        self.assertEqual(doc["internal_expected"], ["nas.lan"])
+        self.assertEqual(self._splice("nas.lan", True, doc), (None, None))
+        with self.assertRaisesRegex(document.RuleRefused, "never a pattern"):
+            self._splice("*.lan", internal=True)
+
+    def test_under_tls_splice_it_is_the_rule_to_write(self):
+        doc = policy_document("* a.example * splice", tls="splice",
+                              default="block")
+        doc, after = self._splice("b.example", doc=doc)
+        self.assertEqual(after.decide("GET", "b.example", "/").action,
+                         "splice")
+
+    def test_what_is_not_a_host(self):
+        for host in ("a b", "", "a.*.com"):
+            with self.subTest(host=host), \
+                    self.assertRaises(document.RuleRefused):
+                self._splice(host)
 
 
 def _line(**fields):
@@ -3724,6 +3813,63 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertIn({"method": "*", "host": "tracking.apple.com",
                        "path": "*", "action": "block"},
                       json.loads(hut.policy.read_text())["rules"])
+
+    def test_splice_reloads_the_listeners_and_restarts_nothing(self):
+        hut, _ = self._create()
+        host = self._host()
+        self.assertEqual(policy_edit.splice("agent", "*.apple.com",
+                                            dirs=self.dirs, runner=host,
+                                            pause=self.fail),
+                         Applied(True))
+        self.assertIn({"method": "*", "host": "*.apple.com", "path": "*",
+                       "action": "splice"},
+                      json.loads(hut.policy.read_text())["rules"])
+        self.assertEqual(self._reloads(host), [hut.resolve_service,
+                                               hut.inspect_service])
+        self.assertEqual(self._restarts(host), [])
+
+    def test_a_splice_spliced_already_or_refused_changes_nothing(self):
+        hut, _ = self._create()
+        host = FakeHost(self.home)
+        hut.policy.write_text(_document("GET git.example * allow",
+                                        "* ok.example * splice"))
+        before = hut.policy.read_text()
+        self.assertIsNone(policy_edit.splice("agent", "ok.example",
+                                             dirs=self.dirs, runner=host))
+        for name, words in (("git.example", "splice: rule GET git.example "
+                                            r"\* is at or inside"),
+                            ("a b", "splice: host")):
+            with self.subTest(name=name), \
+                    self.assertRaisesRegex(huts.HutError, words):
+                policy_edit.splice("agent", name, dirs=self.dirs,
+                                   runner=host)
+        self.assertEqual(hut.policy.read_text(), before)
+        self.assertEqual(host.calls, [])
+
+    def test_splice_internal_says_where_it_is_pinned(self):
+        hut, _ = self._create()
+        host = self._host(resolved={"nas.lan": ["192.168.0.5"]})
+        self.assertEqual(
+            policy_edit.splice("agent", "NAS.lan", internal=True,
+                               dirs=self.dirs, runner=host, pause=self.fail),
+            Applied(True, pinned=("192.168.0.5",)))
+        self.assertEqual(
+            json.loads(hut.policy.read_text())["internal_expected"],
+            ["nas.lan"])
+
+    def test_the_command_line_takes_a_splice(self):
+        from moathut import cli
+        args = parse(["splice", "agent", "*.apple.com"])
+        with mock.patch.object(cli, "splice",
+                               return_value=Applied(True)) as call, \
+                mock.patch("sys.stdout") as out:
+            cli.run_command(args, tool=(), environ=self.env, cwd=self.home,
+                            isatty=False)
+        call.assert_called_once_with("agent", "*.apple.com", internal=False,
+                                     dirs=mock.ANY)
+        said = "".join(c.args[0] for c in out.write.call_args_list)
+        self.assertIn("*.apple.com spliced; its inspector and responder "
+                      "reloaded", said)
 
     def _editor(self, *texts):
         """An editor writing each text in turn, and what it was run as."""

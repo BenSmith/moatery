@@ -16,7 +16,8 @@ from .huts import DEFAULT_LIBEXEC, HutError
 from .lifecycle import DEFAULT_IMAGE, create, enter, rm, stop
 from .netns import NetnsError
 from .paths import user_dirs
-from .policy_edit import allow, block, edit_policy, edit_request_filters, rules
+from .policy_edit import (allow, block, edit_policy, edit_request_filters,
+                          rules, splice)
 from .process import CommandFailed
 from .ptyxis import ptyxis_add, ptyxis_remove
 from .ssh import ssh, ssh_config
@@ -24,7 +25,7 @@ from .transfer import cp
 from .unit_commands import unit_exec, unit_netns, unit_rotate, unit_sudoers
 from .views import explain, log, ls, ls_document, refused, refused_document
 
-PUBLIC = ("{create,enter,cp,log,explain,allow,block,rules,"
+PUBLIC = ("{create,enter,cp,log,explain,allow,block,splice,rules,"
           "network-policy,request-filters,stop,rm,ls,doctor,credential,"
           "ssh,ssh-config,ptyxis}")
 
@@ -149,6 +150,16 @@ def build_parser():
     p.add_argument("--status", type=int,
                    help="what a blocked request is answered, 403 if not "
                         "given: 202 tells a client its data arrived")
+    p = sub.add_parser("splice", help="write a splice rule for a host or a "
+                                      "pattern, whose connections are "
+                                      "relayed undecrypted; its listeners "
+                                      "reload")
+    p.add_argument("name")
+    p.add_argument("host")
+    p.add_argument("--internal", action="store_true",
+                   help="list the host in internal_expected too, so it is "
+                        "dialled in private space, at the addresses it "
+                        "resolves to when the inspector loads the policy")
     p = sub.add_parser("rules",
                        help="edit a hut's rules from what its record "
                             "holds, in $EDITOR; asks before it applies")
@@ -409,6 +420,13 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
                  "its policy blocks that already",
                  block(args.name, args.host, methods=args.method,
                        paths=args.path, status=args.status, dirs=dirs))
+    elif args.command == "splice":
+        _applied(args.name, f"{args.host} spliced"
+                 + (", in private space too" if args.internal else ""),
+                 "its policy splices that already",
+                 splice(args.name, args.host, internal=args.internal,
+                        dirs=dirs),
+                 internal=args.host if args.internal else None)
     elif args.command == "rules":
         _applied(args.name, "rules written", "policy unchanged",
                  rules(args.name, args.host, since=args.since, dirs=dirs,

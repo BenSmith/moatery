@@ -45,7 +45,7 @@ moatery.request_filter    REQUEST_FILTERS_DIGEST_KEY
                           load_request_filters
 moatery.rule_draft        LITERAL Wording draft groups replay said
                           written
-moatery.rule_writes       RuleRefused allow block host_name
+moatery.rule_writes       RuleRefused allow block host_name splice
 moatery.sd_listen         NotSocketActivated
                           inherited_listening_sockets
 ```
@@ -68,11 +68,14 @@ as an object whose keys are promised below. Both take `host` as
 `normalize_hostname` returns it, and do not normalise it themselves.
 
 `rule_writes.allow(doc, policy, host, methods=(), paths=(),
-credential=None, internal=False, *, edit_policy)` and
+credential=None, internal=False, *, edit_policy)`,
 `rule_writes.block(doc, policy, host, methods=(), paths=(),
-status=None)` return a copy of the policy document `doc` with the rules
-that allow or block the host written, one per method and path, or
-None where it says so already; `policy` is `doc` loaded. They raise
+status=None)` and `rule_writes.splice(doc, policy, host,
+internal=False, *, edit_policy)` return a copy of the policy document
+`doc` with the rules that allow, block or splice the host written, one
+per method and path (a splice is of every one), or None where it says
+so already; `policy` is `doc` loaded. A splice is refused while any rule
+but a block of a whole name sits at or inside its host, each named. They raise
 `RuleRefused`, a `ValueError`, for a rule the document cannot hold.
 `host_name(text, *, edit_policy)` is the host an allow names. Where a
 refusal says to edit the whole policy, it names `edit_policy`, the
@@ -96,7 +99,7 @@ the same thing:
 |---|---|---|
 | what the rules decide of a host or request | `explain NAME HOST` | `explain W HOST` |
 | rules drafted from the record | `rules NAME [HOST]` | `rules W [HOST]` |
-| one rule from flags | `allow`, `block NAME HOST` | `suggest W HOST [--block]` |
+| one rule from flags | `allow`, `block`, `splice NAME HOST` | `suggest W HOST [--block \| --splice]` |
 
 moathut writes the rules into the policy document it owns. workloadctl
 writes nothing: its rules live in the operator's TOML, comments and

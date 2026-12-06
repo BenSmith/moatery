@@ -92,7 +92,7 @@ _moathut() {
     case $command in
         "")
             options="--version"
-            names="create enter cp log explain allow block rules
+            names="create enter cp log explain allow block splice rules
                 network-policy request-filters stop rm ls doctor
                 credential ssh ssh-config ptyxis" ;;
         create)
@@ -127,6 +127,9 @@ _moathut() {
             ((n == 0)) && names=$(_moathut_huts) ;;
         block)
             options="--method --path --status"
+            ((n == 0)) && names=$(_moathut_huts) ;;
+        splice)
+            options="--internal"
             ((n == 0)) && names=$(_moathut_huts) ;;
         rules)
             options="--since"

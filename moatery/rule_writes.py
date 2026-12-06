@@ -1,6 +1,6 @@
-"""What an allow or a block of a host writes into a policy document, for
-a program that writes or suggests rules for a person, as moathut's
-`allow` and `block` do.
+"""What an allow, a block or a splice of a host writes into a policy
+document, for a program that writes or suggests rules for a person, as
+moathut's `allow`, `block` and `splice` do.
 
 Each writes a rule for each method and path it is given, `*` for the one
 not given, replacing a rule with the same method, host and path; a path
@@ -12,10 +12,11 @@ rule decides"), so a rule written here never edits a broader one.
 
 import json
 
-from .inspect_document import (BLOCK_STATUS, hostname_bad_character,
-                               hostname_empty_label, hostname_odd_address,
-                               normalize_hostname, parse_rule, path_readings,
-                               rule_host, rule_method, rule_path)
+from .inspect_document import (BLOCK_STATUS, host_within,
+                               hostname_bad_character, hostname_empty_label,
+                               hostname_odd_address, normalize_hostname,
+                               parse_rule, path_readings, rule_host,
+                               rule_method, rule_path)
 
 
 class RuleRefused(ValueError):
@@ -60,7 +61,13 @@ def allow(doc, policy, host, methods=(), paths=(), credential=None,
             f"credential: --credential {held}, or none for a keyless rule")
     written = _written(doc, policy, host, methods, paths, "allow",
                        credential=credential)
-    if not internal or host in policy.internal_expected:
+    return _listed(doc, policy, written, host) if internal else written
+
+
+def _listed(doc, policy, written, host):
+    """`written`, or `doc` if None, with HOST in `internal_expected`; or
+    `written` as it is if HOST is listed already."""
+    if host in policy.internal_expected:
         return written
     written = written or json.loads(json.dumps(doc))
     written["internal_expected"] = [*(doc.get("internal_expected") or []),
@@ -80,6 +87,52 @@ def block(doc, policy, host, methods=(), paths=(), status=None):
         raise RuleRefused(str(exc)) from None
     return _written(doc, policy, host, methods, paths, "block",
                     BLOCK_STATUS if status is None else status)
+
+
+def splice(doc, policy, host, internal=False, *, edit_policy):
+    """The document with HOST spliced, or None if it is so already, and
+    listed if `internal`. A splice is one rule, of every method and path:
+    its connections are relayed undecrypted, by name alone. HOST is a
+    name or a pattern, but never `*`, which is the document's `tls`
+    "splice". A rule at or inside HOST could never run beside it but for
+    a block of a whole name, which is decided by name too: each one is
+    named and the splice refused, to delete them first with
+    `edit_policy`, the calling program's command that edits the whole
+    policy. A rule of every method and path of HOST itself is replaced,
+    as allow and block replace one. With `internal`, HOST, a name, is
+    in `internal_expected` too.
+    """
+    try:
+        host = rule_host(host)
+    except ValueError as exc:
+        raise RuleRefused(str(exc)) from None
+    if host == "*":
+        raise RuleRefused(
+            "a splice of every host is the document's tls \"splice\", "
+            f"written with {edit_policy}")
+    if internal and host.startswith("*."):
+        raise RuleRefused(
+            f"internal_expected holds names, never a pattern such as "
+            f"{host}")
+    for rule in policy.rules:
+        if (rule.action == "splice" and rule[:3] != ("*", host, "*")
+                and host_within(rule.host, host)):
+            raise RuleRefused(
+                f"{host} is inside splice {rule.name}, spliced already")
+    unread = [rule.name for rule in policy.rules
+              if host_within(host, rule.host)
+              and rule[:3] != ("*", host, "*")
+              and not (rule.action == "block" and rule.whole_host)]
+    if unread:
+        one = len(unread) == 1
+        raise RuleRefused(
+            f"{'rule' if one else 'rules'} {', '.join(unread)} "
+            f"{'is' if one else 'are'} at or inside {host}, which a splice "
+            f"leaves unread: only a block of a whole name may stay beside "
+            f"it. Delete {'it' if one else 'them'} first, with "
+            f"{edit_policy}")
+    written = _written(doc, policy, host, (), (), "splice")
+    return _listed(doc, policy, written, host) if internal else written
 
 
 def _written(doc, policy, host, methods, paths, action, status=None,

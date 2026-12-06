@@ -1,5 +1,5 @@
-"""moathut allow, block, rules, network-policy and request-filters: a
-hut's policy changed, checked and applied."""
+"""moathut allow, block, splice, rules, network-policy and
+request-filters: a hut's policy changed, checked and applied."""
 
 import contextlib
 import json
@@ -21,6 +21,7 @@ from moatery.rule_draft import written as drafted_rules
 from moatery.rule_writes import RuleRefused, host_name
 from moatery.rule_writes import allow as allow_rules
 from moatery.rule_writes import block as block_rules
+from moatery.rule_writes import splice as splice_rules
 
 from . import record
 from .huts import (HutError, broker_for, checked_filters, clear_broker,
@@ -87,6 +88,27 @@ def block(name, host, *, methods, paths, status=None, dirs, runner=run,
         if doc is None:
             return None
         return _put(hut, settings, doc, dirs, runner, pause)
+
+
+def splice(name, host, *, internal=False, dirs, runner=run,
+           pause=time.sleep):
+    """Splice HOST, a name or a pattern, in the hut's policy, with HOST
+    in `internal_expected` if `internal`, and apply it. None if it is
+    spliced so already."""
+    with locked(hut_named(name, dirs)):
+        hut, settings = inspected_hut(name, dirs)
+        policy = policy_at(hut.policy)
+        try:
+            doc = splice_rules(json.loads(hut.policy.read_text()), policy,
+                               host, internal, edit_policy=EDIT_POLICY)
+        except RuleRefused as exc:
+            raise HutError(f"splice: {exc}") from None
+        if doc is None:
+            return None
+        applied = _put(hut, settings, doc, dirs, runner, pause)
+    if internal and applied.running:
+        applied = applied._replace(pinned=_pinned(hut, rule_host(host)))
+    return applied
 
 
 def _dumps(doc):
