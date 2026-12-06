@@ -58,7 +58,7 @@ moathut explain NAME HOST [--method M] [--path P] [--override M]...
                 [--json]
 moathut allow NAME HOST [--method M]... [--path P]... [--credential ID]
 moathut block NAME HOST [--method M]... [--path P]... [--status N]
-moathut splice NAME HOST [--internal]
+moathut splice NAME HOST [--internal] [--replace]
 moathut rules NAME [HOST] [--since WINDOW]
 moathut network-policy NAME
 moathut request-filters NAME
@@ -406,9 +406,11 @@ refused as an `internal destination`.
   every method and path: its connections are relayed undecrypted, by
   name alone ([POLICY.md](POLICY.md), "`splice`"), for a client that
   cannot be given the CA. A rule of every method and path of HOST
-  itself is replaced. Any other rule at or inside HOST could never run
-  beside it, but a block of a whole name, so while one is there the
-  splice is refused, naming each, to delete with `network-policy`.
+  itself, an allow or a block, is named and the splice refused, since
+  its requests would go unread; `--replace` replaces it. Any other
+  rule at or inside HOST could never run beside it, but a block of a
+  whole name, so while one is there the splice is refused, naming
+  each, to delete with `network-policy`.
   A host inside a splice already is refused, and so is `*`, which is
   `tls` `"splice"`. `--internal` lists HOST, a name, in
   `internal_expected` too, as `allow --internal` does.

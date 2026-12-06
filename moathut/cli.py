@@ -160,6 +160,9 @@ def build_parser():
                    help="list the host in internal_expected too, so it is "
                         "dialled in private space, at the addresses it "
                         "resolves to when the inspector loads the policy")
+    p.add_argument("--replace", action="store_true",
+                   help="replace the host's rule of every method and path, "
+                        "which a splice is refused beside otherwise")
     p = sub.add_parser("rules",
                        help="edit a hut's rules from what its record "
                             "holds, in $EDITOR; asks before it applies")
@@ -307,6 +310,9 @@ def _applied(name, what, unchanged, applied, responder=True,
         print(f"hut {name}: the rule is keyless: its requests go through "
               f"the broker without {applied.keyless}; key one with "
               f"--credential {applied.keyless}")
+    if applied.replaced:
+        print(f"hut {name}: it replaced the rule {applied.replaced}; its "
+              f"requests are relayed unread now")
     if internal is None:
         return
     if not applied.running:
@@ -425,7 +431,7 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
                  + (", in private space too" if args.internal else ""),
                  "its policy splices that already",
                  splice(args.name, args.host, internal=args.internal,
-                        dirs=dirs),
+                        replace=args.replace, dirs=dirs),
                  internal=args.host if args.internal else None)
     elif args.command == "rules":
         _applied(args.name, "rules written", "policy unchanged",

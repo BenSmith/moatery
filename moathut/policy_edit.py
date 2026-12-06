@@ -90,11 +90,13 @@ def block(name, host, *, methods, paths, status=None, dirs, runner=run,
         return _put(hut, settings, doc, dirs, runner, pause)
 
 
-def splice(name, host, *, internal=False, dirs, runner=run,
-           pause=time.sleep):
+def splice(name, host, *, internal=False, replace=False, dirs,
+           runner=run, pause=time.sleep):
     """Splice HOST, a name or a pattern, in the hut's policy, with HOST
     in `internal_expected` if `internal`, and apply it. None if it is
-    spliced so already."""
+    spliced so already. A rule of every method and path of HOST itself,
+    whose requests a splice would leave unread, is replaced only with
+    `replace`, and named in `replaced`."""
     with locked(hut_named(name, dirs)):
         hut, settings = inspected_hut(name, dirs)
         policy = policy_at(hut.policy)
@@ -105,10 +107,27 @@ def splice(name, host, *, internal=False, dirs, runner=run,
             raise HutError(f"splice: {exc}") from None
         if doc is None:
             return None
+        replaced = next((_rule_line(rule) for rule in policy.rules
+                         if rule[:3] == ("*", rule_host(host), "*")
+                         and rule.action != "splice"), None)
+        if replaced and not replace:
+            raise HutError(f"splice: {rule_host(host)} has the rule "
+                           f"{replaced}, which a splice replaces, leaving "
+                           f"its requests unread; --replace replaces it")
         applied = _put(hut, settings, doc, dirs, runner, pause)
+        applied = applied._replace(replaced=replaced)
     if internal and applied.running:
         applied = applied._replace(pinned=_pinned(hut, rule_host(host)))
     return applied
+
+
+def _rule_line(rule):
+    """A rule as a policy draft writes it: a block with its status, an
+    allow with its credential."""
+    action = (f"block {rule.status}" if rule.action == "block"
+              else f"allow credential={rule.credential}" if rule.credential
+              else rule.action)
+    return f"{rule.name} {action}"
 
 
 def _dumps(doc):
@@ -360,12 +379,14 @@ class Applied(NamedTuple):
     start. `keyless` is the credential of a brokered host an `allow`
     wrote rules without, which the broker sends without its key;
     `pinned`, the addresses in private space the inspector pinned the
-    host an `allow --internal` named to."""
+    host an `allow --internal` named to; `replaced`, the rule a
+    `splice --replace` took the place of."""
     running: bool
     restarted: str | None = None
     moved: bool = False
     keyless: str | None = None
     pinned: tuple | None = None
+    replaced: str | None = None
 
 
 def _apply_policy(hut, settings, staged, broker, runner, pause):

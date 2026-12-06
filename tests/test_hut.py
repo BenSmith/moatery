@@ -3846,6 +3846,31 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(hut.policy.read_text(), before)
         self.assertEqual(host.calls, [])
 
+    def test_a_rule_a_splice_replaces_is_named_and_replaced_if_asked(self):
+        hut, _ = self._create()
+        for rule in ("* api.x * allow", "* api.x * allow credential=agent",
+                     "* api.x * block 202"):
+            with self.subTest(rule=rule):
+                hut.policy.write_text(_document(rule))
+                before, host = hut.policy.read_text(), self._host()
+                with self.assertRaisesRegex(
+                        huts.HutError,
+                        f"splice: api.x has the rule {re.escape(rule)}, "
+                        "which a splice replaces.*--replace"):
+                    policy_edit.splice("agent", "API.x", dirs=self.dirs,
+                                       runner=host, pause=self.fail)
+                self.assertEqual(hut.policy.read_text(), before)
+                self.assertEqual(host.calls, [])
+                self.assertEqual(
+                    policy_edit.splice("agent", "API.x", replace=True,
+                                       dirs=self.dirs, runner=self._host(),
+                                       pause=self.fail),
+                    Applied(True, replaced=rule))
+                self.assertEqual(
+                    json.loads(hut.policy.read_text())["rules"],
+                    [{"method": "*", "host": "api.x", "path": "*",
+                      "action": "splice"}])
+
     def test_splice_internal_says_where_it_is_pinned(self):
         hut, _ = self._create()
         host = self._host(resolved={"nas.lan": ["192.168.0.5"]})
@@ -3866,10 +3891,25 @@ with mock.patch.object(cli, "unit_netns", held):
             cli.run_command(args, tool=(), environ=self.env, cwd=self.home,
                             isatty=False)
         call.assert_called_once_with("agent", "*.apple.com", internal=False,
-                                     dirs=mock.ANY)
+                                     replace=False, dirs=mock.ANY)
         said = "".join(c.args[0] for c in out.write.call_args_list)
         self.assertIn("*.apple.com spliced; its inspector and responder "
                       "reloaded", said)
+        self.assertNotIn("replaced", said)
+
+    def test_the_command_line_says_which_rule_a_splice_replaced(self):
+        from moathut import cli
+        args = parse(["splice", "agent", "api.x", "--replace"])
+        with mock.patch.object(cli, "splice", return_value=Applied(
+                True, replaced="* api.x * allow")) as call, \
+                mock.patch("sys.stdout") as out:
+            cli.run_command(args, tool=(), environ=self.env, cwd=self.home,
+                            isatty=False)
+        call.assert_called_once_with("agent", "api.x", internal=False,
+                                     replace=True, dirs=mock.ANY)
+        said = "".join(c.args[0] for c in out.write.call_args_list)
+        self.assertIn("hut agent: it replaced the rule * api.x * allow; its "
+                      "requests are relayed unread now", said)
 
     def _editor(self, *texts):
         """An editor writing each text in turn, and what it was run as."""

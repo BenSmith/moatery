@@ -129,7 +129,7 @@ _moathut() {
             options="--method --path --status"
             ((n == 0)) && names=$(_moathut_huts) ;;
         splice)
-            options="--internal"
+            options="--internal --replace"
             ((n == 0)) && names=$(_moathut_huts) ;;
         rules)
             options="--since"
