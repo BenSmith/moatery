@@ -14,7 +14,7 @@ from .huts import (HutError, NO_POLICY, every_hut, filtered_policy,
                    inspected_hut, policy_at, running_pid, unit_state,
                    unprotected)
 from .netns import drop_counts, rules_loaded
-from .rule_wording import EDIT_POLICY
+from .rule_wording import edit_policy
 from .process import run
 
 
@@ -102,7 +102,7 @@ def explain(name, host, *, method=None, path=None, overrides=(), dirs,
     hut, _settings = inspected_hut(name, dirs)
     policy = filtered_policy(hut)
     try:
-        host = host_name(host, edit_policy=EDIT_POLICY)
+        host = host_name(host, edit_policy=edit_policy(name))
     except RuleRefused as exc:
         raise HutError(f"explain: {exc}") from None
     if path is not None and not path.startswith("/"):

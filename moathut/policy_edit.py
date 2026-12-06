@@ -29,7 +29,8 @@ from .huts import (HutError, broker_for, checked_filters, clear_broker,
                    policy_at, private_new, reset_broker, unit_state,
                    warn_stderr, write_units)
 from .process import CommandFailed, run
-from .rule_wording import EDIT_POLICY, WORDING
+from .rule_wording import edit_policy as edit_policy_command
+from .rule_wording import wording
 from .units import render
 
 
@@ -43,10 +44,10 @@ def allow(name, host, *, methods, paths, credential=None, internal=False,
         policy = policy_at(hut.policy)
         before = json.loads(hut.policy.read_text())
         try:
-            host = host_name(host, edit_policy=EDIT_POLICY)
+            host = host_name(host, edit_policy=edit_policy_command(name))
             doc = allow_rules(before, policy, host, methods, paths,
                               credential, internal,
-                              edit_policy=EDIT_POLICY)
+                              edit_policy=edit_policy_command(name))
         except RuleRefused as exc:
             raise HutError(f"allow: {exc}") from None
         if doc is None:
@@ -102,7 +103,8 @@ def splice(name, host, *, internal=False, replace=False, dirs,
         policy = policy_at(hut.policy)
         try:
             doc = splice_rules(json.loads(hut.policy.read_text()), policy,
-                               host, internal, edit_policy=EDIT_POLICY)
+                               host, internal,
+                               edit_policy=edit_policy_command(name))
         except RuleRefused as exc:
             raise HutError(f"splice: {exc}") from None
         if doc is None:
@@ -234,12 +236,12 @@ def rules(name, narrow=None, *, since=None, dirs, environ, isatty,
               + ("" if narrow is None else f" to {narrow}")
               + ("" if since is None else f" in the last {since}"))
         return None
-    text, drafted = draft_rules(policy, grouped, narrow, wording=WORDING)
+    text, drafted = draft_rules(policy, grouped, narrow, wording=wording(name))
 
     def check(edited):
         try:
             new = drafted_rules(doc, edited, drafted, grouped,
-                                wording=WORDING)
+                                wording=wording(name))
         except ValueError as exc:
             raise HutError(f"rules: {exc}") from None
         if new is None:

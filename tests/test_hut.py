@@ -49,7 +49,7 @@ from moatery import rule_draft, rule_writes
 from moathut import (credential_commands, doctor, huts, lifecycle, netns,
                      policy_edit, process, record, seccomp, transfer,
                      unit_commands, views)
-from moathut.rule_wording import EDIT_POLICY, WORDING
+from moathut.rule_wording import edit_policy, wording
 from moathut.cli import main, parse
 from moathut.credentials import (Broker, Credential, CredentialError,
                                      brokering, describe)
@@ -69,17 +69,17 @@ DESIGN = Path(REPO_ROOT) / "docs" / "DESIGN.md"
 # moathut's policy_edit calls them.
 document = types.SimpleNamespace(
     RuleRefused=rule_writes.RuleRefused, kept_keys=rule_writes.kept_keys,
-    allow=partial(rule_writes.allow, edit_policy=EDIT_POLICY),
+    allow=partial(rule_writes.allow, edit_policy=edit_policy("agent")),
     block=rule_writes.block,
-    splice=partial(rule_writes.splice, edit_policy=EDIT_POLICY),
-    host_name=partial(rule_writes.host_name, edit_policy=EDIT_POLICY),
+    splice=partial(rule_writes.splice, edit_policy=edit_policy("agent")),
+    host_name=partial(rule_writes.host_name, edit_policy=edit_policy("agent")),
     dumps=policy_edit._dumps)
 hut_rules = types.SimpleNamespace(
     groups=rule_draft.groups, decided=rule_draft.decided,
     replay=rule_draft.replay, said=rule_draft.said,
     outcome=rule_draft.outcome, word=rule_draft.word,
-    draft=partial(rule_draft.draft, wording=WORDING),
-    written=partial(rule_draft.written, wording=WORDING))
+    draft=partial(rule_draft.draft, wording=wording("agent")),
+    written=partial(rule_draft.written, wording=wording("agent")))
 
 def setUpModule():
     """The host enforces SELinux, whatever this one does."""
@@ -1632,7 +1632,7 @@ class TestRulesDraft(unittest.TestCase):
         self.assertNotRegex(text, r"(?m)\s/p/[012]\s")
         self.assertRegex(text, r"(?m)\s/p/22\s")
         self.assertIn("# 3 more under * files.example /p/*\nblock", text)
-        self.assertIn("moathut rules NAME HOST, shows every line", text)
+        self.assertIn("moathut rules agent HOST, shows every line", text)
 
     def test_another_program_s_wording_is_its_own(self):
         """moatery's draft and refusals name the calling program's
@@ -3837,7 +3837,8 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertIsNone(policy_edit.splice("agent", "ok.example",
                                              dirs=self.dirs, runner=host))
         for name, words in (("git.example", "splice: rule GET git.example "
-                                            r"\* is at or inside"),
+                                            r"\* is at or inside.* with "
+                                            "moathut network-policy agent$"),
                             ("a b", "splice: host")):
             with self.subTest(name=name), \
                     self.assertRaisesRegex(huts.HutError, words):
