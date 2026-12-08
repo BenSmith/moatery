@@ -3507,6 +3507,24 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertRegex(line, r"^hut agent: policy: .*broker does not "
                                r"hold k$")
 
+    def test_ls_counts_a_broken_policy_by_its_broker(self):
+        """With a warning naming the hut, whatever the policy's text."""
+        self._add()
+        hut, _ = self._create(policy=self._brokered())
+        hut.policy.write_text('{"rules": []')
+        said = []
+        self.assertEqual(
+            credential_commands.credential_ls(dirs=self.dirs,
+                                              warn=said.append),
+            [("k", "K", "api.x", "agent")])
+        (line,) = said
+        self.assertRegex(line, r"^hut agent: policy: .*broker holds$")
+        hut.broker_file.unlink()
+        self.assertEqual(
+            credential_commands.credential_ls(dirs=self.dirs,
+                                              warn=said.append),
+            [("k", "K", "api.x", "-")])
+
     def test_enter_starts_a_stopped_broker_and_says_if_it_did_not(self):
         self._add()
         self._create(policy=self._brokered())

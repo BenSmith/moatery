@@ -42,14 +42,19 @@ def _naming(credential, dirs):
 
 
 def _unit_loads(hut, credential):
-    """Whether the hut's broker's unit loads the credential, as it was
-    last written."""
+    return credential in _unit_credentials(hut)
+
+
+def _unit_credentials(hut):
+    """The credentials the hut's broker's unit loads, as it was last
+    written."""
     try:
         text = hut.broker_file.read_text()
     except FileNotFoundError:
-        return False
-    return any(line.startswith(f"LoadCredentialEncrypted={credential}:")
-               for line in text.splitlines())
+        return set()
+    key = "LoadCredentialEncrypted="
+    return {line[len(key):].split(":", 1)[0]
+            for line in text.splitlines() if line.startswith(key)}
 
 
 def _replace(path, data, mode=0o600):
@@ -144,12 +149,19 @@ def credential_add(credential, secret, *, hosts, env, auth_header,
     return [hut.name for hut, _, _ in huts], changed
 
 
-def credential_ls(*, dirs):
+def credential_ls(*, dirs, warn=warn_stderr):
+    """A hut whose policy does not load is listed by the credentials its
+    broker's unit loads, with a warning."""
     named = {}
     for hut, settings in every_hut(dirs):
         if not settings.inspected:
             continue
-        for _, credential in policy_at(hut.policy).credentials:
+        try:
+            held = {c for _, c in policy_at(hut.policy).credentials}
+        except HutError as exc:
+            warn(f"hut {hut.name}: {exc}; listed by what its broker holds")
+            held = _unit_credentials(hut)
+        for credential in held:
             named.setdefault(credential, set()).add(hut.name)
     rows = []
     for path in sorted(credentials_root(dirs).glob("*.json")):

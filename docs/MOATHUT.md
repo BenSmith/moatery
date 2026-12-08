@@ -659,10 +659,12 @@ its broker's unit holds the credential: that is refused until the policy
 is fixed, since the unit cannot be written again before.
 
 **credential ls** lists each credential: its ID, its variable, its
-hosts, and the huts whose policy names it. **credential rm** refuses
-while a hut's policy names the credential. For a hut whose policy does
-not load, it refuses while the hut's broker's unit holds the credential;
-otherwise it warns that the policy is broken and goes on.
+hosts, and the huts whose policy names it. A hut whose policy does not
+load is warned about and counted by the credentials its broker's unit
+holds. **credential rm** refuses while a hut's policy names the
+credential. For a hut whose policy does not load, it refuses while the
+hut's broker's unit holds the credential; otherwise it warns that the
+policy is broken and goes on.
 
 A credential's hosts are the most it is sent to. A hut's policy keys a
 rule with a credential ([POLICY.md](POLICY.md), "Brokered hosts"), and
