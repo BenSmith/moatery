@@ -5735,6 +5735,19 @@ class TestDoctor(unittest.TestCase):
         self.assertIn("journalctl --user -u moathut-agent.service",
                       row.detail)
 
+    def test_a_stopped_hut_whose_policy_does_not_load_fails(self):
+        """Its next start would: said while it is stopped, not only once
+        it runs."""
+        hut, _ = self._create()
+        runner = self._up(states={"moathut-agent.service": "inactive"})
+        hut.policy.write_text('{"rules": ')
+        stopped = self._one(runner)
+        self.assertEqual([(r.check, r.verdict) for r in stopped],
+                         [("state", doctor.OK), ("policy", doctor.FAIL)])
+        self.assertIn("will not start; moathut network-policy agent",
+                      stopped[1].detail)
+        self.assertTrue(doctor.failed(self._rows(runner=runner)))
+
     def test_a_companion_unit_down_fails_naming_it_and_its_symptom(self):
         hut, _ = self._create()
         for unit, check, said in (

@@ -75,8 +75,14 @@ class Readings(NamedTuple):
 
 def gather(hut, settings, dirs, runner):
     state = unit_state(hut.service, runner) or "unknown"
-    if not settings.inspected or state not in UP_STATES:
-        return Readings(hut, state, settings.inspected)
+    if not settings.inspected:
+        return Readings(hut, state, False)
+    if state not in UP_STATES:
+        try:
+            filtered_policy(hut)
+        except HutError as exc:
+            return Readings(hut, state, True, policy_error=str(exc))
+        return Readings(hut, state, True)
     units = [(hut.netns_service, "namespace",
               "the hut has no network namespace")]
     units += [(unit, what, symptom.replace("its ", "the hut's ", 1))
@@ -278,6 +284,11 @@ def rows(r, now):
     first = state_row(r)
     yield first
     if r.state not in UP_STATES:
+        # Its next start loads the policy first, and fails on one that
+        # does not load.
+        if r.inspected and r.policy_error is not None:
+            yield Row("policy", FAIL, f"{r.policy_error}: the hut will not "
+                      f"start; moathut network-policy {r.hut.name} edits it")
         return
     if not r.inspected:
         yield Row("inspected", OK, "not inspected: created with "

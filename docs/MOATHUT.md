@@ -192,8 +192,10 @@ without the rules it should have, with a warning on stderr.
 in it is not working and what to run about it, a row to each part:
 `ok`, `warn` or `fail`. It exits 1 if a row fails; a warning fails
 nothing. It reads, and changes nothing: no fix, no restart, no probe of
-the network. A stopped hut is one row and is not unhealthy; a hut with
-no network policy is its state and `not inspected`. Of a running,
+the network. A stopped hut is one row and is not unhealthy, unless its
+policy does not load: a second row, `policy`, fails, since its next
+start would. A hut with no network policy is its state and `not
+inspected`. Of a running,
 inspected hut (`doctor.rows`):
 
 - `state`: its workload's unit; `failed` fails, naming the journal,
