@@ -202,10 +202,13 @@ def credential_rm(credential, *, dirs, warn=warn_stderr):
     why = []
     if named:
         why.append(f"named by the policy of {', '.join(named)}")
-    if held:
-        why.append(f"held by the broker of {', '.join(held)}, whose policy "
-                   "does not load; fix it first with moathut network-policy "
-                   f"{held[0]}")
+    if len(held) == 1:
+        why.append(f"held by the broker of {held[0]}, whose policy does not "
+                   f"load; fix it first with moathut network-policy {held[0]}")
+    elif held:
+        why.append(f"held by the brokers of {', '.join(held)}, whose policies "
+                   "do not load; fix each first with moathut network-policy "
+                   "NAME")
     if why:
         raise HutError(f"credential {credential} is {'; and '.join(why)}")
     sealed(dirs, credential).unlink(missing_ok=True)

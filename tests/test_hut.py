@@ -3495,6 +3495,23 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(said, [])
         self.assertTrue(described(self.dirs, "k").exists())
 
+    def test_a_refusal_names_each_hut_keeping_it_and_why(self):
+        """A readable policy that names it, and two broken ones whose
+        brokers hold it: each said, with its own remedy."""
+        self._add()
+        self._create(policy=self._brokered())
+        for name in ("b1", "b2"):
+            hut, _ = self._create(name, policy=self._brokered())
+            hut.policy.write_text('{"rules": ')
+        with self.assertRaisesRegex(
+                huts.HutError,
+                "^credential k is named by the policy of agent; and held by "
+                "the brokers of b1, b2, whose policies do not load; fix each "
+                "first with moathut network-policy NAME$"):
+            credential_commands.credential_rm("k", dirs=self.dirs,
+                                              warn=[].append)
+        self.assertTrue(described(self.dirs, "k").exists())
+
     def test_a_broken_policy_whose_broker_lacks_it_is_passed_over(self):
         """With a warning naming the hut: a hut that cannot start does
         not keep every credential, its policy's text included."""
