@@ -3420,8 +3420,49 @@ with mock.patch.object(cli, "unit_netns", held):
         before = described(self.dirs, "k").read_text()
         with self.assertRaisesRegex(huts.HutError,
                                     "hut agent: .*for api.y only"):
-            self._add(hosts=["api.y"])
+            self._add(hosts=["api.y"], drop_hosts=["API.x:443"])
         self.assertEqual(described(self.dirs, "k").read_text(), before)
+
+    def test_a_host_given_again_is_added_to_its_hosts(self):
+        """So a hut keying one of them keeps it while another is keyed;
+        a host dropped is taken away, and one it lacks refused."""
+        self._add()
+        self._create(policy=self._brokered())
+        self._add(hosts=["api.y", "api.x"])
+        self.assertEqual(
+            json.loads(described(self.dirs, "k").read_text())["hosts"],
+            ["api.x", "api.y"])
+        self._add(hosts=[], drop_hosts=["api.y"])
+        self.assertEqual(
+            json.loads(described(self.dirs, "k").read_text())["hosts"],
+            ["api.x"])
+        before = described(self.dirs, "k").read_text()
+        with self.assertRaisesRegex(huts.HutError,
+                                    "--drop-host 'api.z' is not one"):
+            self._add(hosts=["api.y"], drop_hosts=["api.z"])
+        self.assertEqual(described(self.dirs, "k").read_text(), before)
+
+    def test_a_broken_policy_stops_an_add_only_if_its_broker_holds_it(self):
+        """Its broker's unit cannot be written again until the policy
+        loads, and would keep a dropped host and the old key; a hut whose
+        broker lacks the credential is passed over, the others written."""
+        self._add()
+        brokered, _ = self._create(policy=self._brokered())
+        plain, _ = self._create("plain")
+        hut, _ = self._create("other", policy=self._brokered())
+        brokered.policy.write_text('{"rules": ')
+        before = described(self.dirs, "k").read_text()
+        with self.assertRaisesRegex(
+                huts.HutError, "hut agent: policy: .*its broker holds k, "
+                               "so fix it first with moathut "
+                               "network-policy agent"):
+            self._add(secret="sk-new", hosts=[], env="K2")
+        self.assertEqual(described(self.dirs, "k").read_text(), before)
+        brokered.policy.write_text(self._brokered().read_text())
+        plain.policy.write_text('{"rules": [{"credential": "k"}]}')
+        (replaced, _), _ = self._add(secret="sk-new", hosts=[], env="K2")
+        self.assertEqual(replaced, ["agent", "other"])
+        self.assertIn("K2=", hut.container_file.read_text())
 
     def test_a_credential_a_hut_names_is_not_removed(self):
         self._add()
@@ -3434,6 +3475,37 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(list(credentials_root(self.dirs).iterdir()), [])
         with self.assertRaisesRegex(huts.HutError, "no credential"):
             credential_commands.credential_rm("k", dirs=self.dirs)
+
+    def test_a_broken_policy_whose_broker_holds_a_credential_keeps_it(self):
+        """Whatever the policy's text: the broker's unit loads it, and
+        its next start would fail without it."""
+        self._add()
+        hut, _ = self._create(policy=self._brokered())
+        said = []
+        for text in ('{"rules": [{"host": "api.x", "credential": "k"}]}',
+                     '{"rules": []}', '{"rules": '):
+            hut.policy.write_text(text)
+            with self.subTest(text=text), self.assertRaisesRegex(
+                    huts.HutError, "named by the policy of agent"):
+                credential_commands.credential_rm("k", dirs=self.dirs,
+                                                  warn=said.append)
+        self.assertEqual(said, [])
+        self.assertTrue(described(self.dirs, "k").exists())
+
+    def test_a_broken_policy_whose_broker_lacks_it_is_passed_over(self):
+        """With a warning naming the hut: a hut that cannot start does
+        not keep every credential, its policy's text included."""
+        self._add()
+        hut, _ = self._create()
+        hut.policy.write_text('{"rules": [{"host": "api.x", '
+                              '"credential": "k"}')
+        said = []
+        credential_commands.credential_rm("k", dirs=self.dirs,
+                                          warn=said.append)
+        self.assertFalse(described(self.dirs, "k").exists())
+        (line,) = said
+        self.assertRegex(line, r"^hut agent: policy: .*broker does not "
+                               r"hold k$")
 
     def test_enter_starts_a_stopped_broker_and_says_if_it_did_not(self):
         self._add()
@@ -3559,10 +3631,10 @@ with mock.patch.object(cli, "unit_netns", held):
 
     def test_the_command_line_takes_a_credential(self):
         args = parse(["credential", "add", "k", "--host", "a", "--host",
-                      "b", "--env", "K"])
+                      "b", "--drop-host", "c", "--env", "K"])
         self.assertEqual((args.credential_command, args.id, args.host,
-                          args.env, args.auth_header),
-                         ("add", "k", ["a", "b"], "K", None))
+                          args.drop_host, args.env, args.auth_header),
+                         ("add", "k", ["a", "b"], ["c"], "K", None))
 
     def test_the_secret_is_read_from_a_pipe_or_asked_for(self):
         """Asked without echo at a terminal; never an argument."""

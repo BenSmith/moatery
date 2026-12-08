@@ -216,10 +216,14 @@ def build_parser():
     ).add_subparsers(dest="credential_command", required=True)
     p = credential.add_parser(
         "add", help="seal the secret on standard input as ID; an ID that "
-                    "exists is replaced, keeping what is not given")
+                    "exists is replaced, keeping what is not given and "
+                    "adding each --host")
     p.add_argument("id")
     p.add_argument("--host", action="append", default=[],
                    help="a host the secret is sent to; repeatable")
+    p.add_argument("--drop-host", action="append", default=[],
+                   metavar="HOST",
+                   help="a host it is no longer sent to; repeatable")
     p.add_argument("--env", metavar="VARIABLE",
                    help="the variable a hut holds the placeholder in")
     p.add_argument("--auth-header", metavar="FIELD",
@@ -273,7 +277,8 @@ def _secret(credential, stdin):
 def run_credential(args, *, dirs, stdin):
     if args.credential_command == "add":
         huts, moved = credential_add(
-            args.id, _secret(args.id, stdin), hosts=args.host, env=args.env,
+            args.id, _secret(args.id, stdin), hosts=args.host,
+            drop_hosts=args.drop_host, env=args.env,
             auth_header=args.auth_header, auth_format=args.auth_format,
             placeholder_prefix=args.placeholder_prefix, dirs=dirs)
         print(f"credential {args.id} sealed")

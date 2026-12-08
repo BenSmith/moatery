@@ -62,7 +62,8 @@ moathut splice NAME HOST [--internal] [--replace]
 moathut rules NAME [HOST] [--since WINDOW]
 moathut network-policy NAME
 moathut request-filters NAME
-moathut credential add ID [--host HOST]... [--env VARIABLE]
+moathut credential add ID [--host HOST]... [--drop-host HOST]...
+                   [--env VARIABLE]
                    [--auth-header FIELD] [--auth-format FORMAT]
                    [--placeholder-prefix PREFIX]
 moathut credential ls
@@ -645,17 +646,23 @@ prefix is 1 to 48 ASCII letters, digits, underscores or dashes, starting
 with a letter or digit; 32 random hexadecimal digits follow it.
 
 Adding an ID that exists replaces it: the secret, and whichever of the
-hosts, variable, header and format are given; the placeholder stays.
+variable, header and format are given; the placeholder stays. Each
+`--host` is added to its hosts and each `--drop-host` taken from them; a
+host it lacks is refused.
 An explicit prefix keeps a matching placeholder, or generates a new one.
 The units of every hut whose policy names it are written again and a
 running broker is restarted, which a request in the gap finds refused.
 A changed variable or placeholder reaches a running workload at its
 next start. A replacement a hut could no longer hold is refused, and
-nothing changes.
+nothing changes. A hut whose policy does not load is passed over, unless
+its broker's unit holds the credential: that is refused until the policy
+is fixed, since the unit cannot be written again before.
 
 **credential ls** lists each credential: its ID, its variable, its
 hosts, and the huts whose policy names it. **credential rm** refuses
-while a hut's policy names the credential.
+while a hut's policy names the credential. For a hut whose policy does
+not load, it refuses while the hut's broker's unit holds the credential;
+otherwise it warns that the policy is broken and goes on.
 
 A credential's hosts are the most it is sent to. A hut's policy keys a
 rule with a credential ([POLICY.md](POLICY.md), "Brokered hosts"), and

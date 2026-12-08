@@ -3,12 +3,14 @@
 import os
 
 from moatery.broker_profiles import (BROKER_DEFAULT_AUTH_FORMAT,
-                                     BROKER_DEFAULT_AUTH_HEADER)
+                                     BROKER_DEFAULT_AUTH_HEADER,
+                                     normalize_host)
 
 from . import credentials
 from .credentials import CredentialError, describe
 from .huts import (HutError, PASSED_THROUGH, broker_for, broker_state,
-                   every_hut, policy_at, reset_broker, write_units)
+                   every_hut, policy_at, reset_broker, warn_stderr,
+                   write_units)
 from .paths import credentials_root, described, sealed, valid_name
 from .process import run
 from .units import CA_VARIABLES
@@ -20,13 +22,34 @@ RESERVED = CA_VARIABLES + PASSED_THROUGH
 
 def _naming(credential, dirs):
     """The huts whose policies name the credential, with their settings
-    and policies."""
+    and policies. A hut whose policy does not load is passed over unless
+    its broker's unit holds the credential: that unit cannot be written
+    again until the policy loads."""
     for hut, settings in every_hut(dirs):
         if not settings.inspected:
             continue
-        policy = policy_at(hut.policy)
+        try:
+            policy = policy_at(hut.policy)
+        except HutError as exc:
+            if _unit_loads(hut, credential):
+                raise HutError(
+                    f"hut {hut.name}: {exc}; its broker holds "
+                    f"{credential}, so fix it first with moathut "
+                    f"network-policy {hut.name}") from None
+            continue
         if any(c == credential for _, c in policy.credentials):
             yield hut, settings, policy
+
+
+def _unit_loads(hut, credential):
+    """Whether the hut's broker's unit loads the credential, as it was
+    last written."""
+    try:
+        text = hut.broker_file.read_text()
+    except FileNotFoundError:
+        return False
+    return any(line.startswith(f"LoadCredentialEncrypted={credential}:")
+               for line in text.splitlines())
 
 
 def _replace(path, data, mode=0o600):
@@ -40,9 +63,11 @@ def _replace(path, data, mode=0o600):
 
 
 def credential_add(credential, secret, *, hosts, env, auth_header,
-                   auth_format, dirs, runner=run, placeholder_prefix=None):
-    """Seal the secret, or replace one sealed before: what is not given is
-    kept, and so is the placeholder. The huts naming it are written
+                   auth_format, dirs, runner=run, placeholder_prefix=None,
+                   drop_hosts=()):
+    """Seal the secret, or replace one sealed before: `hosts` are added
+    to its hosts and `drop_hosts` taken from them, what else is not given
+    is kept, and so is the placeholder. The huts naming it are written
     again and their brokers restarted. An explicit prefix keeps a
     matching placeholder, or generates a new one. Returns their names
     and whether the variable or placeholder changed, which a running
@@ -59,13 +84,20 @@ def credential_add(credential, secret, *, hosts, env, auth_header,
         old = credentials.Credential(
             credential, (), env, BROKER_DEFAULT_AUTH_HEADER,
             BROKER_DEFAULT_AUTH_FORMAT, credentials.placeholder())
+    dropped = {normalize_host(host): host for host in drop_hosts}
+    unheld = [host for normal, host in dropped.items()
+              if normal not in old.hosts]
+    if unheld:
+        raise HutError(f"credential: --drop-host {unheld[0]!r} is not one "
+                       f"of {credential}'s hosts")
     try:
         fiction = old.placeholder
         if placeholder_prefix is not None:
             generated = credentials.placeholder(placeholder_prefix)
             if not fiction.startswith(placeholder_prefix):
                 fiction = generated
-        new = describe(credential, hosts or old.hosts, env or old.env,
+        kept = [host for host in old.hosts if host not in dropped]
+        new = describe(credential, kept + list(hosts), env or old.env,
                        auth_header or old.auth_header,
                        auth_format or old.auth_format, fiction,
                        secret.strip(), reserved=RESERVED)
@@ -127,11 +159,31 @@ def credential_ls(*, dirs):
     return rows
 
 
-def credential_rm(credential, *, dirs):
+def _named_by(credential, dirs, warn):
+    """The names of the huts whose policies name the credential. A hut
+    whose policy does not load names it if its broker's unit loads it;
+    one whose unit does not is warned about and passed over."""
+    for hut, settings in every_hut(dirs):
+        if not settings.inspected:
+            continue
+        try:
+            policy = policy_at(hut.policy)
+        except HutError as exc:
+            if _unit_loads(hut, credential):
+                yield hut.name
+            else:
+                warn(f"hut {hut.name}: {exc}; its broker does not hold "
+                     f"{credential}")
+            continue
+        if any(c == credential for _, c in policy.credentials):
+            yield hut.name
+
+
+def credential_rm(credential, *, dirs, warn=warn_stderr):
     if not valid_name(credential) or not described(dirs,
                                                     credential).exists():
         raise HutError(f"no credential {credential}")
-    huts = [hut.name for hut, _, _ in _naming(credential, dirs)]
+    huts = list(_named_by(credential, dirs, warn))
     if huts:
         raise HutError(f"credential {credential} is named by the policy of "
                        f"{', '.join(huts)}")

@@ -34,8 +34,8 @@ _moathut_credentials() {
 _moathut_takes_value() {
     case $1 in
         --network-policy | --image | --mount | --seccomp | --like | \
-            --request-filters | --method | --path | --host | --env | \
-            --auth-header | --auth-format | --placeholder-prefix | \
+            --request-filters | --method | --path | --host | --drop-host | \
+            --env | --auth-header | --auth-format | --placeholder-prefix | \
             --preserve-fds | --status | --credential | --override | \
             --since | --via)
             return 0 ;;
@@ -83,8 +83,8 @@ _moathut() {
             COMPREPLY=($(compgen -W "GET HEAD POST PUT PATCH DELETE
                 OPTIONS" -- "$cur"))
             return ;;
-        --image | --path | --host | --env | --auth-header | --auth-format | \
-            --placeholder-prefix | --status | --since)
+        --image | --path | --host | --drop-host | --env | --auth-header | \
+            --auth-format | --placeholder-prefix | --status | --since)
             return ;;
     esac
 
@@ -156,8 +156,8 @@ _moathut() {
             case ${pos[1]} in
                 "") names="add ls rm" ;;
                 add)
-                    options="--host --env --auth-header --auth-format
-                        --placeholder-prefix"
+                    options="--host --drop-host --env --auth-header
+                        --auth-format --placeholder-prefix"
                     ((n == 1)) && names=$(_moathut_credentials) ;;
                 rm) ((n == 1)) && names=$(_moathut_credentials) ;;
             esac ;;

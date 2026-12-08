@@ -487,8 +487,9 @@ Inside, `echo $ANTHROPIC_API_KEY` shows a placeholder. A client using
 it works as if it held the real key.
 
 **Replace a key** by running `credential add` again with the same ID.
-Only the new secret is required. Hosts, variable, header and format
-stay as they were unless you give them again. The broker of each hut
+Only the new secret is required. Each `--host` given is added to the
+key's hosts, and `--drop-host` takes one away. The variable, header and
+format stay as they were unless you give them again. The broker of each hut
 using the key restarts with the new one; neither the inspector nor the
 workload does. A request made during that moment is refused, not sent
 without a key.
