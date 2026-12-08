@@ -5751,6 +5751,17 @@ class TestDoctor(unittest.TestCase):
                       stopped[1].detail)
         self.assertTrue(doctor.failed(self._rows(runner=runner)))
 
+    def test_a_stopped_huts_broken_request_filters_fail_without_its_start(self):
+        """Its start reads only the policy, so it starts; its inspector
+        loads the filters too, and does not start without them."""
+        hut, _ = self._create()
+        runner = self._up(states={"moathut-agent.service": "inactive"})
+        hut.request_filters.write_text("{")
+        (_, row) = self._one(runner)
+        self.assertEqual((row.check, row.verdict), ("policy", doctor.FAIL))
+        self.assertTrue(row.detail.startswith("request filters: "), row.detail)
+        self.assertIn("the hut starts without its inspector", row.detail)
+
     def test_a_companion_unit_down_fails_naming_it_and_its_symptom(self):
         hut, _ = self._create()
         for unit, check, said in (

@@ -20,8 +20,8 @@ from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY
 from . import credentials
 from .credentials import CredentialError
 from .huts import (HutError, UP_STATES, every_hut, filtered_policy,
-                   hut_named, listeners, selinux_enforcing, unit_state,
-                   unprotected)
+                   hut_named, listeners, policy_at, selinux_enforcing,
+                   unit_state, unprotected)
 from .paths import sealed
 from .process import run
 
@@ -57,7 +57,9 @@ class Readings(NamedTuple):
     """What doctor read of one hut. `status` is the inspector's status
     document, None with its unit not active; `status_error` says why a
     running inspector's could not be read. `policy_error` is the policy
-    or request filters' refusal, with the digests then empty."""
+    or request filters' refusal, with the digests then empty; of a stopped
+    hut, `unstartable` says it is the policy's, which its start reads too,
+    and not only its inspector."""
     hut: object
     state: str
     inspected: bool
@@ -71,6 +73,7 @@ class Readings(NamedTuple):
     ca: str | None = None
     bundle: str | None = None
     credentials: tuple = ()
+    unstartable: bool = False
 
 
 def gather(hut, settings, dirs, runner):
@@ -78,6 +81,13 @@ def gather(hut, settings, dirs, runner):
     if not settings.inspected:
         return Readings(hut, state, False)
     if state not in UP_STATES:
+        # Its start writes the units from the policy, so fails without
+        # one; its inspector loads the request filters as well.
+        try:
+            policy_at(hut.policy)
+        except HutError as exc:
+            return Readings(hut, state, True, policy_error=str(exc),
+                            unstartable=True)
         try:
             filtered_policy(hut)
         except HutError as exc:
@@ -284,11 +294,12 @@ def rows(r, now):
     first = state_row(r)
     yield first
     if r.state not in UP_STATES:
-        # Its next start loads the policy first, and fails on one that
-        # does not load.
         if r.inspected and r.policy_error is not None:
-            yield Row("policy", FAIL, f"{r.policy_error}: the hut will not "
-                      f"start; moathut network-policy {r.hut.name} edits it")
+            effect = ("the hut will not start" if r.unstartable else
+                      "the hut starts without its inspector, which refuses "
+                      "every request until it loads them")
+            yield Row("policy", FAIL, f"{r.policy_error}: {effect}; moathut "
+                      f"network-policy {r.hut.name} edits it")
         return
     if not r.inspected:
         yield Row("inspected", OK, "not inspected: created with "
