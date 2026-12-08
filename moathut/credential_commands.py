@@ -172,9 +172,10 @@ def credential_ls(*, dirs, warn=warn_stderr):
 
 
 def _named_by(credential, dirs, warn):
-    """The names of the huts whose policies name the credential. A hut
-    whose policy does not load names it if its broker's unit loads it;
-    one whose unit does not is warned about and passed over."""
+    """The huts that keep the credential, each name with whether it is
+    its broker's unit alone that does: a hut whose policy does not load
+    keeps it if that unit loads it; one whose unit does not is warned
+    about and passed over."""
     for hut, settings in every_hut(dirs):
         if not settings.inspected:
             continue
@@ -182,22 +183,30 @@ def _named_by(credential, dirs, warn):
             policy = policy_at(hut.policy)
         except HutError as exc:
             if _unit_loads(hut, credential):
-                yield hut.name
+                yield hut.name, True
             else:
                 warn(f"hut {hut.name}: {exc}; its broker does not hold "
                      f"{credential}")
             continue
         if any(c == credential for _, c in policy.credentials):
-            yield hut.name
+            yield hut.name, False
 
 
 def credential_rm(credential, *, dirs, warn=warn_stderr):
     if not valid_name(credential) or not described(dirs,
                                                     credential).exists():
         raise HutError(f"no credential {credential}")
-    huts = list(_named_by(credential, dirs, warn))
-    if huts:
-        raise HutError(f"credential {credential} is named by the policy of "
-                       f"{', '.join(huts)}")
+    keeping = list(_named_by(credential, dirs, warn))
+    named = [name for name, by_unit in keeping if not by_unit]
+    held = [name for name, by_unit in keeping if by_unit]
+    why = []
+    if named:
+        why.append(f"named by the policy of {', '.join(named)}")
+    if held:
+        why.append(f"held by the broker of {', '.join(held)}, whose policy "
+                   "does not load; fix it first with moathut network-policy "
+                   f"{held[0]}")
+    if why:
+        raise HutError(f"credential {credential} is {'; and '.join(why)}")
     sealed(dirs, credential).unlink(missing_ok=True)
     described(dirs, credential).unlink()

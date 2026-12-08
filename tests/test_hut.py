@@ -3486,7 +3486,10 @@ with mock.patch.object(cli, "unit_netns", held):
                      '{"rules": []}', '{"rules": '):
             hut.policy.write_text(text)
             with self.subTest(text=text), self.assertRaisesRegex(
-                    huts.HutError, "named by the policy of agent"):
+                    huts.HutError, "^credential k is held by the broker of "
+                                   "agent, whose policy does not load; fix "
+                                   "it first with moathut network-policy "
+                                   "agent$"):
                 credential_commands.credential_rm("k", dirs=self.dirs,
                                                   warn=said.append)
         self.assertEqual(said, [])
