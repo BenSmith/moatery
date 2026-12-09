@@ -281,6 +281,18 @@ huts[].unprotected          its namespace has no moatery rules
 huts[].ssh                  false for create --no-ssh
 ```
 
+## moathut credential ls --json
+
+`moathut credential ls --json` prints one object, a credential to an
+element of `credentials`:
+
+```
+credentials[].id
+credentials[].env            the variable a hut holds its placeholder in
+credentials[].hosts          the hosts it is sent to
+credentials[].huts           the huts whose policies name it; may be empty
+```
+
 ## moathut doctor --json
 
 `moathut doctor [NAME] --json` prints one object: a hut to an element of

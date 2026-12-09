@@ -166,6 +166,8 @@ class TestTheCompletion(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.complete(line), {"anthropic"})
         self.assertEqual(self.complete("moathut credential ls "), set())
+        self.assertEqual(self.complete("moathut credential ls --"),
+                         {"--json", "--help"})
 
     def test_the_seccomp_profiles_are_offered_beside_files(self):
         self.assertLessEqual({"strict", "debug"},

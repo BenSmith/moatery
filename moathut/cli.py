@@ -10,7 +10,8 @@ from pathlib import Path
 
 from moatery.rule_draft import LITERAL
 
-from .credential_commands import credential_add, credential_ls, credential_rm
+from .credential_commands import (credential_add, credential_ls,
+                                  credential_ls_document, credential_rm)
 from .doctor import doctor, doctor_document, failed, lines
 from .huts import DEFAULT_LIBEXEC, HutError
 from .lifecycle import DEFAULT_IMAGE, create, enter, rm, stop
@@ -233,7 +234,9 @@ def build_parser():
     p.add_argument("--placeholder-prefix", metavar="PREFIX",
                    help="generate a placeholder with this non-secret "
                         "prefix; keep an existing one if it matches")
-    credential.add_parser("ls", help="list the credentials")
+    p = credential.add_parser("ls", help="list the credentials")
+    p.add_argument("--json", action="store_true",
+                   help="print the list as JSON")
     credential.add_parser("rm", help="remove a credential no hut's "
                                      "policy names").add_argument("id")
     # For the units' own use; not listed.
@@ -287,6 +290,8 @@ def run_credential(args, *, dirs, stdin):
                   + ("; the new variable or placeholder is set from "
                      "its next start"
                      if moved else ""))
+    elif args.credential_command == "ls" and args.json:
+        print(json.dumps(credential_ls_document(dirs=dirs), indent=2))
     elif args.credential_command == "ls":
         for row in credential_ls(dirs=dirs):
             print("  ".join(row))

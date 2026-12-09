@@ -159,6 +159,7 @@ _moathut() {
                     options="--host --drop-host --env --auth-header
                         --auth-format --placeholder-prefix"
                     ((n == 1)) && names=$(_moathut_credentials) ;;
+                ls) options="--json" ;;
                 rm) ((n == 1)) && names=$(_moathut_credentials) ;;
             esac ;;
     esac

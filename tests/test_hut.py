@@ -3315,6 +3315,28 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertNotIn("sk-real", unit + hut.container_file.read_text())
         self.assertEqual(credential_commands.credential_ls(dirs=self.dirs),
                          [("k", "K", "api.x", "agent")])
+        self.assertEqual(
+            credential_commands.credential_ls_document(dirs=self.dirs),
+            {"credentials": [{"id": "k", "env": "K", "hosts": ["api.x"],
+                              "huts": ["agent"]}]})
+
+    def test_credential_ls_json_has_every_published_path(self):
+        from moathut import cli
+        from tests.test_interface import _assert_paths, status_paths
+        self._add()
+        self._create(policy=self._brokered())
+
+        def said(words):
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                cli.run_command(parse(words), tool=(), environ=self.env,
+                                cwd=self.home, isatty=False)
+            return out.getvalue()
+
+        doc = json.loads(said(["credential", "ls", "--json"]))
+        _assert_paths(self, doc,
+                      status_paths("moathut credential ls --json"))
+        self.assertEqual(doc["credentials"][0]["huts"], ["agent"])
+        self.assertEqual(said(["credential", "ls"]), "k  K  api.x  agent\n")
 
     def test_allow_on_a_brokered_host_says_whether_it_is_keyed(self):
         self._add()

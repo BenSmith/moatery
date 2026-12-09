@@ -150,8 +150,21 @@ def credential_add(credential, secret, *, hosts, env, auth_header,
 
 
 def credential_ls(*, dirs, warn=warn_stderr):
-    """A hut whose policy does not load is listed by the credentials its
-    broker's unit loads, with a warning."""
+    return [(c.id, c.env, ",".join(c.hosts), ",".join(huts) or "-")
+            for c, huts in _listed(dirs, warn)]
+
+
+def credential_ls_document(*, dirs, warn=warn_stderr):
+    """What `credential ls` says, as a JSON object."""
+    return {"credentials": [
+        {"id": c.id, "env": c.env, "hosts": list(c.hosts), "huts": huts}
+        for c, huts in _listed(dirs, warn)]}
+
+
+def _listed(dirs, warn):
+    """Each credential and the huts naming it. A hut whose policy does
+    not load is counted by the credentials its broker's unit loads, with
+    a warning."""
     named = {}
     for hut, settings in every_hut(dirs):
         if not settings.inspected:
@@ -163,12 +176,9 @@ def credential_ls(*, dirs, warn=warn_stderr):
             held = _unit_credentials(hut)
         for credential in held:
             named.setdefault(credential, set()).add(hut.name)
-    rows = []
     for path in sorted(credentials_root(dirs).glob("*.json")):
         c = credentials.read(dirs, path.stem)
-        rows.append((c.id, c.env, ",".join(c.hosts),
-                     ",".join(sorted(named.get(c.id, ()))) or "-"))
-    return rows
+        yield c, sorted(named.get(c.id, ()))
 
 
 def _named_by(credential, dirs, warn):

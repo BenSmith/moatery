@@ -66,7 +66,7 @@ moathut credential add ID [--host HOST]... [--drop-host HOST]...
                    [--env VARIABLE]
                    [--auth-header FIELD] [--auth-format FORMAT]
                    [--placeholder-prefix PREFIX]
-moathut credential ls
+moathut credential ls [--json]
 moathut credential rm ID
 moathut stop NAME
 moathut rm NAME [--home]
@@ -78,7 +78,8 @@ moathut doctor [NAME] [--json]
 moathut --version
 ```
 
-`--json` prints what `explain`, `ls`, `log` and `doctor` report as JSON, under
+`--json` prints what `explain`, `ls`, `log`, `doctor` and `credential ls`
+report as JSON, under
 the promise and with the keys in [INTERFACE.md](INTERFACE.md).
 
 **create** writes the hut's files (below), mints its CA with
