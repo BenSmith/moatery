@@ -1,4 +1,4 @@
-"""moathut allow, block, splice, rules, network-policy and
+"""moathut rule allow, block, splice and rm, review, network-policy and
 request-filters: a hut's policy changed, checked and applied."""
 
 import contextlib
@@ -21,6 +21,7 @@ from moatery.rule_draft import written as drafted_rules
 from moatery.rule_writes import RuleRefused, host_name
 from moatery.rule_writes import allow as allow_rules
 from moatery.rule_writes import block as block_rules
+from moatery.rule_writes import remove as remove_rules
 from moatery.rule_writes import splice as splice_rules
 
 from . import record
@@ -30,6 +31,7 @@ from .huts import (HutError, broker_for, checked_filters, clear_broker,
                    warn_stderr, write_units)
 from .process import CommandFailed, run
 from .rule_wording import edit_policy as edit_policy_command
+from .rule_wording import remove_rule as remove_rule_command
 from .rule_wording import wording
 from .units import render
 
@@ -49,7 +51,7 @@ def allow(name, host, *, methods, paths, credential=None, internal=False,
                               credential, internal,
                               edit_policy=edit_policy_command(name))
         except RuleRefused as exc:
-            raise HutError(f"allow: {exc}") from None
+            raise HutError(f"rule allow: {exc}") from None
         if doc is None:
             return None
         applied = _put(hut, settings, doc, dirs, runner, pause)
@@ -85,7 +87,7 @@ def block(name, host, *, methods, paths, status=None, dirs, runner=run,
             doc = block_rules(json.loads(hut.policy.read_text()),
                               policy, host, methods, paths, status)
         except RuleRefused as exc:
-            raise HutError(f"block: {exc}") from None
+            raise HutError(f"rule block: {exc}") from None
         if doc is None:
             return None
         return _put(hut, settings, doc, dirs, runner, pause)
@@ -104,16 +106,17 @@ def splice(name, host, *, internal=False, replace=False, dirs,
         try:
             doc = splice_rules(json.loads(hut.policy.read_text()), policy,
                                host, internal,
-                               edit_policy=edit_policy_command(name))
+                               edit_policy=edit_policy_command(name),
+                               remove_rule=remove_rule_command(name))
         except RuleRefused as exc:
-            raise HutError(f"splice: {exc}") from None
+            raise HutError(f"rule splice: {exc}") from None
         if doc is None:
             return None
         replaced = next((_rule_line(rule) for rule in policy.rules
                          if rule[:3] == ("*", rule_host(host), "*")
                          and rule.action != "splice"), None)
         if replaced and not replace:
-            raise HutError(f"splice: {rule_host(host)} has the rule "
+            raise HutError(f"rule splice: {rule_host(host)} has the rule "
                            f"{replaced}, which a splice replaces, leaving "
                            f"its requests unread; --replace replaces it")
         applied = _put(hut, settings, doc, dirs, runner, pause)
@@ -121,6 +124,24 @@ def splice(name, host, *, internal=False, replace=False, dirs,
     if internal and applied.running:
         applied = applied._replace(pinned=_pinned(hut, rule_host(host)))
     return applied
+
+
+def rm(name, host, *, methods, paths, internal=False, dirs, runner=run,
+       pause=time.sleep):
+    """Remove the hut's rules for HOST of each method and path, and with
+    `internal` HOST from `internal_expected`, and apply it; the names of
+    the rules removed are in `removed`, and whether HOST left
+    `internal_expected` in `delisted`."""
+    with locked(hut_named(name, dirs)):
+        hut, settings = inspected_hut(name, dirs)
+        try:
+            doc, removed, delisted = remove_rules(
+                json.loads(hut.policy.read_text()), policy_at(hut.policy),
+                host, methods, paths, internal)
+        except RuleRefused as exc:
+            raise HutError(f"rule rm: {exc}") from None
+        applied = _put(hut, settings, doc, dirs, runner, pause)
+    return applied._replace(removed=tuple(removed), delisted=delisted)
 
 
 def _rule_line(rule):
@@ -193,7 +214,7 @@ def _unchanged(name, dirs, before, staged):
         staged.unlink(missing_ok=True)
 
 
-def rules(name, narrow=None, *, since=None, dirs, environ, isatty,
+def review(name, narrow=None, *, since=None, dirs, environ, isatty,
           runner=run, edit=subprocess.run, ask=input, pause=time.sleep,
           write=print, now=time.time):
     """Open the hut's record, grouped by method, host and path, as a
@@ -204,20 +225,20 @@ def rules(name, narrow=None, *, since=None, dirs, environ, isatty,
     hut, _settings = inspected_hut(name, dirs)
     # Its question is asked at a terminal, and only there.
     if not isatty:
-        raise HutError("rules needs a terminal, to ask before it applies; "
+        raise HutError("review needs a terminal, to ask before it applies; "
                        "moathut network-policy edits the policy without "
                        "one")
     if narrow is not None:
         try:
             narrow = rule_host(narrow)
         except ValueError as exc:
-            raise HutError(f"rules: {exc}") from None
+            raise HutError(f"review: {exc}") from None
     start = None
     if since is not None:
         try:
             start = now() - record.window(since)
         except ValueError as exc:
-            raise HutError(f"rules: --since {exc}") from None
+            raise HutError(f"review: --since {exc}") from None
     before = _as_it_is(hut)
     try:
         doc = json.loads(before[0])
@@ -243,11 +264,11 @@ def rules(name, narrow=None, *, since=None, dirs, environ, isatty,
             new = drafted_rules(doc, edited, drafted, grouped,
                                 wording=wording(name))
         except ValueError as exc:
-            raise HutError(f"rules: {exc}") from None
+            raise HutError(f"review: {exc}") from None
         if new is None:
             return None
         return _checked(hut, _dumps(new), dirs)
-    checked = _edited(hut.config / ".rules.edit", text, "the policy",
+    checked = _edited(hut.config / ".review.edit", text, "the policy",
                       check, environ=environ, isatty=isatty, edit=edit,
                       ask=ask)
     if checked is None:
@@ -381,14 +402,18 @@ class Applied(NamedTuple):
     start. `keyless` is the credential of a brokered host an `allow`
     wrote rules without, which the broker sends without its key;
     `pinned`, the addresses in private space the inspector pinned the
-    host an `allow --internal` named to; `replaced`, the rule a
-    `splice --replace` took the place of."""
+    host a `rule allow --internal` named to; `replaced`, the rule a
+    `splice --replace` took the place of; `removed`, the rules a
+    `rule rm` removed, and whether it took the host out of
+    `internal_expected`."""
     running: bool
     restarted: str | None = None
     moved: bool = False
     keyless: str | None = None
     pinned: tuple | None = None
     replaced: str | None = None
+    removed: tuple = ()
+    delisted: bool = False
 
 
 def _apply_policy(hut, settings, staged, broker, runner, pause):

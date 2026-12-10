@@ -1,10 +1,13 @@
-"""moathut ls, log and explain: what a hut is and does, read only."""
+"""moathut ls, log, explain and rule ls: what a hut is and does, read
+only."""
 
 import json
 import time
 
-from moatery.inspect_document import INSPECT_DIGEST_KEY
+from moatery.inspect_document import (INSPECT_DIGEST_KEY, host_within,
+                                      rule_host)
 from moatery.inspect_explain import document as explain_document, report
+from moatery.inspect_explain import rule_action, rule_document
 from moatery.request_filter import REQUEST_FILTERS_DIGEST_KEY
 from moatery.rule_writes import RuleRefused, host_name
 
@@ -14,7 +17,7 @@ from .huts import (HutError, NO_POLICY, every_hut, filtered_policy,
                    inspected_hut, policy_at, running_pid, unit_state,
                    unprotected)
 from .netns import drop_counts, rules_loaded
-from .rule_wording import edit_policy
+from .rule_wording import edit_policy, remove_rule
 from .process import run
 
 
@@ -149,4 +152,58 @@ def explain(name, host, *, method=None, path=None, overrides=(), dirs,
         lines.append(f"  inspector   holds other {said} than the hut's on "
                      "disk, which this reads; it enforces these once it "
                      "reloads")
+    return lines
+
+
+def _rows(rules):
+    width = max(len(rule.name) for rule in rules)
+    return [f"  {rule.name:<{width}}  {rule_action(rule)}" for rule in rules]
+
+
+def _listed_rules(policy):
+    """The policy's rules by host, `*` last, each host's most specific
+    first, then default."""
+    ranked = sorted(policy.rules, key=lambda rule: rule.rank, reverse=True)
+    return sorted(ranked, key=lambda rule: (
+        rule.host == "*", rule.host.removeprefix("*."))) + [policy.default]
+
+
+def rule_ls(name, *, dirs):
+    hut, _settings = inspected_hut(name, dirs)
+    policy = policy_at(hut.policy)
+    lines = _rows(_listed_rules(policy))
+    if policy.tls == "splice":
+        lines.append('  tls "splice": nothing is decrypted')
+    if policy.internal_expected:
+        lines.append("  internal_expected  "
+                     + ", ".join(policy.internal_expected))
+    return lines
+
+
+def rule_ls_document(name, *, dirs):
+    """What `rule ls` says, as a JSON object: each rule as `explain
+    --json` gives it, default last."""
+    hut, _settings = inspected_hut(name, dirs)
+    policy = policy_at(hut.policy)
+    return {"tls": policy.tls,
+            "rules": [rule_document(r) for r in _listed_rules(policy)],
+            "internal_expected": list(policy.internal_expected)}
+
+
+def decided(name, host, *, dirs):
+    """What decides HOST, a name or a pattern, in the hut's policy as it
+    is on disk: the rules every name it matches is matched by, most
+    specific first, then default; and a note for a name still in
+    `internal_expected` that no rule names."""
+    hut, _settings = inspected_hut(name, dirs)
+    policy = policy_at(hut.policy)
+    host = rule_host(host)
+    matching = sorted((r for r in policy.rules if host_within(r.host, host)),
+                      key=lambda r: r.rank, reverse=True)
+    lines = [f"{host} is decided by, most specific first:",
+             *_rows(matching + [policy.default])]
+    if host in policy.internal_expected and not policy.named(host):
+        lines.append(f"{host} is in internal_expected still, though no "
+                     f"rule names it; {remove_rule(name)} {host} "
+                     "--internal takes it out")
     return lines

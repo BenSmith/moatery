@@ -36,8 +36,8 @@ A provider's key in it is the real one: there is no broker to hold it.
 
 `ls` marks such a hut `network-policy:none`, and never `unprotected`;
 its prompt reads `⬢ NAME uninspected`, and warns of no rules. `enter`
-neither looks for the rules nor starts listeners. `log`, `allow`,
-`rules` and `network-policy` refuse it, and so do `request-filters` and
+neither looks for the rules nor starts listeners. `log`, `rule`,
+`review` and `network-policy` refuse it, and so do `request-filters` and
 `create --request-filters`; no credential is its. A hut made
 `--like` it has no network policy either, unless given
 `--network-policy FILE`, and `--network-policy none` with `--like` a
@@ -56,10 +56,13 @@ moathut cp SRC... DEST
 moathut log NAME [--refused] [--json]
 moathut explain NAME HOST [--method M] [--path P] [--override M]...
                 [--json]
-moathut allow NAME HOST [--method M]... [--path P]... [--credential ID]
-moathut block NAME HOST [--method M]... [--path P]... [--status N]
-moathut splice NAME HOST [--internal] [--replace]
-moathut rules NAME [HOST] [--since WINDOW]
+moathut rule allow NAME HOST [--method M]... [--path P]...
+                   [--credential ID] [--internal]
+moathut rule block NAME HOST [--method M]... [--path P]... [--status N]
+moathut rule splice NAME HOST [--internal] [--replace]
+moathut rule rm NAME HOST [--method M]... [--path P]... [--internal]
+moathut rule ls NAME [--json]
+moathut review NAME [HOST] [--since WINDOW]
 moathut network-policy NAME
 moathut request-filters NAME
 moathut credential add ID [--host HOST]... [--drop-host HOST]...
@@ -112,9 +115,9 @@ the git, Python, ssh client and manual pages `fedora:45` leaves out.
   no network policy", above).
 - `--network-policy block-all` or `allow-all`: a policy of that
   `default` alone, which `create` writes itself: every request blocked,
-  to allow what the hut needs from its refusals (`allow`), or every
-  request allowed, to draft rules from its record (`rules`) and then
-  block the rest (`network-policy`). A file of either name, or of
+  to allow what the hut needs from its refusals (`rule allow`), or
+  every request allowed, to draft rules from its record (`review`) and
+  then block the rest (`network-policy`). A file of either name, or of
   `none`, is given as `./block-all`.
 - `--seccomp`: the workload's seccomp profile ("Seccomp", below):
   `strict`, the default, `debug`, or a file.
@@ -284,11 +287,11 @@ The command line is simple. The policy is where the effort goes: every
 request the workload makes is decided by one of the document's rules,
 or by its `default` ([POLICY.md](POLICY.md), "Which rule decides").
 A hut whose rules are not yet trusted runs with `default` `allow`; its
-record then holds everything it sent, and `rules` shows what tighter
+record then holds everything it sent, and `review` shows what tighter
 rules would have done to it before they apply. Even then a host at a
 private address, or the host's own loopback, is reached only by a name
 the policy's `internal_expected` lists ([POLICY.md](POLICY.md),
-"`internal_expected`"), which `allow --internal` writes; any other is
+"`internal_expected`"), which `rule allow --internal` writes; any other is
 refused as an `internal destination`.
 
 - **log** follows the hut's record, one line per request or refused
@@ -308,7 +311,7 @@ refused as an `internal destination`.
   rotated ones it keeps, whose decision is `blocked`, counted by host
   and reason, with the method and path of a request a rule blocked
   (and `override=` with what it named, and `literal` after a method
-  `*` or a path holding a `*`, which `allow` would read as any); and
+  `*` or a path holding a `*`, which `rule allow` would read as any); and
   the responder's `unlisted_names`, the names the workload asked for
   that no rule names. Both leave out what the policy lets through now: a
   request a rule blocked is asked of the policy's `decide` again, and a
@@ -376,7 +379,7 @@ refused as an `internal destination`.
   inspector's own loaders, parser and `Policy`, from the documents on
   disk; when the running inspector holds others, it says so, and they
   apply once it reloads.
-- **allow** writes an `allow` rule for HOST for each `--method` and
+- **rule allow** writes an `allow` rule for HOST for each `--method` and
   `--path` given, `*` for the one not given, replacing a rule with the
   same method, host and path. A path is exact or a prefix ending `/*`;
   one holding `%2F` is written with the rule for its other reading
@@ -394,20 +397,21 @@ refused as an `internal destination`.
   credential, so another ID for a brokered host is refused. Under `tls`
   `"splice"` nothing is decrypted, so it is refused: a splice rule is
   written with `network-policy`. HOST is a name; a pattern is written
-  with `rules` or `network-policy`. With `--internal` HOST is listed in
+  with `review` or `network-policy`. With `--internal` HOST is listed in
   `internal_expected` too, the rule written or there already, so it is
   dialled in private space ([POLICY.md](POLICY.md),
   "`internal_expected`"): on a running hut it says the addresses the
   inspector pinned it to as it reloaded, or that it resolved to none;
   on a stopped one, that it is pinned when the hut starts.
-- **block** writes a `block` rule as `allow` writes an allow, answered
+- **rule block** writes a `block` rule as `rule allow` writes an allow,
+  answered
   `--status`, 403 if not given: `--status 202` tells a client its data
   arrived, so it neither retries nor queues it. HOST is a name or a
   pattern (`*.datadoghq.com`), since a block sends nothing anywhere.
   At or inside a splice rule's host a block is of every method and
   path, so `--method` and `--path` are refused there, and under `tls`
   `"splice"` `--status` is too: the connection is closed unanswered.
-- **splice** writes a `splice` rule for HOST, a name or a pattern, of
+- **rule splice** writes a `splice` rule for HOST, a name or a pattern, of
   every method and path: its connections are relayed undecrypted, by
   name alone ([POLICY.md](POLICY.md), "`splice`"), for a client that
   cannot be given the CA. A rule of every method and path of HOST
@@ -415,11 +419,29 @@ refused as an `internal destination`.
   its requests would go unread; `--replace` replaces it. Any other
   rule at or inside HOST could never run beside it, but a block of a
   whole name, so while one is there the splice is refused, naming
-  each, to delete with `network-policy`.
+  each, to delete with `rule rm`.
   A host inside a splice already is refused, and so is `*`, which is
   `tls` `"splice"`. `--internal` lists HOST, a name, in
-  `internal_expected` too, as `allow --internal` does.
-- **rules** opens the hut's record as a draft of rules (below), and
+  `internal_expected` too, as `rule allow --internal` does.
+- **rule rm** removes HOST's rule of each `--method` and `--path`
+  given, `*` for the one not given, whatever its action, and with it its
+  twin for the path's other reading, as `rule allow` writes them, when
+  the two say the same, whichever spelling is given. A rule
+  asked for that the policy does not hold is refused, naming HOST's.
+  What the rule decided is then decided by the next rule that matches,
+  or `default`, so a narrow block removed can leave a broader allow
+  deciding; it prints the rules that match HOST, most specific first,
+  then `default`. A credential no rule names any more goes with its last
+  keyed rule, and the broker with the last one. `--internal` takes HOST,
+  a name, out of `internal_expected` too, so it is never dialled in
+  private space; without `--method` or `--path` its rule of every method
+  and path need not be there. A name left in `internal_expected` that no
+  rule names is pointed out, and left.
+- **rule ls** prints the policy's rules, by host, each host's most
+  specific first, then `default`, and `internal_expected`; with
+  `--json`, an object of `tls`, `rules`, each as `explain --json` gives
+  one with `default` last, and `internal_expected`.
+- **review** opens the hut's record as a draft of rules (below), and
   writes the ones the edited draft spells.
 - **network-policy** opens a copy of the document in `$VISUAL`,
   `$EDITOR` or `vi`. A copy that comes back unchanged changes nothing;
@@ -428,11 +450,11 @@ refused as an `internal destination`.
 - Each checks the edited document with the inspector's own loader
   (`moatery.inspect_policy.load_policy`), and the credentials its rules
   name as `create` does, before it replaces the file, so a mistake is an error
-  at the command and not a hut whose inspector will not start. `rules`,
-  `network-policy` and `request-filters` write nothing if the policy or
-  the filters on disk changed while the editor was open, by an `allow`
-  or another edit, which would be lost under the draft or not load
-  beside it; run the command again to start from the hut as it is.
+  at the command and not a hut whose inspector will not start.
+  `review`, `network-policy` and `request-filters` write nothing if the
+  policy or the filters on disk changed while the editor was open, by a
+  `rule` command or another edit, which would be lost under the draft
+  or not load beside it; run the command again to start from the hut as it is.
   Changes to one hut are put in place one at a time: one waits while
   another is, though none waits on an open editor or a question. A
   policy that names a credential for the first time
@@ -452,9 +474,9 @@ refused as an `internal destination`.
   stopped hut has the policy from its next start; a running workload
   has a new credential's variable from its next start.
 
-### moathut rules
+### moathut review
 
-`moathut rules NAME [HOST] [--since WINDOW]` reads every record file
+`moathut review NAME [HOST] [--since WINDOW]` reads every record file
 the hut keeps, groups their lines by method, host, path and the methods
 a line's override headers and `_method` named, and opens the groups in
 `$VISUAL`, `$EDITOR` or `vi`, one line each, as `network-policy` opens
@@ -502,7 +524,7 @@ block     GET     resources.jetbrains.com             /storage/fus/config/v4/FUS
   `/admin/*`, which is a prefix in a rule. Its line begins `# ` and
   ends `literal`, and writes nothing, so changing its action cannot
   write every method, every host or a prefix. A rule for it is written
-  with `allow`, `block` or `network-policy`.
+  with `rule allow`, `rule block` or `network-policy`.
 
 A line whose action, method, host or path is changed is written as the
 rule it spells, replacing one with the same three or added to the
@@ -511,7 +533,8 @@ prefix of it ending `/*`, or any of the three to `*`. A line left
 alone, deleted or folded writes nothing, and no line edits a broader
 rule that decides it, which would change every line under it: that is
 written with `network-policy`. A rule a line writes is keyless, so a
-credential is given only by `allow --credential` or `network-policy`; a
+credential is given only by `rule allow --credential` or
+`network-policy`; a
 line left alone keeps its rule, credential and all, as does a keyed
 allow a line spells again, and a keyed rule's own line changed to a
 block takes the key off. A line whose path holds `%2F` also writes
@@ -542,7 +565,7 @@ An allowed side shows no status: the origin's cannot be predicted. A
 group's requests read on port 80, where a splice rule's are allowed,
 are replayed apart, as `http://` and the host. The
 record keeps no bodies, so what a request filter would answer is not
-replayed. Its question needs a terminal, so without one `rules` is
+replayed. Its question needs a terminal, so without one `review` is
 refused. With no request in the record it says so and opens nothing.
 
 Package installs inside a hut are the hard case: a mirror list spreads
@@ -566,7 +589,8 @@ one has no filters, and its inspector is started without the flag.
   until its status file names the new document. For a hut that had no
   filters, the units are written again with the flag and the inspector
   is restarted instead. A stopped hut has them from its next start.
-- `network-policy`, `rules` and `allow` load the hut's filters beside
+- `network-policy`, `review` and the `rule` commands that write load
+  the hut's filters beside
   the new policy too, and refuse one that would strand them, such as a
   splice rule covering a filter's whole pattern: the inspector reloads
   the two together, and refuses the pair. A splice over part of one, as
@@ -870,7 +894,8 @@ units differ from the example's in these ways:
   knowing. A mount may not cover it. A shell `podman exec --privileged`
   opens is not warned: it is in the namespace with the rules, and
   cannot change them.
-- Units written while the hut's pod runs, by `allow`, `network-policy` or
+- Units written while the hut's pod runs, by a `rule` command,
+  `network-policy` or
   `credential add`, leave the namespace's, the pod's, the override and
   the prompt as they are: after a reload, the manager stops a running
   unit that has gained a `BindsTo=` on one that is not running. `enter`
@@ -1135,7 +1160,8 @@ line ([tests/manual/README.md](../tests/manual/README.md)):
   and keeps the home and the record, which `create` finds again; `rm
   --home` removes the home; `credential rm` is refused while a hut names
   the credential;
-- `log --refused` names a host the hut was refused; `allow` lists it and
+- `log --refused` names a host the hut was refused; `rule allow` lists
+  it and
   reloads the listeners, a download running through it finishing whole,
   and the host is dialled after;
 - a `network-policy` edit the loader refuses changes and restarts

@@ -49,7 +49,7 @@ from moatery import rule_draft, rule_writes
 from moathut import (credential_commands, doctor, huts, lifecycle, netns,
                      policy_edit, process, record, seccomp, transfer,
                      unit_commands, views)
-from moathut.rule_wording import edit_policy, wording
+from moathut.rule_wording import edit_policy, remove_rule, wording
 from moathut.cli import main, parse
 from moathut.credentials import (Broker, Credential, CredentialError,
                                      brokering, describe)
@@ -71,7 +71,9 @@ document = types.SimpleNamespace(
     RuleRefused=rule_writes.RuleRefused, kept_keys=rule_writes.kept_keys,
     allow=partial(rule_writes.allow, edit_policy=edit_policy("agent")),
     block=rule_writes.block,
-    splice=partial(rule_writes.splice, edit_policy=edit_policy("agent")),
+    splice=partial(rule_writes.splice, edit_policy=edit_policy("agent"),
+                   remove_rule=remove_rule("agent")),
+    remove=rule_writes.remove,
     host_name=partial(rule_writes.host_name, edit_policy=edit_policy("agent")),
     dumps=policy_edit._dumps)
 hut_rules = types.SimpleNamespace(
@@ -1258,7 +1260,7 @@ class TestSpliceDocument(unittest.TestCase):
         with self.assertRaisesRegex(
                 document.RuleRefused,
                 r"^rules GET api\.y \*, POST api\.y /x are at or inside "
-                r"api\.y, .* Delete them first, with moathut network-policy"):
+                r"api\.y, .* Delete them first, with moathut rule rm agent"):
             self._splice("api.y")
         with self.assertRaisesRegex(document.RuleRefused,
                                     r"^rule \* pypi\.org \* is at or inside "
@@ -1298,6 +1300,108 @@ class TestSpliceDocument(unittest.TestCase):
             with self.subTest(host=host), \
                     self.assertRaises(document.RuleRefused):
                 self._splice(host)
+
+
+class TestRemoveDocument(unittest.TestCase):
+    """rm takes out the rules asked for, whatever their action, and no
+    other, so a request they decided is decided by the next rule; a
+    rule asked for that is not there is refused, naming the host's."""
+
+    DOC = policy_document("* pypi.org * allow", "* *.pypi.org * block",
+                          "GET api.y * allow", "POST api.y /x block 202",
+                          "PUT api.y /x allow credential=k",
+                          "GET reg.x /@t%2Fn allow", "GET reg.x /@t/n allow",
+                          "* nas.lan * allow", internal_expected=["nas.lan"])
+
+    _load = TestAllowDocument._load
+    _rules = TestAllowDocument._rules
+
+    def _rm(self, host, methods=(), paths=(), internal=False, doc=None):
+        doc = doc or self.DOC
+        doc, removed, delisted = document.remove(doc, self._load(doc), host,
+                                                 methods, paths, internal)
+        return doc, removed, delisted, self._load(doc)
+
+    def test_a_host_s_rule_of_every_method_and_path(self):
+        doc, removed, delisted, after = self._rm("PyPI.org")
+        self.assertEqual(removed, ["* pypi.org *"])
+        self.assertFalse(delisted)
+        self.assertEqual(self._rules(doc), self._rules(self.DOC)[1:])
+        self.assertEqual(after.decide("GET", "pypi.org", "/").rule.name,
+                         "default")
+        self.assertTrue(after.decide("GET", "a.pypi.org", "/").blocked)
+
+    def test_a_pattern_a_method_and_a_path_whatever_the_action(self):
+        for host, methods, paths, gone in (
+                ("*.pypi.org", (), (), "* *.pypi.org *"),
+                ("api.y", ("post",), ("/x",), "POST api.y /x"),
+                ("api.y", ("PUT",), ("/x",), "PUT api.y /x")):
+            with self.subTest(gone=gone):
+                doc, removed, _, _ = self._rm(host, methods, paths)
+                self.assertEqual(removed, [gone])
+                self.assertEqual(len(doc["rules"]),
+                                 len(self.DOC["rules"]) - 1)
+
+    def test_the_last_keyed_rule_takes_the_credential_with_it(self):
+        _, _, _, after = self._rm("api.y", ["PUT"], ["/x"])
+        self.assertIsNone(after.credential_for("api.y"))
+
+    def test_a_path_s_twin_goes_whichever_reading_is_given(self):
+        """A twin left alone would block every request whose readings it
+        splits."""
+        for path in ("/@t%2Fn", "/@t/n"):
+            with self.subTest(path=path):
+                _, removed, _, after = self._rm("reg.x", ["GET"], [path])
+                self.assertEqual(set(removed), {"GET reg.x /@t%2Fn",
+                                                "GET reg.x /@t/n"})
+                self.assertFalse(after.named("reg.x"))
+
+    def test_a_reading_that_says_otherwise_is_no_twin(self):
+        doc = policy_document("GET reg.x /@t%2Fn block",
+                              "GET reg.x /@t/n allow", "* reg.x * allow")
+        _, removed, _, after = self._rm("reg.x", ["GET"], ["/@t/n"],
+                                        doc=doc)
+        self.assertEqual(removed, ["GET reg.x /@t/n"])
+        self.assertTrue(after.decide("GET", "reg.x", "/@t%2Fn").blocked)
+
+    def test_internal_takes_the_name_out_of_internal_expected(self):
+        doc, removed, delisted, after = self._rm("nas.lan", internal=True)
+        self.assertEqual((removed, delisted), (["* nas.lan *"], True))
+        self.assertEqual(doc["internal_expected"], [])
+        self.assertEqual(after.internal_expected, ())
+        doc = policy_document("* pypi.org * allow",
+                              internal_expected=["nas.lan"])
+        doc, removed, delisted, after = self._rm("nas.lan", internal=True,
+                                                 doc=doc)
+        self.assertEqual((removed, delisted), ([], True))
+        self.assertEqual(self._rules(doc), [("*", "pypi.org", "*",
+                                             "allow")])
+
+    def test_without_internal_the_name_stays_listed(self):
+        _, _, delisted, after = self._rm("nas.lan")
+        self.assertFalse(delisted)
+        self.assertEqual(after.internal_expected, ("nas.lan",))
+
+    def test_what_is_not_there_is_refused_naming_the_host_s_rules(self):
+        for host, methods, paths, internal, words in (
+                ("api.y", ("DELETE",), (), False,
+                 "no rule DELETE api.y \\*; api.y has GET api.y \\*, "
+                 "POST api.y /x, PUT api.y /x"),
+                ("api.y", ("GET", "PATCH"), (), False, "PATCH api.y"),
+                ("nowhere.example", (), (), False,
+                 "no rule has the host nowhere.example"),
+                ("nowhere.example", (), (), True,
+                 "no rule \\* nowhere.example \\*, and nowhere.example is "
+                 "not in internal_expected"),
+                ("*.pypi.org", (), (), True, "never a pattern"),
+                ("a b", (), (), False, "host"),
+                ("api.y", (), ("x",), False, "begins with /")):
+            with self.subTest(host=host, methods=methods, paths=paths), \
+                    self.assertRaisesRegex(document.RuleRefused, words):
+                self._rm(host, methods, paths, internal)
+        # Its rule is there, so an unlisted name is no refusal.
+        _, removed, delisted, _ = self._rm("pypi.org", internal=True)
+        self.assertEqual((removed, delisted), (["* pypi.org *"], False))
 
 
 def _line(**fields):
@@ -1632,7 +1736,7 @@ class TestRulesDraft(unittest.TestCase):
         self.assertNotRegex(text, r"(?m)\s/p/[012]\s")
         self.assertRegex(text, r"(?m)\s/p/22\s")
         self.assertIn("# 3 more under * files.example /p/*\nblock", text)
-        self.assertIn("moathut rules agent HOST, shows every line", text)
+        self.assertIn("moathut review agent HOST, shows every line", text)
 
     def test_another_program_s_wording_is_its_own(self):
         """moatery's draft and refusals name the calling program's
@@ -3159,7 +3263,7 @@ with mock.patch.object(cli, "unit_netns", held):
             runner=runner,
             edit=editing(self._editor(_document("* b.example * allow"))[0]),
             ask=self.fail, pause=self.fail)
-        policy_edit.rules(
+        policy_edit.review(
             "agent", dirs=self.dirs, environ=self.env, isatty=True,
             runner=runner,
             edit=editing(self._rewriter(self._set("/x", "allow"))),
@@ -3845,7 +3949,8 @@ with mock.patch.object(cli, "unit_netns", held):
                 self.assertIn(said, out.getvalue())
         with mock.patch.object(cli, "allow", return_value=None) as asked, \
                 mock.patch("sys.stdout", io.StringIO()):
-            main(["moathut", "allow", "agent", "nas.lan", "--internal"],
+            main(["moathut", "rule", "allow", "agent", "nas.lan",
+                  "--internal"],
                  environ=self.env)
         self.assertIs(asked.call_args.kwargs["internal"], True)
 
@@ -3909,6 +4014,115 @@ with mock.patch.object(cli, "unit_netns", held):
                                                hut.inspect_service])
         self.assertEqual(self._restarts(host), [])
 
+    def test_rule_rm_reloads_the_listeners_and_names_what_it_removed(self):
+        hut, _ = self._create()
+        hut.policy.write_text(_document(
+            "* pypi.org * allow", "GET api.y * allow", "* nas.lan * allow",
+            internal_expected=["nas.lan"]))
+        host = self._host()
+        self.assertEqual(policy_edit.rm("agent", "API.y", methods=["get"],
+                                        paths=[], dirs=self.dirs,
+                                        runner=host, pause=self.fail),
+                         Applied(True, removed=("GET api.y *",)))
+        self.assertEqual([r["host"] for r in
+                          json.loads(hut.policy.read_text())["rules"]],
+                         ["pypi.org", "nas.lan"])
+        self.assertEqual(self._reloads(host), [hut.resolve_service,
+                                               hut.inspect_service])
+        self.assertEqual(self._restarts(host), [])
+        self.assertEqual(
+            policy_edit.rm("agent", "nas.lan", methods=[], paths=[],
+                           internal=True, dirs=self.dirs, runner=host,
+                           pause=self.fail),
+            Applied(True, removed=("* nas.lan *",), delisted=True))
+        self.assertEqual(huts.policy_at(hut.policy).internal_expected, ())
+
+    def test_a_rule_rm_refused_changes_nothing(self):
+        hut, _ = self._create()
+        hut.policy.write_text(_document("* pypi.org * allow"))
+        before, host = hut.policy.read_text(), self._host()
+        for host_name, words in (
+                ("api.y", "rule rm: there is no rule \\* api.y \\*; no "
+                          "rule has the host api.y"),
+                ("pypi.org --path", "rule rm: host")):
+            with self.subTest(host=host_name), \
+                    self.assertRaisesRegex(huts.HutError, words):
+                policy_edit.rm("agent", host_name, methods=[], paths=[],
+                               dirs=self.dirs, runner=host)
+        self.assertEqual(hut.policy.read_text(), before)
+        self.assertEqual(host.calls, [])
+
+    def test_the_command_line_takes_a_rule_rm(self):
+        """The flags reach rm, and what then decides the host is read
+        from the policy on disk, as rm leaves it, with the name a rule no
+        longer names still in internal_expected pointed out."""
+        from moathut import cli
+        hut, _ = self._create()
+        hut.policy.write_text(_document("* *.lan * allow",
+                                        internal_expected=["nas.lan"]))
+        args = parse(["rule", "rm", "agent", "nas.lan", "--method", "GET",
+                      "--path", "/a"])
+        with mock.patch.object(cli, "rule_rm", return_value=Applied(
+                True, removed=("GET nas.lan /a",))) as call, \
+                mock.patch("sys.stdout", io.StringIO()) as out:
+            cli.run_command(args, tool=(), environ=self.env, cwd=self.home,
+                            isatty=False)
+        call.assert_called_once_with("agent", "nas.lan", methods=["GET"],
+                                     paths=["/a"], internal=False,
+                                     dirs=mock.ANY)
+        said = out.getvalue()
+        self.assertIn("hut agent: rule GET nas.lan /a removed; its "
+                      "inspector and responder reloaded\n", said)
+        self.assertIn("nas.lan is decided by, most specific first:\n"
+                      "  * *.lan *  allow\n"
+                      "  default    block 403\n", said)
+        self.assertIn("nas.lan is in internal_expected still, though no "
+                      "rule names it; moathut rule rm agent nas.lan "
+                      "--internal takes it out", said)
+        with mock.patch.object(cli, "rule_rm", return_value=Applied(
+                False, delisted=True)) as call, \
+                mock.patch("sys.stdout", io.StringIO()) as out:
+            cli.run_command(parse(["rule", "rm", "agent", "x.lan",
+                                   "--internal"]), tool=(),
+                            environ=self.env, cwd=self.home, isatty=False)
+        call.assert_called_once_with("agent", "x.lan", methods=[], paths=[],
+                                     internal=True, dirs=mock.ANY)
+        self.assertIn("hut agent: x.lan out of internal_expected; it "
+                      "applies from the hut's next start", out.getvalue())
+
+    def test_rule_ls_lists_each_host_s_rules_then_default(self):
+        from moathut import cli
+        hut, _ = self._create()
+        hut.policy.write_text(_document(
+            "* * /health allow", "* *.pypi.org * block", "* pypi.org * allow",
+            "POST api.x /v1/* allow credential=k", "GET api.x * allow",
+            default="block 202", internal_expected=["nas.lan"]))
+        with mock.patch("sys.stdout", io.StringIO()) as out:
+            cli.run_command(parse(["rule", "ls", "agent"]), tool=(),
+                            environ=self.env, cwd=self.home, isatty=False)
+        self.assertEqual(out.getvalue(), (
+            "  POST api.x /v1/*  allow credential=k\n"
+            "  GET api.x *       allow\n"
+            "  * pypi.org *      allow\n"
+            "  * *.pypi.org *    block 403\n"
+            "  * * /health       allow\n"
+            "  default           block 202\n"
+            "  internal_expected  nas.lan\n"))
+        with mock.patch("sys.stdout", io.StringIO()) as out:
+            cli.run_command(parse(["rule", "ls", "agent", "--json"]),
+                            tool=(), environ=self.env, cwd=self.home,
+                            isatty=False)
+        doc = json.loads(out.getvalue())
+        from tests.test_interface import _assert_paths, status_paths
+        _assert_paths(self, doc, status_paths("moathut rule ls --json"))
+        self.assertEqual(doc["tls"], "inspect")
+        self.assertEqual([r["name"] for r in doc["rules"]], [
+            "POST api.x /v1/*", "GET api.x *", "* pypi.org *",
+            "* *.pypi.org *", "* * /health", "default"])
+        self.assertEqual(doc["rules"][0]["credential"], "k")
+        self.assertIs(doc["rules"][-1]["default"], True)
+        self.assertEqual(doc["internal_expected"], ["nas.lan"])
+
     def test_a_block_blocked_already_or_refused_changes_nothing(self):
         hut, _ = self._create()
         host = FakeHost(self.home)
@@ -3920,7 +4134,7 @@ with mock.patch.object(cli, "unit_netns", held):
                                             paths=[], dirs=self.dirs,
                                             runner=host))
         for kwargs, words in (
-                ({"host": "a b"}, "block: host"),
+                ({"host": "a b"}, "rule block: host"),
                 ({"host": "x.example", "status": 302}, "status 302"),
                 ({"host": "x.example", "status": 101}, "status 101")):
             with self.subTest(**kwargs), \
@@ -3968,10 +4182,11 @@ with mock.patch.object(cli, "unit_netns", held):
         before = hut.policy.read_text()
         self.assertIsNone(policy_edit.splice("agent", "ok.example",
                                              dirs=self.dirs, runner=host))
-        for name, words in (("git.example", "splice: rule GET git.example "
-                                            r"\* is at or inside.* with "
-                                            "moathut network-policy agent$"),
-                            ("a b", "splice: host")):
+        for name, words in (("git.example",
+                             "rule splice: rule GET git.example "
+                             r"\* is at or inside.* with "
+                             "moathut rule rm agent$"),
+                            ("a b", "rule splice: host")):
             with self.subTest(name=name), \
                     self.assertRaisesRegex(huts.HutError, words):
                 policy_edit.splice("agent", name, dirs=self.dirs,
@@ -3988,7 +4203,7 @@ with mock.patch.object(cli, "unit_netns", held):
                 before, host = hut.policy.read_text(), self._host()
                 with self.assertRaisesRegex(
                         huts.HutError,
-                        f"splice: api.x has the rule {re.escape(rule)}, "
+                        f"rule splice: api.x has the rule {re.escape(rule)}, "
                         "which a splice replaces.*--replace"):
                     policy_edit.splice("agent", "API.x", dirs=self.dirs,
                                        runner=host, pause=self.fail)
@@ -4017,7 +4232,7 @@ with mock.patch.object(cli, "unit_netns", held):
 
     def test_the_command_line_takes_a_splice(self):
         from moathut import cli
-        args = parse(["splice", "agent", "*.apple.com"])
+        args = parse(["rule", "splice", "agent", "*.apple.com"])
         with mock.patch.object(cli, "splice",
                                return_value=Applied(True)) as call, \
                 mock.patch("sys.stdout") as out:
@@ -4032,7 +4247,7 @@ with mock.patch.object(cli, "unit_netns", held):
 
     def test_the_command_line_says_which_rule_a_splice_replaced(self):
         from moathut import cli
-        args = parse(["splice", "agent", "api.x", "--replace"])
+        args = parse(["rule", "splice", "agent", "api.x", "--replace"])
         with mock.patch.object(cli, "splice", return_value=Applied(
                 True, replaced="* api.x * allow")) as call, \
                 mock.patch("sys.stdout") as out:
@@ -4206,7 +4421,7 @@ with mock.patch.object(cli, "unit_netns", held):
     def _rules(self, edit, *, answers=("y",), host=None, narrow=None,
                written=None, isatty=True, **window):
         answers = list(answers)
-        return policy_edit.rules(
+        return policy_edit.review(
             "agent", narrow, **window, dirs=self.dirs, environ=self.env,
             isatty=isatty, runner=host or self._host(), edit=edit,
             ask=lambda _q: answers.pop(0), pause=self.fail,
@@ -4352,7 +4567,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertNotIn("b.example ", seen[0])
         self.assertEqual([w.split()[:2] for w in written],
                          [["3", "GET"], ["1", "GET"]])
-        with self.assertRaisesRegex(huts.HutError, "rules: host"):
+        with self.assertRaisesRegex(huts.HutError, "review: host"):
             self._rules(self.fail, narrow="a.*.example")
 
     def test_rules_since_drafts_and_replays_only_the_window(self):
@@ -4379,7 +4594,7 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertEqual(written, ["hut agent: its record holds no request "
                                    "in the last 90m"])
         with self.assertRaisesRegex(huts.HutError,
-                                    "rules: --since '7' is not a window"):
+                                    "review: --since '7' is not a window"):
             self._rules(self.fail, since="7")
 
     def test_rules_with_no_request_opens_nothing(self):
@@ -4433,7 +4648,7 @@ with mock.patch.object(cli, "unit_netns", held):
                                   paths=[], dirs=self.dirs,
                                   runner=self._host(), pause=self.fail)
             return "y"
-        self.assertEqual(policy_edit.rules(
+        self.assertEqual(policy_edit.review(
             "agent", dirs=self.dirs, environ=self.env, isatty=True,
             runner=self._host(), edit=self._rewriter(self._set("/x",
                                                                "allow")),
@@ -4453,7 +4668,7 @@ with mock.patch.object(cli, "unit_netns", held):
             self.assertIsNone(self._rules(
                 self._rewriter(self._set("/y", "allow")), answers=("n",)))
             return "y"
-        self.assertEqual(policy_edit.rules(
+        self.assertEqual(policy_edit.review(
             "agent", dirs=self.dirs, environ=self.env, isatty=True,
             runner=self._host(), edit=self._rewriter(self._set("/x",
                                                                "allow")),
@@ -4475,7 +4690,7 @@ with mock.patch.object(cli, "unit_netns", held):
             return "y"
         host = self._host()
         with self.assertRaisesRegex(huts.HutError, "^no hut agent$"):
-            policy_edit.rules(
+            policy_edit.review(
                 "agent", dirs=self.dirs, environ=self.env, isatty=True,
                 runner=host, edit=self._rewriter(self._set("/x", "allow")),
                 ask=answer, pause=self.fail, write=lambda _line: None)
@@ -4493,7 +4708,7 @@ with mock.patch.object(cli, "unit_netns", held):
         before = hut.policy.read_text()
         host = self._host()
         with mock.patch("sys.stdout"):
-            applied = policy_edit.rules(
+            applied = policy_edit.review(
                 "agent", dirs=self.dirs, environ=self.env, isatty=True,
                 runner=host, edit=self._rewriter(self._set("/x", "allow")),
                 ask=ended, pause=self.fail, write=lambda _line: None)
@@ -4510,7 +4725,7 @@ with mock.patch.object(cli, "unit_netns", held):
             raise KeyboardInterrupt
         before = hut.policy.read_text()
         with self.assertRaises(KeyboardInterrupt):
-            policy_edit.rules(
+            policy_edit.review(
                 "agent", dirs=self.dirs, environ=self.env, isatty=True,
                 runner=self._host(), edit=self._rewriter(self._set(
                     "/x", "allow")), ask=interrupt, pause=self.fail,
@@ -4552,14 +4767,14 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertNotIn("c.example", hut.policy.read_text())
         self.assertFalse(list(hut.config.glob(".*")))
 
-    def test_the_command_line_takes_rules(self):
+    def test_the_command_line_takes_review(self):
         from moathut import cli
-        args = parse(["rules", "agent", "*.example.com", "--since", "7d"])
+        args = parse(["review", "agent", "*.example.com", "--since", "7d"])
         self.assertEqual((args.name, args.host, args.since),
                          ("agent", "*.example.com", "7d"))
-        self.assertIsNone(parse(["rules", "agent"]).host)
-        self.assertIsNone(parse(["rules", "agent"]).since)
-        with mock.patch.object(cli, "rules",
+        self.assertIsNone(parse(["review", "agent"]).host)
+        self.assertIsNone(parse(["review", "agent"]).since)
+        with mock.patch.object(cli, "review",
                                return_value=Applied(True)) as run, \
                 mock.patch("sys.stdout") as out:
             cli.run_command(args, tool=(), environ=self.env, cwd=self.home,
@@ -4690,7 +4905,7 @@ with mock.patch.object(cli, "unit_netns", held):
 
     def test_the_command_line_takes_the_policy_loop(self):
         from moathut import cli
-        args = parse(["allow", "agent", "api.x", "--method", "GET",
+        args = parse(["rule", "allow", "agent", "api.x", "--method", "GET",
                       "--method", "post", "--path", "/v1/*"])
         self.assertEqual((args.name, args.host, args.method, args.path),
                          ("agent", "api.x", ["GET", "post"], ["/v1/*"]))
@@ -4716,7 +4931,7 @@ with mock.patch.object(cli, "unit_netns", held):
                             environ=self.env, cwd=self.home, isatty=False)
         said = "".join(c.args[0] for c in out.write.call_args_list)
         self.assertIn("evil.example  (blocked by rule)", said)
-        self.assertIn("moathut allow agent HOST", said)
+        self.assertIn("moathut rule allow agent HOST", said)
         self.assertNotIn("literal", said)
         self.assertIn("namespace was made: 2 QUIC, 5 other\n", said)
         with mock.patch.object(cli, "refused",
@@ -4744,7 +4959,7 @@ with mock.patch.object(cli, "unit_netns", held):
 
     def test_the_command_line_takes_a_block(self):
         from moathut import cli
-        args = parse(["block", "agent", "*.datadoghq.com", "--method",
+        args = parse(["rule", "block", "agent", "*.datadoghq.com", "--method",
                       "POST", "--path", "/api/v2/logs", "--status", "202"])
         with mock.patch.object(cli, "block",
                                return_value=Applied(True)) as call, \
@@ -4757,7 +4972,7 @@ with mock.patch.object(cli, "unit_netns", held):
         said = "".join(c.args[0] for c in out.write.call_args_list)
         self.assertIn("*.datadoghq.com blocked; its inspector and responder "
                       "reloaded", said)
-        self.assertIsNone(parse(["block", "agent", "x.example"]).status)
+        self.assertIsNone(parse(["rule", "block", "agent", "x.example"]).status)
 
     def test_a_starter_policy_is_written_by_create_itself(self):
         """block-all and allow-all are a policy of that default alone,

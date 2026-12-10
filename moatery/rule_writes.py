@@ -1,8 +1,9 @@
 """What an allow, a block or a splice of a host writes into a policy
-document, for a program that writes or suggests rules for a person, as
-moathut's `allow`, `block` and `splice` do.
+document, and what removing a host's rules leaves of it, for a program
+that writes or suggests rules for a person, as moathut's `rule` does.
 
-Each writes a rule for each method and path it is given, `*` for the one
+An allow, a block or a splice writes a rule for each method and path it
+is given, `*` for the one
 not given, replacing a rule with the same method, host and path; a path
 holding `%2F` with the rule for its other reading too, saying the same,
 since a request whose readings are decided differently is blocked. Which
@@ -89,7 +90,8 @@ def block(doc, policy, host, methods=(), paths=(), status=None):
                     BLOCK_STATUS if status is None else status)
 
 
-def splice(doc, policy, host, internal=False, *, edit_policy):
+def splice(doc, policy, host, internal=False, *, edit_policy,
+           remove_rule=None):
     """The document with HOST spliced, or None if it is so already, and
     listed if `internal`. A splice is one rule, of every method and path:
     its connections are relayed undecrypted, by name alone. HOST is a
@@ -97,10 +99,11 @@ def splice(doc, policy, host, internal=False, *, edit_policy):
     "splice". A rule at or inside HOST could never run beside it but for
     a block of a whole name, which is decided by name too: each one is
     named and the splice refused, to delete them first with
-    `edit_policy`, the calling program's command that edits the whole
-    policy. A rule of every method and path of HOST itself is replaced,
-    as allow and block replace one. With `internal`, HOST, a name, is
-    in `internal_expected` too.
+    `remove_rule`, the calling program's command that removes one, or
+    `edit_policy`, its command that edits the whole policy. A rule of
+    every method and path of HOST itself is replaced, as allow and block
+    replace one. With `internal`, HOST, a name, is in
+    `internal_expected` too.
     """
     try:
         host = rule_host(host)
@@ -130,20 +133,84 @@ def splice(doc, policy, host, internal=False, *, edit_policy):
             f"{'is' if one else 'are'} at or inside {host}, which a splice "
             f"leaves unread: only a block of a whole name may stay beside "
             f"it. Delete {'it' if one else 'them'} first, with "
-            f"{edit_policy}")
+            f"{remove_rule or edit_policy}")
     written = _written(doc, policy, host, (), (), "splice")
     return _listed(doc, policy, written, host) if internal else written
 
 
-def _written(doc, policy, host, methods, paths, action, status=None,
-             credential=None):
+def remove(doc, policy, host, methods=(), paths=(), internal=False):
+    """(the document without HOST's rules of each method and path, `*`
+    for the one not given, whatever their action; the names of the rules
+    removed; whether HOST left `internal_expected`). A rule goes with its
+    twin, the rule of the same method and host for another reading of
+    its path that says the same, as allow and block write them,
+    whichever spelling is given: one left alone would block every
+    request whose readings it then splits. With
+    `internal`, HOST, a name, is taken out of `internal_expected` too,
+    and may then have no rule to remove. A rule asked for that the
+    document does not hold is refused, naming the rules HOST has."""
+    try:
+        host = rule_host(host)
+    except ValueError as exc:
+        raise RuleRefused(str(exc)) from None
+    if internal and host.startswith("*."):
+        raise RuleRefused(
+            f"internal_expected holds names, never a pattern such as "
+            f"{host}")
+    asked = bool(methods or paths) or not internal
+    held = {rule[:3]: rule for rule in policy.rules}
+    gone = []
+    for pair in _pairs(host, methods, paths):
+        found = [held[key] for key in pair if key in held]
+        found += [rule for rule in policy.rules if rule not in found
+                  and any(_twins(rule, other) for other in found)]
+        if asked and not found:
+            raise RuleRefused(_missing(policy, host, pair[0]))
+        gone += found
+    listed = internal and host in policy.internal_expected
+    if not gone and not listed:
+        raise RuleRefused(f"there is no rule * {host} *, and {host} is "
+                          f"not in internal_expected")
+    doc = json.loads(json.dumps(doc))
+    keys = {rule[:3] for rule in gone}
+    doc["rules"] = [table for table in doc.get("rules") or []
+                    if _key(table) not in keys]
+    if listed:
+        doc["internal_expected"] = [
+            name for name in doc.get("internal_expected") or []
+            if name != host]
+    return doc, list(dict.fromkeys(rule.name for rule in gone)), listed
+
+
+def _twins(rule, other):
+    return (rule[:2] == other[:2] and rule.path != other.path
+            and rule.said == other.said
+            and set(path_readings(rule.path)).intersection(
+                path_readings(other.path)))
+
+
+def _missing(policy, host, key):
+    at = [rule.name for rule in policy.rules if rule.host == host]
+    return (f"there is no rule {' '.join(key)}; "
+            + (f"{host} has {', '.join(at)}" if at
+               else f"no rule has the host {host}"))
+
+
+def _pairs(host, methods, paths):
+    """The rules each method and path names, `*` for the one not given,
+    one per reading of the path."""
     try:
         methods = list(dict.fromkeys(rule_method(m) for m in methods))
         paths = list(dict.fromkeys(rule_path(p) for p in paths))
     except ValueError as exc:
         raise RuleRefused(str(exc)) from None
-    pairs = [[(m, host, reading) for reading in path_readings(p)]
-             for m in methods or ["*"] for p in paths or ["*"]]
+    return [[(m, host, reading) for reading in path_readings(p)]
+            for m in methods or ["*"] for p in paths or ["*"]]
+
+
+def _written(doc, policy, host, methods, paths, action, status=None,
+             credential=None):
+    pairs = _pairs(host, methods, paths)
     wanted = dict.fromkeys((key for pair in pairs for key in pair),
                            (action, status, credential))
     held = {rule[:3]: rule.said for rule in policy.rules}

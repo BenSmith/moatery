@@ -62,7 +62,7 @@ moathut create copilot-hut --network-policy ~/copilot-policy.json
   whatever a pattern says, so the token never goes where a rule did not
   name.
 
-Add what your work needs with `moathut allow copilot-hut HOST`.
+Add what your work needs with `moathut rule allow copilot-hut HOST`.
 
 ## 3. Install Copilot CLI
 
@@ -95,7 +95,7 @@ moathut log copilot-hut --refused  # what was refused, by host and path
 
 A route Copilot needs and the policy lacks shows up in `--refused`. On a
 brokered host, allow only that method and path
-(`moathut allow copilot-hut HOST --method M --path P`), not the whole API.
+(`moathut rule allow copilot-hut HOST --method M --path P`), not the whole API.
 
 In a checkout, `tests/manual/copilot_rig.py copilot-hut` runs the wiring
 against GitHub: the placeholder, the brokered routes, the refused ones

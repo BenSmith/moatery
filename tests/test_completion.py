@@ -97,8 +97,12 @@ class TestTheCompletion(unittest.TestCase):
     def test_the_commands_are_the_parsers(self):
         self.assertEqual(self.complete("moathut "),
                          {c for c in _commands() if " " not in c})
-        self.assertEqual(self.complete("moathut credential "),
-                         {c.split()[1] for c in _commands() if " " in c})
+        for group in ("credential", "rule"):
+            with self.subTest(group=group):
+                self.assertEqual(
+                    self.complete(f"moathut {group} "),
+                    {c.split()[1] for c in _commands()
+                     if c.startswith(f"{group} ")})
 
     def test_the_top_level_offers_its_options(self):
         self.assertEqual(self.complete("moathut --") - {"--help"},
@@ -126,9 +130,12 @@ class TestTheCompletion(unittest.TestCase):
         self.make_hut("play")
         (self.home / ".config" / "moatery" / "hut" / "half").mkdir()
         huts = {"work", "play"}
-        for line in ("moathut enter ", "moathut log ", "moathut allow ",
-                     "moathut block ", "moathut block --status 202 ",
-                     "moathut explain ", "moathut rules ",
+        for line in ("moathut enter ", "moathut log ",
+                     "moathut rule allow ", "moathut rule block ",
+                     "moathut rule block --status 202 ",
+                     "moathut rule splice ", "moathut rule rm ",
+                     "moathut rule rm --path /x ", "moathut rule ls ",
+                     "moathut explain ", "moathut review ",
                      "moathut network-policy ",
                      "moathut stop ",
                      "moathut rm ",
@@ -138,7 +145,7 @@ class TestTheCompletion(unittest.TestCase):
                      "moathut create x --like ",
                      "moathut create x --like=",
                      "moathut create x --like=w",
-                     "moathut allow --method GET ",
+                     "moathut rule allow --method GET ",
                      "moathut enter --root w"):
             with self.subTest(line=line):
                 self.assertEqual(self.complete(line),
@@ -147,12 +154,14 @@ class TestTheCompletion(unittest.TestCase):
 
     def test_nothing_is_offered_where_moathut_takes_a_new_name(self):
         self.make_hut("work")
-        for line in ("moathut create ", "moathut allow work ",
-                     "moathut allow --method GET work ",
+        for line in ("moathut create ", "moathut rule allow work ",
+                     "moathut rule allow --method GET work ",
                      "moathut enter work ", "moathut enter work -- ",
                      "moathut enter work -- -",
-                     "moathut ls ", "moathut allow work --path ",
-                     "moathut block work ", "moathut block work --status ",
+                     "moathut ls ", "moathut rule allow work --path ",
+                     "moathut rule block work ",
+                     "moathut rule block work --status ",
+                     "moathut rule rm work ", "moathut rule ls work ",
                      "moathut explain work "):
             with self.subTest(line=line):
                 self.assertEqual(self.complete(line), set())
@@ -162,7 +171,7 @@ class TestTheCompletion(unittest.TestCase):
         self.make_hut("work")
         for line in ("moathut credential rm ", "moathut credential add ",
                      "moathut credential add --env KEY ",
-                     "moathut allow work api.x --credential "):
+                     "moathut rule allow work api.x --credential "):
             with self.subTest(line=line):
                 self.assertEqual(self.complete(line), {"anthropic"})
         self.assertEqual(self.complete("moathut credential ls "), set())

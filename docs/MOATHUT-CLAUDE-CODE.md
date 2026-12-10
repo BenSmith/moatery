@@ -137,7 +137,7 @@ moathut log claude --refused    # what was refused, by host
 ```
 
 A host Claude Code or a tool needs and the policy lacks shows up in
-`--refused`; allow it with `moathut allow claude HOST`.
+`--refused`; allow it with `moathut rule allow claude HOST`.
 
 ## Logging in inside the hut instead
 

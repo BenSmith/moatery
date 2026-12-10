@@ -18,17 +18,19 @@ from .lifecycle import DEFAULT_IMAGE, create, enter, rm, stop
 from .netns import NetnsError
 from .paths import user_dirs
 from .policy_edit import (allow, block, edit_policy, edit_request_filters,
-                          rules, splice)
+                          review, splice)
+from .policy_edit import rm as rule_rm
 from .process import CommandFailed
 from .ptyxis import ptyxis_add, ptyxis_remove
 from .ssh import ssh, ssh_config
 from .transfer import cp
 from .unit_commands import unit_exec, unit_netns, unit_rotate, unit_sudoers
-from .views import explain, log, ls, ls_document, refused, refused_document
+from .views import (decided, explain, log, ls, ls_document, refused,
+                    refused_document, rule_ls, rule_ls_document)
 
-PUBLIC = ("{create,enter,cp,log,explain,allow,block,splice,rules,"
-          "network-policy,request-filters,stop,rm,ls,doctor,credential,"
-          "ssh,ssh-config,ptyxis}")
+PUBLIC = ("{create,enter,cp,log,explain,rule,review,network-policy,"
+          "request-filters,stop,rm,ls,doctor,credential,ssh,ssh-config,"
+          "ptyxis}")
 
 # The release's VERSION, which the RPM installs beside the package.
 VERSION = Path(__file__).with_name("VERSION")
@@ -117,9 +119,12 @@ def build_parser():
                         "names METHOD; repeatable")
     p.add_argument("--json", action="store_true",
                    help="print the answer as JSON")
-    p = sub.add_parser("allow", help="write an allow rule for a host, or a "
-                                     "method or path on it; its listeners "
-                                     "reload")
+    rule = sub.add_parser(
+        "rule", help="write, remove or list a hut's rules; its listeners "
+                     "reload when one is written or removed"
+    ).add_subparsers(dest="rule_command", required=True)
+    p = rule.add_parser("allow", help="write an allow rule for a host, or a "
+                                      "method or path on it")
     p.add_argument("name")
     p.add_argument("host")
     p.add_argument("--method", action="append", default=[],
@@ -137,9 +142,8 @@ def build_parser():
                    help="list the host in internal_expected too, so it is "
                         "dialled in private space, at the addresses it "
                         "resolves to when the inspector loads the policy")
-    p = sub.add_parser("block", help="write a block rule for a host or a "
-                                     "pattern, or a method or path on it; "
-                                     "its listeners reload")
+    p = rule.add_parser("block", help="write a block rule for a host or a "
+                                      "pattern, or a method or path on it")
     p.add_argument("name")
     p.add_argument("host")
     p.add_argument("--method", action="append", default=[],
@@ -151,10 +155,9 @@ def build_parser():
     p.add_argument("--status", type=int,
                    help="what a blocked request is answered, 403 if not "
                         "given: 202 tells a client its data arrived")
-    p = sub.add_parser("splice", help="write a splice rule for a host or a "
-                                      "pattern, whose connections are "
-                                      "relayed undecrypted; its listeners "
-                                      "reload")
+    p = rule.add_parser("splice", help="write a splice rule for a host or a "
+                                       "pattern, whose connections are "
+                                       "relayed undecrypted")
     p.add_argument("name")
     p.add_argument("host")
     p.add_argument("--internal", action="store_true",
@@ -164,7 +167,26 @@ def build_parser():
     p.add_argument("--replace", action="store_true",
                    help="replace the host's rule of every method and path, "
                         "which a splice is refused beside otherwise")
-    p = sub.add_parser("rules",
+    p = rule.add_parser("rm", help="remove the rule of a host or a "
+                                   "pattern, and a method and path on it, "
+                                   "whatever its action")
+    p.add_argument("name")
+    p.add_argument("host")
+    p.add_argument("--method", action="append", default=[],
+                   help="the rule's method, * if not given; repeatable")
+    p.add_argument("--path", action="append", default=[],
+                   metavar="PATH",
+                   help="the rule's path, * if not given; repeatable")
+    p.add_argument("--internal", action="store_true",
+                   help="take the host out of internal_expected too, so "
+                        "it is never dialled in private space; with no "
+                        "--method or --path, the host may have no rule")
+    p = rule.add_parser("ls", help="list a hut's rules, each host's most "
+                                   "specific first, then default")
+    p.add_argument("name")
+    p.add_argument("--json", action="store_true",
+                   help="print the rules as JSON")
+    p = sub.add_parser("review",
                        help="edit a hut's rules from what its record "
                             "holds, in $EDITOR; asks before it applies")
     p.add_argument("name")
@@ -299,6 +321,50 @@ def run_credential(args, *, dirs, stdin):
         credential_rm(args.id, dirs=dirs)
 
 
+def run_rule(args, *, dirs):
+    if args.rule_command == "allow":
+        _applied(args.name, f"{args.host} allowed"
+                 + (f", keyed with {args.credential}" if args.credential
+                    else "")
+                 + (", in private space too" if args.internal else ""),
+                 "its policy allows that already",
+                 allow(args.name, args.host, methods=args.method,
+                       paths=args.path, credential=args.credential,
+                       internal=args.internal, dirs=dirs),
+                 internal=args.host if args.internal else None)
+    elif args.rule_command == "block":
+        _applied(args.name, f"{args.host} blocked",
+                 "its policy blocks that already",
+                 block(args.name, args.host, methods=args.method,
+                       paths=args.path, status=args.status, dirs=dirs))
+    elif args.rule_command == "splice":
+        _applied(args.name, f"{args.host} spliced"
+                 + (", in private space too" if args.internal else ""),
+                 "its policy splices that already",
+                 splice(args.name, args.host, internal=args.internal,
+                        replace=args.replace, dirs=dirs),
+                 internal=args.host if args.internal else None)
+    elif args.rule_command == "rm":
+        applied = rule_rm(args.name, args.host, methods=args.method,
+                          paths=args.path, internal=args.internal,
+                          dirs=dirs)
+        one = len(applied.removed) == 1
+        what = ((f"{'rule' if one else 'rules'} "
+                 f"{', '.join(applied.removed)} removed")
+                if applied.removed else "")
+        if applied.delisted:
+            what += ((", and " if what else "")
+                     + f"{args.host} out of internal_expected")
+        _applied(args.name, what, None, applied)
+        for line in decided(args.name, args.host, dirs=dirs):
+            print(line)
+    elif args.json:
+        print(json.dumps(rule_ls_document(args.name, dirs=dirs), indent=2))
+    else:
+        for line in rule_ls(args.name, dirs=dirs):
+            print(line)
+
+
 def _applied(name, what, unchanged, applied, responder=True,
              internal=None):
     if applied is None:
@@ -367,7 +433,7 @@ def print_refused(name, rows, names, drops):
         print("names asked for that no rule names:")
         for n, host in names:
             print(f"  {n:>6}  {host}")
-    print(f"to allow one: moathut allow {name} HOST "
+    print(f"to allow one: moathut rule allow {name} HOST "
           "[--method M]... [--path P]...")
     if marked:
         print(f"a line ending {LITERAL} holds a * the workload sent, which "
@@ -421,32 +487,12 @@ def run_command(args, *, tool, environ, cwd, isatty, stdin=sys.stdin):
                        path=args.path, overrides=args.override, dirs=dirs,
                        as_json=args.json)
         print(json.dumps(said, indent=2) if args.json else "\n".join(said))
-    elif args.command == "allow":
-        _applied(args.name, f"{args.host} allowed"
-                 + (f", keyed with {args.credential}" if args.credential
-                    else "")
-                 + (", in private space too" if args.internal else ""),
-                 "its policy allows that already",
-                 allow(args.name, args.host, methods=args.method,
-                       paths=args.path, credential=args.credential,
-                       internal=args.internal, dirs=dirs),
-                 internal=args.host if args.internal else None)
-    elif args.command == "block":
-        _applied(args.name, f"{args.host} blocked",
-                 "its policy blocks that already",
-                 block(args.name, args.host, methods=args.method,
-                       paths=args.path, status=args.status, dirs=dirs))
-    elif args.command == "splice":
-        _applied(args.name, f"{args.host} spliced"
-                 + (", in private space too" if args.internal else ""),
-                 "its policy splices that already",
-                 splice(args.name, args.host, internal=args.internal,
-                        replace=args.replace, dirs=dirs),
-                 internal=args.host if args.internal else None)
-    elif args.command == "rules":
+    elif args.command == "rule":
+        run_rule(args, dirs=dirs)
+    elif args.command == "review":
         _applied(args.name, "rules written", "policy unchanged",
-                 rules(args.name, args.host, since=args.since, dirs=dirs,
-                       environ=environ, isatty=isatty))
+                 review(args.name, args.host, since=args.since, dirs=dirs,
+                        environ=environ, isatty=isatty))
     elif args.command == "network-policy":
         _applied(args.name, "policy replaced", "policy unchanged",
                  edit_policy(args.name, dirs=dirs, environ=environ,

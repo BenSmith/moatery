@@ -92,9 +92,9 @@ _moathut() {
     case $command in
         "")
             options="--version"
-            names="create enter cp log explain allow block splice rules
-                network-policy request-filters stop rm ls doctor
-                credential ssh ssh-config ptyxis" ;;
+            names="create enter cp log explain rule review network-policy
+                request-filters stop rm ls doctor credential ssh ssh-config
+                ptyxis" ;;
         create)
             options="--network-policy --image --mount --autostart --seccomp
                 --request-filters --no-ssh --like --dry-run" ;;
@@ -122,16 +122,17 @@ _moathut() {
         explain)
             options="--method --path --override --json"
             ((n == 0)) && names=$(_moathut_huts) ;;
-        allow)
-            options="--method --path --credential --internal"
-            ((n == 0)) && names=$(_moathut_huts) ;;
-        block)
-            options="--method --path --status"
-            ((n == 0)) && names=$(_moathut_huts) ;;
-        splice)
-            options="--internal --replace"
-            ((n == 0)) && names=$(_moathut_huts) ;;
-        rules)
+        rule)
+            case ${pos[1]} in
+                "") names="allow block splice rm ls" ;;
+                allow) options="--method --path --credential --internal" ;;
+                block) options="--method --path --status" ;;
+                splice) options="--internal --replace" ;;
+                rm) options="--method --path --internal" ;;
+                ls) options="--json" ;;
+            esac
+            [[ ${pos[1]} && $n == 1 ]] && names=$(_moathut_huts) ;;
+        review)
             options="--since"
             ((n == 0)) && names=$(_moathut_huts) ;;
         network-policy | request-filters | stop)

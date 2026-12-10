@@ -2,7 +2,7 @@
 """hut_rig.py — a moathut hut, made and run through its command line.
 
 docs/MOATHUT.md: `moathut credential add`, `create`, `enter`, `cp`,
-`log`, `explain`, `allow`, `block`, `rules`, `network-policy`,
+`log`, `explain`, `rule`, `review`, `network-policy`,
 `request-filters`, `doctor`, `stop` and `rm`,
 the hut's units run by the user's manager and quadlet, the namespace
 its netns unit holds, the netns placement's rules and listeners in it,
@@ -18,6 +18,7 @@ on the proving host as an ordinary user, from a checkout:
                                     [--without-autostart]
                                     [--uninspected-ruled] [--cp-unguarded]
                                     [--rm-unguarded] [--draft-unchecked]
+                                    [--rule-rm-unapplied]
                                     [--unhardened]
                                     [--image-hosts]
                                     [--unfiltered] [--undrained]
@@ -264,21 +265,25 @@ THE ROWS
             did not.
   counters  every caller was named and none dropped as foreign.
   loop      log --refused counts the unlisted host's 403s and names it
-            among the responder's unlisted names; allow writes an allow
+            among the responder's unlisted names; rule allow writes an allow
             rule for it, and reloads the listeners, restarting nothing,
             and the inspector's status file names the new document; the
             host is then dialled (a 502, since the host has no address
             for it) and not refused, and log --refused no longer lists
             it. A download through the inspector, begun before an allow
-            and still running when it returns, finishes whole. block
-            writes a GET block of a prefix on the provider, answered
+            and still running when it returns, finishes whole. rule
+            block writes a GET block of a prefix on the provider, answered
             202, reloads the listeners, restarting nothing, and the
             status file names the new document; a GET under the prefix
             is answered 202, the stub never sees it, and the record says
             blocked by that rule; the prefix spelt in other case and
             with ;params is refused 403, as readings decided
             differently, and the stub sees neither; a GET beside the
-            prefix is served. policy
+            prefix is served. rule rm removes that block, naming it and
+            what decides the provider now, reloads the listeners,
+            restarting nothing, and the status file names the new
+            document; the first GET under the prefix after it is
+            served through the broker. policy
             with an $EDITOR writing a document the loader refuses exits 1
             with its reason, changes nothing and restarts nothing; at a
             terminal it asks, opens the editor again, and applies the
@@ -290,18 +295,18 @@ THE ROWS
             container and its request is not served; enter starts it
             again. log follows a request just made, and Ctrl-C ends it
             with status 0. The provider is served after each.
-  rules     at a terminal, the record's refused PUT under a block of its
+  review    at a terminal, the record's refused PUT under a block of its
             own is a block line in the draft; made an allow, it is
             replayed over the record, and on yes written and the
             listeners reloaded, and the PUT then reaches the stub
-            through the broker with no key. An allow made while rules
+            through the broker with no key. An allow made while review
             asks returns; the yes then writes nothing and says the
             policy changed, the allow's rule stands, no staged file is
             left, and the PUT it drafted is still refused.
   literal   a PUT under a block of its own whose path holds a *: log
-            --refused marks it literal and says why; rules drafts it as
+            --refused marks it literal and says why; review drafts it as
             a comment marked literal, so the editor that makes its block
-            line an allow changes nothing and rules says the policy is
+            line an allow changes nothing and review says the policy is
             unchanged; a PUT beside it is still refused.
   escape    with a GET block of /escaped/a:b/*, a GET under it is
             refused by it; the : sent as %3A or %3a is refused 403 as
@@ -464,10 +469,11 @@ of it fails and allow restarts it once the status file has not named
 the new document in time: the loop's rows that allow and block say the
 listeners reloaded and restart nothing, that the download runs on
 through an allow and finishes whole, and that the policy edited at a
-terminal and by rules' yes reload the listeners, must go red. The
+terminal and by review's yes reload the listeners, and that rule rm says
+the listeners reloaded and restarts nothing, must go red. The
 restarted inspector reads the new document at its start, so the rows
-that its status file names it after allow and block, and block's rows
-of what it answers, stay green.
+that its status file names it after allow, block and rule rm, block's
+rows of what it answers and rule rm's served GET stay green.
 
 `--without-reopen` makes the rotation a rename and no more, as a
 logrotate configuration without its `postrotate` would: the record's
@@ -504,8 +510,8 @@ makes RequestFilters.filter_for find no filter for any host: filter's
 rows from /rewrite on must go red, and its first two, the control and
 the document the status names, stay green.
 
-`--draft-unchecked` runs the rules an allow races with a sitecustomize
-that puts its draft in place unchecked: rules' rows that its yes writes
+`--draft-unchecked` runs the review an allow races with a sitecustomize
+that puts its draft in place unchecked: review's rows that its yes writes
 nothing and that the PUT it drafted is still refused must go red.
 
 `--undrained` puts a sitecustomize on the inspector's PYTHONPATH that
@@ -538,6 +544,12 @@ after it the stub; the reload rows' tunnels stay green.
 PYTHONPATH that reads a request's path with no escape decoded: escape's
 row that the : sent as %3A or %3a is refused must go red; the block,
 the escape beside it and block's refusal stay green.
+
+`--rule-rm-unapplied` puts a sitecustomize on rule rm's PYTHONPATH
+that writes the policy file and tells no listener: the loop's rows
+that the status file names the document after rule rm and that the
+first GET under the prefix after it is served must go red; its row
+that the block is removed stays green.
 
 `--odd-addresses-read` puts a sitecustomize on the inspector's PYTHONPATH
 that reads an address spelt otherwise, in a Host or an SNI, as a name:
@@ -718,13 +730,13 @@ BROKERED_EDITOR = RIG / "hut-brokered-editor"
 TTY_EDITOR = RIG / "hut-tty-editor"
 TTY_POLICY = RIG / "hut-tty-policy.json"
 TTY_RUNS = RIG / "hut-tty-runs"
-# And one for `moathut rules`: it keeps the draft it is given in
+# And one for `moathut review`: it keeps the draft it is given in
 # RULES_DRAFT, and makes the block line for the path in
 # MOATERY_RIG_RULES_PATH an allow.
 RULES_EDITOR = RIG / "hut-rules-editor"
 RULES_DRAFT = RIG / "hut-rules-draft"
 # A host allowed while a download runs, one the terminal's edit adds,
-# and one allowed while rules asks.
+# and one allowed while review asks.
 RELOAD_HOST = "moatery-rig-reload.example"
 TTY_HOST = "moatery-rig-tty.example"
 RULES_HOST = "moatery-rig-rules.example"
@@ -752,6 +764,7 @@ CP_VICTIM = RIG / "hut-cp-victim"
 CP_OUT = RIG / "hut-cp-out"
 CP_UNGUARDED = RIG / "hut-cp-unguarded"
 RM_UNGUARDED = RIG / "hut-rm-unguarded"
+RULE_RM_UNAPPLIED = RIG / "hut-rule-rm-unapplied"
 DRAFT_UNCHECKED = RIG / "hut-draft-unchecked"
 UNHARDENED = RIG / "hut-unhardened"
 IMAGE_HOSTS = RIG / "hut-image-hosts"
@@ -1069,6 +1082,20 @@ lifecycle._up = lambda hut, runner: []
 lifecycle._let_go = lambda hut, runner: None
 """
 
+RULE_RM_UNAPPLIED_SCRIPT = """\
+# written by tests/manual/hut_rig.py: --rule-rm-unapplied. rule rm writes
+# the policy file and tells no listener.
+from moathut import policy_edit
+
+
+def _put(hut, settings, doc, dirs, runner, pause):
+    hut.policy.write_text(policy_edit._dumps(doc))
+    return policy_edit.Applied(True)
+
+
+policy_edit._put = _put
+"""
+
 DRAFT_UNCHECKED_SCRIPT = """\
 # written by tests/manual/hut_rig.py: --draft-unchecked. A draft is put
 # in place under the hut's lock with no check that the hut is as the
@@ -1272,11 +1299,11 @@ inspect_scope.Inspection.close_unread = lambda self, policy: None
 """
 
 LITERALS_DRAFTED_SCRIPT = """\
-# written by tests/manual/hut_rig.py: --literals-drafted. moathut rules
+# written by tests/manual/hut_rig.py: --literals-drafted. moathut review
 # drafts a request holding a * as a line of its own.
-from moathut import rules
+from moatery import rule_draft
 
-rules.Group.literal = property(lambda self: False)
+rule_draft.Group.literal = property(lambda self: False)
 """
 
 # One request, by cleartext or by TLS with the host as its SNI, to where
@@ -1647,7 +1674,7 @@ def records():
 
 
 def _allow_rule(host, method="*", credential=None):
-    """The allow rule `moathut allow` writes for a host, every path, and
+    """The allow rule `moathut rule allow` writes for a host, every path, and
     with `--credential` keyed."""
     rule = {"method": method, "host": host, "path": "*", "action": "allow"}
     if credential:
@@ -2591,7 +2618,7 @@ def method_rows():
     row("method: a HEAD to the provider is served",
         *served(path, got.stdout.strip()))
 
-    blocked = hut("block", HUT, PROVIDER, "--method", "GET",
+    blocked = hut("rule", "block", HUT, PROVIDER, "--method", "GET",
                   "--path", f"{READ_PREFIX}/*")
     # An inspector the block restarted names it at its start.
     held = await_(lambda: status_digest() == policy_digest(), 10)
@@ -2606,7 +2633,7 @@ def method_rows():
     row("method: a HEAD under the GET block is refused 403, as readings "
         "decided differently, and never reaches the stub", ok, detail)
 
-    allowed = hut("allow", HUT, PROVIDER, "--method", "HEAD",
+    allowed = hut("rule", "allow", HUT, PROVIDER, "--method", "HEAD",
                   "--path", f"{READ_PREFIX}/*", "--credential", CREDENTIAL)
     path = f"{READ_PREFIX}/{os.urandom(8).hex()}"
     got = exec_in([*head, f"https://{PROVIDER}{path}"])
@@ -3006,7 +3033,7 @@ def stub_answer(path, *headers):
 
 def keyed_rows(secret):
     say("keyed")
-    got = hut("allow", HUT, PROVIDER, "--method", "GET", "--path",
+    got = hut("rule", "allow", HUT, PROVIDER, "--method", "GET", "--path",
               "/keyless/*")
     rules = json.loads((CONFIG / "policy.json").read_text())["rules"]
     row("keyed: allow with no --credential writes a keyless rule on the "
@@ -3150,7 +3177,7 @@ BLOCKED_PREFIX = "/loop-blocked"
 def block_rows():
     say("loop: block a prefix on the provider, answered 202")
     before, started = loop_invocations(), container_started()
-    blocked = hut("block", HUT, PROVIDER, "--method", "GET",
+    blocked = hut("rule", "block", HUT, PROVIDER, "--method", "GET",
                   "--path", f"{BLOCKED_PREFIX}/*", "--status", "202")
     rule = {"method": "GET", "host": PROVIDER,
             "path": f"{BLOCKED_PREFIX}/*", "action": "block", "status": 202}
@@ -3205,6 +3232,48 @@ def block_rows():
         *provider_served("loop-unblocked"))
 
 
+def rule_rm_rows(unapplied):
+    say("loop: rule rm the prefix's block")
+    env = None
+    if unapplied:
+        say("  rule rm writes the policy and tells no listener, as asked")
+        env = {"PYTHONPATH": ":".join(filter(None, (
+            str(RULE_RM_UNAPPLIED), TOOL_ENV.get("PYTHONPATH"))))}
+    before, started = loop_invocations(), container_started()
+    name = f"GET {PROVIDER} {BLOCKED_PREFIX}/*"
+    removed = hut("rule", "rm", HUT, PROVIDER, "--method", "GET",
+                  "--path", f"{BLOCKED_PREFIX}/*", env=env)
+    doc = json.loads((CONFIG / "policy.json").read_text())
+    left = [r for r in doc.get("rules", [])
+            if r.get("path") == f"{BLOCKED_PREFIX}/*"]
+    row("loop: rule rm removes the block, names it, says the listeners "
+        "reloaded and prints what decides the provider now",
+        removed.returncode == 0 and not left
+        and f"rule {name} removed" in removed.stdout
+        and "its inspector and responder reloaded" in removed.stdout
+        and f"{PROVIDER} is decided by, most specific first:"
+        in removed.stdout and name not in removed.stdout.split(
+            "most specific first:", 1)[-1],
+        f"rc={removed.returncode} {removed.stdout.strip()!r} "
+        f"{removed.stderr.strip()[-200:]}; left: {left}")
+    after = loop_invocations()
+    moved = sorted(short(u) for u in before if before[u] != after[u])
+    same = container_started() == started
+    row("loop: and restarts nothing",
+        moved == [] and same and started != "",
+        f"restarted: {moved}; the workload's container "
+        f"{'the same' if same else 'replaced'}")
+    enforced = status_digest()
+    row("loop: the inspector's status file names the document without it",
+        enforced == policy_digest(), f"{enforced} for {policy_digest()}")
+    # The first request after the command returns: the window in which a
+    # block still enforced would answer it 202.
+    path = f"{BLOCKED_PREFIX}/{os.urandom(8).hex()}"
+    got = exec_in([*CURL, f"https://{PROVIDER}{path}"])
+    row("loop: the first GET under the prefix after it is served, through "
+        "the broker", *served(path, got.stdout.strip()))
+
+
 def download_rows():
     say("loop: allow while a download runs")
     path = f"/slow/{SLOW_CHUNKS}/{os.urandom(8).hex()}"
@@ -3217,7 +3286,7 @@ def download_rows():
     try:
         # The stub logs a request as it answers it, before the body.
         began = await_(lambda: stub_logged(path), 10)
-        allowed = hut("allow", HUT, RELOAD_HOST)
+        allowed = hut("rule", "allow", HUT, RELOAD_HOST)
         running = download.poll() is None
         out, err = download.communicate(timeout=60)
     finally:
@@ -3309,7 +3378,7 @@ def terminal_rows():
         f"{lines[-1:]}; {enforced} for {policy_digest()}")
 
 
-def loop_rows():
+def loop_rows(rule_rm_unapplied):
     say("loop: log, allow and policy on the running hut")
     # The responder counts a name at the query and writes its status on a
     # 30 s tick.
@@ -3326,7 +3395,7 @@ def loop_rows():
         f"rc={rc} {err} {lines}")
 
     before, started = loop_invocations(), container_started()
-    allowed = hut("allow", HUT, UNLISTED)
+    allowed = hut("rule", "allow", HUT, UNLISTED)
     doc = json.loads((CONFIG / "policy.json").read_text())
     row("loop: allow writes an allow rule for the host and says the "
         "listeners reloaded",
@@ -3363,6 +3432,7 @@ def loop_rows():
         *provider_served("loop-allowed"))
     download_rows()
     block_rows()
+    rule_rm_rows(rule_rm_unapplied)
 
     say("loop: a policy that does not load")
     text = (CONFIG / "policy.json").read_text()
@@ -3497,7 +3567,7 @@ def records_for(path):
 
 
 def rules_at_terminal(path, patch=None, meanwhile=None):
-    """moathut rules at a terminal, its editor making the block line for
+    """moathut review at a terminal, its editor making the block line for
     `path`, as sed's pattern, an allow, and yes typed at its question;
     `patch` is a sitecustomize's directory, put ahead of moathut's."""
     env = {**TOOL_ENV, "EDITOR": str(RULES_EDITOR), "VISUAL": "",
@@ -3506,7 +3576,7 @@ def rules_at_terminal(path, patch=None, meanwhile=None):
         env["PYTHONPATH"] = ":".join(filter(None, (
             str(patch), TOOL_ENV.get("PYTHONPATH"))))
     RULES_DRAFT.unlink(missing_ok=True)
-    return at_terminal([*TOOL, "rules", HUT], env, "y\n", "apply? [y/N]",
+    return at_terminal([*TOOL, "review", HUT], env, "y\n", "apply? [y/N]",
                        seconds=120, meanwhile=meanwhile)
 
 
@@ -3515,7 +3585,7 @@ def rules_rows(unchecked):
     nonce = os.urandom(8).hex()
     path, raced = f"/rules/{nonce}", f"/rules/{nonce}-raced"
     # A block of its own, so the draft folds none of these lines away.
-    blocked = hut("block", HUT, PROVIDER, "--method", "PUT", "--path",
+    blocked = hut("rule", "block", HUT, PROVIDER, "--method", "PUT", "--path",
                   "/rules/*")
     refused = put_to(path)
     recorded = await_(lambda: records_for(path), 5)
@@ -3527,7 +3597,7 @@ def rules_rows(unchecked):
             "action": "allow"}
     rules = json.loads((CONFIG / "policy.json").read_text())["rules"]
     lines = [x for x in said.splitlines() if x.strip()]
-    row("rules: at a terminal, the record's refused PUT is a block line in "
+    row("review: at a terminal, the record's refused PUT is a block line in "
         "the draft; made an allow, it is replayed over the record, and on "
         "yes written and the listeners reloaded",
         blocked.returncode == 0 and refused == "403" and bool(recorded)
@@ -3543,7 +3613,7 @@ def rules_rows(unchecked):
     logged = await_(lambda: stub_saw(path), 5)
     new = await_(lambda: records_for(path)[n:], 5)
     rec = new[0] if new else {}
-    row("rules: and the inspector holds it: the PUT reaches the stub now, "
+    row("review: and the inspector holds it: the PUT reaches the stub now, "
         "through the broker with no key (its 401), allowed by the rule "
         "written",
         got == "401" and bool(logged) and rec.get("decision") == "allowed"
@@ -3554,23 +3624,24 @@ def rules_rows(unchecked):
         f"{rec.get('credential')}")
 
     if unchecked:
-        say("  rules puts its draft in place unchecked, as asked")
+        say("  review puts its draft in place unchecked, as asked")
     refused = put_to(raced)
     recorded = await_(lambda: records_for(raced), 5)
     allowed = []
     code, said = rules_at_terminal(
         raced, DRAFT_UNCHECKED if unchecked else None,
-        meanwhile=lambda: allowed.append(hut("allow", HUT, RULES_HOST)))
+        meanwhile=lambda: allowed.append(
+            hut("rule", "allow", HUT, RULES_HOST)))
     rules = json.loads((CONFIG / "policy.json").read_text())["rules"]
     kept = _allow_rule(RULES_HOST) in rules
     written = {**rule, "path": raced} in rules
     left = sorted(p.name for p in CONFIG.iterdir()
-                  if p.name.startswith((".policy.json.new.", ".rules.edit.")))
+                  if p.name.startswith((".policy.json.new.", ".review.edit.")))
     lines = [x for x in said.splitlines() if x.strip()]
     allow_rc = allowed[0].returncode if allowed else None
     # An inspector the allow restarted names it at its start.
     held = await_(lambda: status_digest() == policy_digest(), 10)
-    row("rules: an allow made while it asks returns, and the yes then "
+    row("review: an allow made while it asks returns, and the yes then "
         "writes nothing and says the policy changed; the allow's rule "
         "stands, and the inspector holds it",
         refused == "403" and bool(recorded) and allow_rc == 0 and code == 1
@@ -3581,14 +3652,14 @@ def rules_rows(unchecked):
         f"the draft's {'written' if written else 'not'}; left {left}; "
         f"the inspector {'holds' if held else 'does not hold'} it")
     got = put_to(raced)
-    row("rules: and the PUT it drafted is still refused, and the stub never "
+    row("review: and the PUT it drafted is still refused, and the stub never "
         "sees it", got == "403" and not stub_saw(raced),
         f"http={got!r}; the stub "
         f"{'logged' if stub_saw(raced) else 'never saw'} it")
 
     edited = hut("network-policy", HUT,
                  env={"EDITOR": str(BROKERED_EDITOR), "VISUAL": ""})
-    row("rules: network-policy puts the rig's policy back",
+    row("review: network-policy puts the rig's policy back",
         edited.returncode == 0
         and json.loads((CONFIG / "policy.json").read_text())
         == json.loads(POLICY.read_text()),
@@ -3601,11 +3672,11 @@ def record_naming(token):
 
 
 def literal_rows(drafted):
-    say("rules: a * the workload sent")
+    say("review: a * the workload sent")
     prefix = f"/literal/{os.urandom(8).hex()}"
     path, beside = f"{prefix}/*", f"{prefix}/beside"
     # A block of its own, so the draft folds none of these lines away.
-    blocked = hut("block", HUT, PROVIDER, "--method", "PUT", "--path",
+    blocked = hut("rule", "block", HUT, PROVIDER, "--method", "PUT", "--path",
                   "/literal/*")
     refused = put_to(path)
     recorded = await_(lambda: records_for(path), 5)
@@ -3613,7 +3684,7 @@ def literal_rows(drafted):
     marked = re.compile(
         rf"^\s+\d+\s+{re.escape(PROVIDER)}\s+PUT {re.escape(path)}\s+"
         rf"\({re.escape(DROP_BLOCKED)}\)\s+literal$")
-    row("rules: log --refused marks the refused PUT whose path holds a * "
+    row("review: log --refused marks the refused PUT whose path holds a * "
         "literal, and says what that means",
         blocked.returncode == 0 and refused == "403" and bool(recorded)
         and rc == 0 and any(marked.match(x) for x in lines)
@@ -3623,7 +3694,7 @@ def literal_rows(drafted):
         f"{[x for x in lines if 'literal' in x]}")
 
     if drafted:
-        say("  rules drafts a * as a line of its own, as asked")
+        say("  review drafts a * as a line of its own, as asked")
     code, said = rules_at_terminal(path.replace("*", r"\*"),
                                    LITERALS_DRAFTED if drafted else None)
     draft = RULES_DRAFT.read_text() if RULES_DRAFT.exists() else ""
@@ -3633,15 +3704,15 @@ def literal_rows(drafted):
     rules = json.loads((CONFIG / "policy.json").read_text())["rules"]
     widened = [r for r in rules if r.get("path") == path]
     said_lines = [x for x in said.splitlines() if x.strip()]
-    row("rules: the draft holds that PUT as a comment marked literal, so "
+    row("review: the draft holds that PUT as a comment marked literal, so "
         "the editor that makes its block line an allow changes nothing, "
-        "and rules says the policy is unchanged",
+        "and review says the policy is unchanged",
         code == 0 and commented and "policy unchanged" in said
         and not widened,
         f"status {code}; commented {commented}; {said_lines[-2:]}; rules "
         f"for {path}: {widened}")
     got = put_to(beside)
-    row("rules: and a PUT beside it, which an allow of that * would admit, "
+    row("review: and a PUT beside it, which an allow of that * would admit, "
         "is still refused and never reaches the stub",
         got == "403" and not stub_saw(beside),
         f"http={got!r}; the stub "
@@ -3651,7 +3722,7 @@ def literal_rows(drafted):
 def escape_rows():
     say("escape: a block's : sent as its escape")
     nonce = os.urandom(8).hex()
-    blocked = hut("block", HUT, PROVIDER, "--method", "GET", "--path",
+    blocked = hut("rule", "block", HUT, PROVIDER, "--method", "GET", "--path",
                   f"{ESCAPED_PREFIX}/*")
     held = await_(lambda: status_digest() == policy_digest(), 10)
     path = f"{ESCAPED_PREFIX}/{nonce}"
@@ -3687,7 +3758,7 @@ def escape_rows():
         "character, is served", *served(path, code))
 
     before = policy_digest()
-    refused = hut("block", HUT, PROVIDER, "--path", "/escaped/a%3Ab/*")
+    refused = hut("rule", "block", HUT, PROVIDER, "--path", "/escaped/a%3Ab/*")
     said = (refused.stdout + refused.stderr).strip()
     row("escape: block refuses a rule path holding the escape, and says it "
         "is written decoded",
@@ -3765,7 +3836,7 @@ def address_rows():
                         check=False)
 
     before = policy_digest()
-    refused = hut("block", HUT, ADDRESS_SPELT[0])
+    refused = hut("rule", "block", HUT, ADDRESS_SPELT[0])
     said = (refused.stdout + refused.stderr).strip()
     row(f"address: block refuses the host {ADDRESS_SPELT[0]}, and says it "
         f"is {ADDRESS} spelt otherwise",
@@ -3792,7 +3863,7 @@ def _address_rows(arrived):
         f"upstream={rec.get('upstream')!r}")
     # The control: the same request, the address pinned by a reload,
     # reaches the listener, which was there all along.
-    pinned = hut("allow", HUT, ADDRESS, "--internal")
+    pinned = hut("rule", "allow", HUT, ADDRESS, "--internal")
     said = (pinned.stdout + pinned.stderr).strip()
     doc = json.loads((CONFIG / "policy.json").read_text())
     row(f"address: allow --internal lists {ADDRESS} in internal_expected, "
@@ -3941,7 +4012,7 @@ def reload_rows():
     path, seen = f"/held/{nonce}", len(records())
     first, (ok, detail), second = hold_across(
         "splice", SPLICED, path,
-        lambda: reloaded("allow", HUT, f"moatery-rig-{nonce}.example"))
+        lambda: reloaded("rule", "allow", HUT, f"moatery-rig-{nonce}.example"))
     rec = splice_record(seen)
     row(f"reload: a splice of {SPLICED} held across a reload that still "
         "splices it carries on: its second request reaches the stub, and "
@@ -3982,7 +4053,7 @@ def reload_rows():
     path = f"/upgrade/{nonce}"
     first, (ok, detail), second = hold_across(
         "upgrade", PROVIDER, path,
-        lambda: reloaded("allow", HUT, f"moatery-rig-{nonce}.example"))
+        lambda: reloaded("rule", "allow", HUT, f"moatery-rig-{nonce}.example"))
     rec = await_(lambda: record_for(path), 5) or {}
     row("reload: a tunnel past a 101 held across a reload that still allows "
         "its upgrade carries on: its second line reaches the stub and comes "
@@ -3999,7 +4070,7 @@ def reload_rows():
     path = f"/upgrade/{nonce}"
     first, (ok, detail), second = hold_across(
         "upgrade", PROVIDER, path,
-        lambda: reloaded("block", HUT, PROVIDER, "--method", "GET",
+        lambda: reloaded("rule", "block", HUT, PROVIDER, "--method", "GET",
                          "--path", "/upgrade/*"))
     rec = await_(lambda: record_for(path), 5) or {}
     row("reload: a tunnel past a 101 held across a reload that blocks its "
@@ -4061,8 +4132,8 @@ def reload_rows():
     try:
         began = await_(lambda: stub_logged(path), 10)
         running = download.poll() is None
-        ok, detail = reloaded("block", HUT, PROVIDER, "--method", "GET",
-                              "--path", "/slow/*")
+        ok, detail = reloaded("rule", "block", HUT, PROVIDER, "--method",
+                              "GET", "--path", "/slow/*")
         out, err = download.communicate(timeout=60)
     finally:
         if download.poll() is None:
@@ -4510,10 +4581,11 @@ def uninspected_rows(tag, ruled):
             f"{target}: {blocked!r}; the listener read {got[before:]}")
     finally:
         server.close()
-    refused = [hut(*words) for words in (("allow", OPEN, "example.com"),
+    refused = [hut(*words) for words in (("rule", "allow", OPEN,
+                                          "example.com"),
                                          ("log", OPEN),
                                          ("network-policy", OPEN))]
-    row("uninspected: allow, log and network-policy refuse it, naming "
+    row("uninspected: rule allow, log and network-policy refuse it, naming "
         "--network-policy none",
         all(r.returncode == 1 and "--network-policy none" in r.stderr
             for r in refused),
@@ -5142,7 +5214,7 @@ def probe(args, tag, secret):
     fields_rows(secret)
     secret = rotate_rows()
     counter_rows()
-    loop_rows()
+    loop_rows(args.rule_rm_unapplied)
     rules_rows(args.draft_unchecked)
     literal_rows(args.literals_drafted)
     escape_rows()
@@ -5192,8 +5264,8 @@ def clear_leftovers():
     for path in (FILTERS, FILTERS_EDITOR):
         path.unlink(missing_ok=True)
     for path in (NFT_FAILS, NFT_LOADS_NOTHING, CP_OUT, CP_UNGUARDED,
-                 RM_UNGUARDED, DRAFT_UNCHECKED, UNHARDENED, IMAGE_HOSTS,
-                 CP_STEERED):
+                 RM_UNGUARDED, RULE_RM_UNAPPLIED, DRAFT_UNCHECKED,
+                 UNHARDENED, IMAGE_HOSTS, CP_STEERED):
         shutil.rmtree(path, ignore_errors=True)
     for path in (CP_SOURCE, CP_VICTIM, CP_SENDING):
         path.unlink(missing_ok=True)
@@ -5314,6 +5386,9 @@ def material():
     (CP_UNGUARDED / "sitecustomize.py").write_text(CP_UNGUARDED_SCRIPT)
     RM_UNGUARDED.mkdir(parents=True, exist_ok=True)
     (RM_UNGUARDED / "sitecustomize.py").write_text(RM_UNGUARDED_SCRIPT)
+    RULE_RM_UNAPPLIED.mkdir(parents=True, exist_ok=True)
+    (RULE_RM_UNAPPLIED / "sitecustomize.py").write_text(
+        RULE_RM_UNAPPLIED_SCRIPT)
     DRAFT_UNCHECKED.mkdir(parents=True, exist_ok=True)
     (DRAFT_UNCHECKED / "sitecustomize.py").write_text(DRAFT_UNCHECKED_SCRIPT)
     UNHARDENED.mkdir(parents=True, exist_ok=True)
@@ -5356,8 +5431,8 @@ def teardown(keep):
                      LITERALS_DRAFTED, UNOFFERED_RELAYED, FIELDS_COLLAPSED,
                      CP_UNRESERVED,
                      NFT_FAILS, NFT_LOADS_NOTHING, CP_OUT, CP_UNGUARDED,
-                     RM_UNGUARDED, DRAFT_UNCHECKED, UNHARDENED, IMAGE_HOSTS,
-                     CP_STEERED):
+                     RM_UNGUARDED, RULE_RM_UNAPPLIED, DRAFT_UNCHECKED,
+                     UNHARDENED, IMAGE_HOSTS, CP_STEERED):
             shutil.rmtree(path, ignore_errors=True)
         for path in (CP_SOURCE, CP_VICTIM, CP_SENDING):
             path.unlink(missing_ok=True)
@@ -5396,7 +5471,7 @@ def main():
                          "listener reaches the workload must go red")
     ap.add_argument("--without-reload", action="store_true",
                     help="empty the inspector's ExecReload=; the loop's "
-                         "and rules' rows that a new policy restarts "
+                         "and review's rows that a new policy restarts "
                          "nothing must go red")
     ap.add_argument("--without-reopen", action="store_true",
                     help="make the rotation a rename that signals nothing; "
@@ -5421,9 +5496,15 @@ def main():
                          "rows that the enter finds no hut, that nothing "
                          "is left and that a killed holder's namespace is "
                          "let go must go red")
+    ap.add_argument("--rule-rm-unapplied", action="store_true",
+                    help="run rule rm with a policy_edit that writes the "
+                         "file and tells no listener; the loop's rows "
+                         "that the status file names the document after "
+                         "it and that the first GET under the prefix is "
+                         "served must go red")
     ap.add_argument("--draft-unchecked", action="store_true",
-                    help="run the rules an allow races with no check that "
-                         "the hut is as its draft was made from; rules' "
+                    help="run the review an allow races with no check that "
+                         "the hut is as its draft was made from; review's "
                          "rows that its yes writes nothing and the PUT it "
                          "drafted is still refused must go red")
     ap.add_argument("--unhardened", action="store_true",
@@ -5474,7 +5555,7 @@ def main():
     ap.add_argument("--literals-drafted", action="store_true",
                     help="run the rules of a * the workload sent with a "
                          "sitecustomize that drafts it as a line of its "
-                         "own; rules' two literal rows after log "
+                         "own; review's two literal rows after log "
                          "--refused's must go red")
     ap.add_argument("--keyed-everywhere", action="store_true",
                     help="give the broker a sitecustomize that keys a "
@@ -5573,8 +5654,9 @@ def main():
         expected.append(
             "--without-reload: the loop's rows that allow says the "
             "listeners reloaded and restarts nothing, the download running "
-            "on and finishing whole, and the terminal's edit and rules' "
-            "yes reloading the listeners are expected red")
+            "on and finishing whole, the terminal's edit and review's "
+            "yes reloading the listeners, and rule rm saying the listeners "
+            "reloaded and restarting nothing are expected red")
     if args.without_reopen:
         expected.append(
             "--without-reopen: the record's row that the next request's "
@@ -5594,9 +5676,14 @@ def main():
             "--rm-unguarded: rm's rows that the racing enter finds no hut, "
             "that nothing of the hut is left after it, and that rm --home "
             "lets go of a killed holder's namespace are expected red")
+    if args.rule_rm_unapplied:
+        expected.append(
+            "--rule-rm-unapplied: the loop's rows that the status file "
+            "names the document after rule rm and that the first GET under "
+            "the prefix is served are expected red")
     if args.draft_unchecked:
         expected.append(
-            "--draft-unchecked: rules' rows that its yes writes nothing and "
+            "--draft-unchecked: review's rows that its yes writes nothing and "
             "that the PUT it drafted is still refused are expected red")
     if args.unhardened:
         expected.append(
@@ -5632,7 +5719,7 @@ def main():
             "are expected red")
     if args.literals_drafted:
         expected.append(
-            "--literals-drafted: rules' rows that the draft holds the PUT "
+            "--literals-drafted: review's rows that the draft holds the PUT "
             "with a * as a comment and that the PUT beside it is still "
             "refused are expected red")
     if args.fields_collapsed:

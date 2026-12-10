@@ -71,11 +71,13 @@ as an object whose keys are promised below. Both take `host` as
 credential=None, internal=False, *, edit_policy)`,
 `rule_writes.block(doc, policy, host, methods=(), paths=(),
 status=None)` and `rule_writes.splice(doc, policy, host,
-internal=False, *, edit_policy)` return a copy of the policy document
+internal=False, *, edit_policy, remove_rule=None)` return a copy of the policy document
 `doc` with the rules that allow, block or splice the host written, one
 per method and path (a splice is of every one), or None where it says
 so already; `policy` is `doc` loaded. A splice is refused while any rule
-but a block of a whole name sits at or inside its host, each named. They raise
+but a block of a whole name sits at or inside its host, each named, to
+delete with `remove_rule`, the calling program's command that removes
+one, or else `edit_policy`. They raise
 `RuleRefused`, a `ValueError`, for a rule the document cannot hold.
 `host_name(text, *, edit_policy)` is the host an allow names. Where a
 refusal says to edit the whole policy, it names `edit_policy`, the
@@ -98,12 +100,12 @@ the same thing:
 | | moathut, of a hut | workloadctl, of a workload |
 |---|---|---|
 | what the rules decide of a host or request | `explain NAME HOST` | `explain W HOST` |
-| rules drafted from the record | `rules NAME [HOST]` | `rules W [HOST]` |
-| one rule from flags | `allow`, `block`, `splice NAME HOST` | `suggest W HOST [--block \| --splice]` |
+| rules drafted from the record | `review NAME [HOST]` | `review W [HOST]` |
+| one rule from flags | `rule allow`, `rule block`, `rule splice NAME HOST` | `suggest W HOST [--block \| --splice]` |
 
 moathut writes the rules into the policy document it owns. workloadctl
 writes nothing: its rules live in the operator's TOML, comments and
-all, so `rules` and `suggest` print the tables to add with `edit`.
+all, so `review` and `suggest` print the tables to add with `edit`.
 
 Some of these are unused inside moatery (`clear_status`, `leaf_dir`,
 `denial_dir`); they are here for such a program and are not dead code.
@@ -279,6 +281,25 @@ huts[].autostart
 huts[].inspected            false for network-policy none
 huts[].unprotected          its namespace has no moatery rules
 huts[].ssh                  false for create --no-ssh
+```
+
+## moathut rule ls --json
+
+`moathut rule ls NAME --json` prints one object, the hut's policy as
+its loader reads it, a rule to an element of `rules`, each host's most
+specific first and the default last:
+
+```
+tls                          inspect or splice
+rules[].name
+rules[].method
+rules[].host
+rules[].path
+rules[].action               allow, block or splice
+rules[].status               a block's status, else null
+rules[].credential           a keyed allow's credential, else null
+rules[].default              true for the default
+internal_expected            the names dialled in private space
 ```
 
 ## moathut credential ls --json

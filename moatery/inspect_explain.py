@@ -10,7 +10,7 @@ from .inspect_policy import readings
 from .request_filter import FILTER_BODY_MAX
 
 
-def _action(rule):
+def rule_action(rule):
     """A rule's action: a block with its status, and a keyed allow with
     its credential."""
     if rule.action == "block":
@@ -24,7 +24,7 @@ def _table(rules, decides=None):
     """One line per rule, its name and its action, the one that decides
     marked."""
     width = max(len(rule.name) for rule in rules)
-    return [f"                {rule.name:<{width}}  {_action(rule)}"
+    return [f"                {rule.name:<{width}}  {rule_action(rule)}"
             + ("  <- decides" if rule == decides else "")
             for rule in rules]
 
@@ -219,7 +219,7 @@ def _request(policy, host, method, path, unread, overrides=()):
     return lines
 
 
-def _rule(rule):
+def rule_document(rule):
     return {"name": rule.name, "method": rule.method, "host": rule.host,
             "path": rule.path, "action": rule.action, "status": rule.status,
             "credential": rule.credential, "default": rule.default}
@@ -288,7 +288,7 @@ def document(policy, host, method=None, path=None, *, overrides=(),
     run = policy.request_filters.filter_for(host)
     doc = {
         "host": host,
-        "rules": [_rule(r) for r in matching + [policy.default]],
+        "rules": [rule_document(r) for r in matching + [policy.default]],
         "listed": policy.listed(host),
         "reads_https": readable,
         "may_allow": policy.may_allow(host),

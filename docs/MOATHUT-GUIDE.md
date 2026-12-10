@@ -101,7 +101,7 @@ was refused, and allow the host if the hut should reach it:
 
 ```
 moathut log work --refused
-moathut allow work example.org
+moathut rule allow work example.org
 ```
 
 The change applies straight away; nothing needs restarting. "When
@@ -316,7 +316,7 @@ refused, and refused by the policy now:
        2  example.org  (blocked by rule)
 names asked for that no rule names:
        4  example.org
-to allow one: moathut allow work HOST [--method M]... [--path P]...
+to allow one: moathut rule allow work HOST [--method M]... [--path P]...
 ```
 
 Some names in that last list are just lookups a tool made and didn't
@@ -333,41 +333,55 @@ moathut explain work api.example.org --method POST --path /v2/items
 **Allow a host.**
 
 ```
-moathut allow work example.org
+moathut rule allow work example.org
 ```
 
 This writes a rule allowing any method and any path to the host. To
 allow less, give the methods or paths:
 
 ```
-moathut allow work api.example.org --method GET --path '/v2/*'
+moathut rule allow work api.example.org --method GET --path '/v2/*'
 ```
 
 `--method` and `--path` can be repeated, and a rule is written for each
 pair. A path is exact, or a prefix ending `/*`: `/v2/*` covers `/v2`
 and everything under it, but not `/v2x`. A `*` anywhere else in a path
-is refused. `allow` writes only the rules asked for, replacing one with
-the same method, host and path, and leaves every other alone. It takes a
-host name; to allow a pattern such as `*.example.org`, use `rules` or
-edit the policy.
+is refused. `rule allow` writes only the rules asked for, replacing one
+with the same method, host and path, and leaves every other alone. It
+takes a host name; to allow a pattern such as `*.example.org`, use
+`review` or edit the policy.
 
 **Block a host, or part of one.**
 
 ```
-moathut block work git.example.org --method POST \
+moathut rule block work git.example.org --method POST \
     --path /me/repo.git/git-receive-pack
-moathut block work '*.datadoghq.com' --status 202
+moathut rule block work '*.datadoghq.com' --status 202
 ```
 
-`block` takes the same `--method` and `--path` as `allow`, and a host
-pattern too. A blocked request is answered 403, or `--status`: 202
-tells a client such as a telemetry sender that its data arrived, so it
-stops retrying.
+`rule block` takes the same `--method` and `--path` as `rule allow`,
+and a host pattern too. A blocked request is answered 403, or
+`--status`: 202 tells a client such as a telemetry sender that its data
+arrived, so it stops retrying.
+
+**See the rules, and remove one.**
+
+```
+moathut rule ls work
+moathut rule rm work git.example.org --method POST \
+    --path /me/repo.git/git-receive-pack
+```
+
+`rule ls` lists the hut's rules, each host's most specific first, then
+`default`. `rule rm` takes the same `--method` and `--path` as the rule
+was written with, whatever its action, and prints what decides the host
+now: the next rule that matches, which may be a broader allow, or
+`default`.
 
 **Write rules from what the hut did.**
 
 ```
-moathut rules work
+moathut review work
 ```
 
 This opens the hut's record in your editor, one line per method, host
@@ -385,12 +399,12 @@ block the client should take as success, or `splice`), or widen its
 host to `*.SUFFIX`, its path to `PREFIX/*` or any of the three to `-`
 for any, and save. Each changed line is written as a rule. A host with
 many paths under one rule shows its 20 busiest and folds the rest into
-a `# N more` line; `moathut rules work HOST` shows every one, and
+a `# N more` line; `moathut review work HOST` shows every one, and
 `--since 7d` reads only the last week of the record. Before anything
 is written you see which requests in the record would be decided
 differently, and are asked to apply. A hut you don't yet know
 the needs of can start with `"default": {"action": "allow"}`; its
-record then holds everything it sent, `rules` writes a rule for what it
+record then holds everything it sent, `review` writes a rule for what it
 should keep, and `network-policy` then sets `default` to `block`.
 
 **Edit the policy.**
@@ -470,7 +484,7 @@ request's headers back, which would hand it the key. The key goes only
 with a request a keyed rule decides: any other request to the host
 that a rule, a pattern or `default` allows goes through the broker
 with no key, and with the hut's placeholder taken off.
-`moathut allow work api.anthropic.com --method POST --path
+`moathut rule allow work api.anthropic.com --method POST --path
 /v1/messages --credential anthropic` writes the keyed rule above.
 
 The first credential a hut names gives it a broker, the process that
@@ -625,7 +639,7 @@ level, under its seccomp profile. Its network is open: it reaches any
 address and port the host does, your local network included, and
 nothing is recorded. It has no broker, so an API key you give it is the
 real one. Its prompt reads `⬢ scratch uninspected`, and `moathut ls`
-marks it `network-policy:none`. `log`, `allow` and `network-policy`
+marks it `network-policy:none`. `log`, `rule` and `network-policy`
 don't apply to it; for a hut with the moat again, make another
 `--like` it with `--network-policy FILE` (it gets a home of its own).
 

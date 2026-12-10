@@ -20,7 +20,12 @@ Usage:
   moathut enter NAME [--root] [--preserve-fds N] [-- COMMAND...]
   moathut log NAME [--refused]
   moathut explain NAME HOST [--method M] [--path P]
-  moathut allow NAME HOST [--method M]... [--path P]...
+  moathut rule allow NAME HOST [--method M]... [--path P]...
+  moathut rule block NAME HOST [--method M]... [--path P]... [--status N]
+  moathut rule splice NAME HOST [--internal] [--replace]
+  moathut rule rm NAME HOST [--method M]... [--path P]... [--internal]
+  moathut rule ls NAME [--json]
+  moathut review NAME [HOST] [--since WINDOW]
   moathut network-policy NAME
   moathut stop NAME
   moathut rm NAME [--home]

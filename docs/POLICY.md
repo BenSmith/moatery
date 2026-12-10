@@ -409,7 +409,7 @@ whose spellings no rule tells apart is decided alike in every reading:
 
 A rule for one spelling decides it: beside `* api.github.com
 /repos/ben/* allow`, `/repos/Ben/x` is blocked until a rule for
-`/repos/Ben/x` (or `/repos/Ben/*`) allows it, which `moathut rules`
+`/repos/Ben/x` (or `/repos/Ben/*`) allows it, which `moathut review`
 writes from the record. Two rules for one host whose paths differ but
 loosen alike (`/x` and `/X`, `/x` and `/x/`) are refused when they
 decide differently and their methods overlap (one method, or `*` beside
@@ -531,7 +531,7 @@ everything and brokers nothing.
 An open `default` is also how rules are tried. There is no mode in
 which rules are recorded but not applied: a workload whose rules are
 not yet trusted runs open, the record holds everything it sent, and
-`moathut rules` ([MOATHUT.md](MOATHUT.md)) shows what tighter rules
+`moathut review` ([MOATHUT.md](MOATHUT.md)) shows what tighter rules
 would have done to it before they apply.
 
 In a hut this sits between a policy that blocks by default and

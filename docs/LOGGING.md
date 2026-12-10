@@ -242,7 +242,7 @@ twenty in `unlisted_names`. Under a block `default`, a rising
 `unlisted` is evidence that something is trying, never that anything
 left: nothing is asked onward. Some are only lookups a tool made and
 did not need. Under an allow `default` it counts the names reached on
-`default` alone, the ones `moathut rules` would write rules for.
+`default` alone, the ones `moathut review` would write rules for.
 
 `https` counts the HTTPS and SVCB queries. A client asks one to learn
 whether a host offers HTTP/3 or ECH, and the empty answer tells it
@@ -293,5 +293,5 @@ jq '{unlisted, https, unlisted_names}' resolve-status.json
 
 For a hut, `moathut log NAME` follows its record,
 `moathut log NAME --refused` sums what its policy still blocks, and
-`moathut rules NAME` opens the record as a draft of rules
+`moathut review NAME` opens the record as a draft of rules
 ([MOATHUT.md](MOATHUT.md)).
