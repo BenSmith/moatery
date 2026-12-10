@@ -223,6 +223,22 @@ Add it to `~/.ssh/config` where the IDE runs, and connect to
   `/bin/sh`: add bash to the image and make the hut again.
 - A hut made with `--no-ssh` refuses ssh.
 
+VS Code's Remote-SSH installs its server in the hut, and by default
+the hut downloads it, which the hut's policy refuses. Have VS Code
+download the server and extensions on your machine and copy them in,
+in its settings where it runs:
+
+```json
+"remote.SSH.localServerDownload": "always",
+"remote.SSH.useExecServer": false,
+"remote.downloadExtensionsLocally": true
+```
+
+With `useExecServer` left on, only VS Code's launcher is copied in,
+and the launcher then fetches the server from inside the hut. The
+server still asks `marketplace.visualstudio.com` about extensions; the
+policy refuses it, and installs work regardless.
+
 ## Working on a repository in a hut
 
 Whatever runs in a hut can write anything in a read-write mount, and
