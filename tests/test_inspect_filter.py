@@ -392,7 +392,7 @@ class TestNothingGoesUpUnlessTheFilterPasses(_FilterRig):
              403, DROP_FILTER_REFUSED, "filter_reason=unnamed"),
             ("exit3", f"cat >/dev/null\necho {canary} >&2\nexit 3\n",
              502, DROP_FILTER_FAILED, "exit=3"),
-            ("segv", f"echo {canary} >&2\nkill -SEGV $$\n",
+            ("segv", f"ulimit -c 0\necho {canary} >&2\nkill -SEGV $$\n",
              502, DROP_FILTER_FAILED, "signal=SEGV"),
             ("over", "yes\n", 502, DROP_FILTER_FAILED, "output=over"),
             ("killed", "kill -KILL $$\n",
