@@ -470,7 +470,11 @@ the new document in time: the loop's rows that allow and block say the
 listeners reloaded and restart nothing, that the download runs on
 through an allow and finishes whole, and that the policy edited at a
 terminal and by review's yes reload the listeners, and that rule rm says
-the listeners reloaded and restarts nothing, must go red. The
+the listeners reloaded and restarts nothing, must go red; so must
+address's row that allow --internal says the inspector pinned the
+address as it reloaded, reload's six rows of a splice, a tunnel and a
+download held across a reload by the same inspector, and doctor's row
+that the reload it names serves the PUT. The
 restarted inspector reads the new document at its start, so the rows
 that its status file names it after allow, block and rule rm, block's
 rows of what it answers and rule rm's served GET stay green.
@@ -5470,9 +5474,10 @@ def main():
                          "the loop's rows that no restart or stop of a "
                          "listener reaches the workload must go red")
     ap.add_argument("--without-reload", action="store_true",
-                    help="empty the inspector's ExecReload=; the loop's "
-                         "and review's rows that a new policy restarts "
-                         "nothing must go red")
+                    help="empty the inspector's ExecReload=; the loop's, "
+                         "review's, address's, reload's and doctor's rows "
+                         "that a new policy reloads the same inspector must "
+                         "go red")
     ap.add_argument("--without-reopen", action="store_true",
                     help="make the rotation a rename that signals nothing; "
                          "the record's row that the next line is in a new "
@@ -5652,11 +5657,13 @@ def main():
             "the policy edits that restart it, are expected red")
     if args.without_reload:
         expected.append(
-            "--without-reload: the loop's rows that allow says the "
-            "listeners reloaded and restarts nothing, the download running "
+            "--without-reload: the loop's rows that allow and block say the "
+            "listeners reloaded and restart nothing, the download running "
             "on and finishing whole, the terminal's edit and review's "
             "yes reloading the listeners, and rule rm saying the listeners "
-            "reloaded and restarting nothing are expected red")
+            "reloaded and restarting nothing; address's pinned-as-it-"
+            "reloaded row; reload's six rows; and doctor's reload row are "
+            "expected red")
     if args.without_reopen:
         expected.append(
             "--without-reopen: the record's row that the next request's "
