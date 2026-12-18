@@ -136,8 +136,9 @@ def build_parser():
                         "repeatable")
     p.add_argument("--credential", metavar="ID",
                    help="key the rules with this credential, which the "
-                        "broker attaches to the requests they allow; "
-                        "without it they are keyless")
+                        "broker attaches to the requests they allow, on "
+                        "every path where no --path is given; without it "
+                        "they are keyless")
     p.add_argument("--internal", action="store_true",
                    help="list the host in internal_expected too, so it is "
                         "dialled in private space, at the addresses it "
@@ -332,6 +333,11 @@ def run_rule(args, *, dirs):
                        paths=args.path, credential=args.credential,
                        internal=args.internal, dirs=dirs),
                  internal=args.host if args.internal else None)
+        if args.credential and not args.path:
+            print(f"hut {args.name}: warning: every path of {args.host} "
+                  f"is keyed with {args.credential}, including any that "
+                  "echoes a request's headers back, which hands the "
+                  "workload the key; --path keys only the paths named")
     elif args.rule_command == "block":
         _applied(args.name, f"{args.host} blocked",
                  "its policy blocks that already",

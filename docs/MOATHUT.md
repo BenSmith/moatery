@@ -390,7 +390,8 @@ refused as an `internal destination`.
   every rule it would write is an `allow` already, it says the policy
   allows that already and changes nothing. With `--credential ID` the
   rules are keyed: the broker attaches the key to the requests they
-  decide, every path included where no `--path` is given. Without it
+  decide, every path included where no `--path` is given, which it
+  warns of. Without it
   they are keyless, and on a brokered host it says so: their requests
   go through the broker with no key. A keyed allow asked for again
   without it keeps its key. A host is keyed with one

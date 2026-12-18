@@ -3468,6 +3468,24 @@ with mock.patch.object(cli, "unit_netns", held):
         self.assertIn("the rule is keyless: its requests go through the "
                       "broker without k", out.getvalue())
 
+    def test_a_keyed_allow_of_every_path_warns(self):
+        """A keyed allow with no --path keys every path of the host, any
+        that echoes headers included, so it says so; one with a path
+        doesn't."""
+        from moathut import cli
+        for paths, warned in (([], True), (["/v1/*"], False)):
+            args = cli.build_parser().parse_args(
+                ["rule", "allow", "agent", "api.x", "--credential", "k"]
+                + [a for p in paths for a in ("--path", p)])
+            out = io.StringIO()
+            with mock.patch.object(cli, "allow",
+                                   return_value=Applied(False)), \
+                    mock.patch("sys.stdout", out):
+                cli.run_rule(args, dirs=self.dirs)
+            self.assertEqual(
+                "warning: every path of api.x is keyed with k"
+                in out.getvalue(), warned, paths)
+
     def test_a_keyless_allow_of_the_only_keyed_rule_keeps_it_brokered(
             self):
         """Asked over its own method, host and path, the keyed rule
