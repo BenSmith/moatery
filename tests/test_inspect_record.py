@@ -334,6 +334,37 @@ class TestTheRecordFile(unittest.TestCase):
         self._log().write({"id": "a"})
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
 
+    def test_a_link_at_the_path_is_refused_not_followed(self):
+        """Whoever can write the record's directory could otherwise point
+        the lines at a file of their choosing; the link is refused, once,
+        and its target is untouched."""
+        target = os.path.join(os.path.dirname(self.path), "target")
+        with open(target, "w"):
+            pass
+        os.symlink(target, self.path)
+        out = io.StringIO()
+        log = self._log(out=out)
+        log.write({"id": "a"})
+        log.write({"id": "b"})
+        self.assertEqual(os.path.getsize(target), 0)
+        self.assertEqual(out.getvalue().count("WARNING"), 1)
+        self.assertIn(self.path, out.getvalue())
+
+    def test_a_fifo_at_the_path_is_refused_without_blocking(self):
+        """With no reader a FIFO would hang the open, and the inspector's
+        request with it; with one, the lines would leave the 0600 file.
+        Either way it is refused."""
+        os.mkfifo(self.path)
+        out = io.StringIO()
+        self._log(out=out).write({"id": "a"})
+        self.assertIn("could not write", out.getvalue())
+        reader = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, reader)
+        out = io.StringIO()
+        self._log(out=out).write({"id": "a"})
+        self.assertIn("not a regular file", out.getvalue())
+        self.assertEqual(os.read(reader, 100), b"")
+
     def test_it_appends_to_an_existing_file(self):
         """A restart must not discard the record the previous instance wrote —
         the socket unit re-triggers the listener freely."""

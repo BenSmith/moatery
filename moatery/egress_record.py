@@ -9,8 +9,10 @@ differently sees a refusal as one that never fired.
 """
 
 import datetime
+import errno
 import json
 import os
+import stat
 import threading
 import time
 
@@ -411,12 +413,19 @@ class RequestLog:
                 pass
             self._fd = None
         self._reopen = False
+        # A link at the path is refused, not followed, so the lines can't
+        # be sent to a file the link's writer chose; O_NONBLOCK so a FIFO
+        # there fails the check below instead of hanging the open.
         fd = os.open(self._path,
-                     os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        # 0600 whatever the umask.
+                     os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+                     | os.O_NONBLOCK, 0o600)
         try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError(errno.EINVAL, "not a regular file")
+            # 0600 whatever the umask. Not the user's file, and this fails.
             os.fchmod(fd, 0o600)
-            self._size = os.fstat(fd).st_size
+            self._size = st.st_size
         except OSError:
             os.close(fd)
             raise
