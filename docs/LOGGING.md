@@ -116,6 +116,7 @@ Every reason, as the journal, the record and `drop_reasons` spell it:
 | `connection ceiling reached`, `mint rationed`, `could not mint a leaf` | the inspector's own limits |
 | `caller is not this workload` | a connection from another uid (suspect) |
 | `caller closed before it was identified` | the caller left before its uid was read |
+| `caller not found in the socket table` | five reads of the socket tables missed the caller's row, its connection still up, or the lookup failed (suspect) |
 | `no socket table to identify the caller in` | the `--netns-pid` process has exited; every connection is refused until the inspector restarts |
 
 **Suspect** marks what no client following its own configuration

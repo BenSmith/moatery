@@ -133,7 +133,7 @@ per_host_totals             {reason: count}
 concurrency.open            connections held now
 concurrency.refused         refused at the connection ceiling
 internal_refusals_total     per_host_totals' internal destination
-caller_unresolved           connections whose caller was not named
+caller_unresolved           refused, no caller named
 credentialed                requests the broker was told to key
 credential_unauthorized     of those, answered 401 or 403
 per_credential              {credential: count}, bounded

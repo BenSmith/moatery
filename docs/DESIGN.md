@@ -458,8 +458,9 @@ every name with it.
 
 - The inspector's socket unit binds `127.0.0.1:8443` and `:8080` on the
   host, which every uid on the host can reach. The inspector refuses a
-  caller that is not the user, by the kernel's socket table, and while
-  that lookup runs it holds one of a few slots; past them it stops
+  caller that is not the user, by the kernel's socket table, and one
+  that five reads of the table find no row for. While that lookup
+  runs it holds one of a few slots; past them it stops
   accepting rather than refusing, so another uid can delay the
   workload's connections but not get them refused. Nothing keeps other
   uids off the port without root.
@@ -585,8 +586,9 @@ not the host's. `--netns-pid PID` points the inspector's lookups at
 start: once PID exits they cannot be read, rather than being the tables
 of whichever process gets its pid next, and every connection is refused
 until the inspector restarts. A table that is read and has no row for a
-caller is the socket table changing under the read, so that caller is
-admitted unnamed and counted. The uid there is the host's view of it:
+caller is the socket table changing under the read, so it is read
+again; a caller five reads miss is refused.
+The uid there is the host's view of it:
 container root is the user, and every other uid inside is one of the
 user's subuids. With `--netns-pid` the inspector serves all of them,
 every uid PID's user namespace maps, read from its `uid_map` at start

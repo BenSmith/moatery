@@ -77,6 +77,7 @@ from moatery.egress_record import (
     DROP_CLIENT_CERT,
     DROP_CLOSED_AT_RELOAD,
     DROP_CALLER_CLOSED,
+    DROP_CALLER_UNRESOLVED,
     DROP_ECH_SPLICED,
     DROP_NO_SOCKET_TABLE,
     DROP_FOREIGN_CALLER,
@@ -153,6 +154,16 @@ class _InlineThread:
 def _inline_threads(case):
     patcher = unittest.mock.patch.object(
         inspect_listener.threading, "Thread", _InlineThread)
+    patcher.start()
+    case.addCleanup(patcher.stop)
+
+
+def _named_callers(case):
+    """The caller lookup names this process's uid: a mock connection has
+    no row in any table, and a caller no read names is refused."""
+    patcher = unittest.mock.patch.object(
+        inspect_listener, "peer_caller",
+        return_value=(os.getuid(), False))
     patcher.start()
     case.addCleanup(patcher.stop)
 
@@ -335,6 +346,7 @@ class TestCeiling(unittest.TestCase):
 
     def setUp(self):
         _inline_threads(self)
+        _named_callers(self)
 
 
     def test_at_the_ceiling_the_next_connection_is_rejected_not_queued(self):
@@ -461,6 +473,7 @@ class TestRejectionTally(unittest.TestCase):
 
     def setUp(self):
         _inline_threads(self)
+        _named_callers(self)
 
 
     def test_the_shutdown_line_names_the_count(self):
@@ -5623,17 +5636,66 @@ class TestCallerIdentity(unittest.TestCase):
         self.assertIn(DROP_FOREIGN_CALLER, log)
         conn.close.assert_called()
 
-    def test_an_unresolvable_caller_is_admitted_and_counted(self):
-        """Fail soft, and say so. The row can leave the table before it is
-        read, and failing closed on that would drop the workload's OWN traffic
-        under exactly the load that makes the table churn. The nft guard is the
-        control that must hold; this layer must not become an outage."""
+    def test_a_caller_no_read_finds_is_refused(self):
+        """A row lost to the table changing is in a later read, so a caller
+        every read misses is one that kept its row out of the table, or a
+        lookup that names no one: either way it is not served as the
+        workload."""
         mod = _mod()
         listener, conn, log = self._handled(mod, None)
-        self.assertNotIn(DROP_FOREIGN_CALLER, log)
-        self.assertEqual(listener.status()["caller_unresolved"], 1)
-        # Admitted means no connection id was logged for a refusal...
+        self.assertIn(DROP_CALLER_UNRESOLVED, log)
+        self.assertIn("suspect=yes", log)
+        conn.close.assert_called()
+        conn.recv.assert_not_called()
+        snap = listener.status()
+        self.assertEqual(snap["drop_reasons"][DROP_CALLER_UNRESOLVED], 1)
+        self.assertEqual(snap["caller_unresolved"], 1)
+
+    def _read_until(self, answers):
+        """Drive one connection with the lookup answering `answers` in
+        turn; the lookup's mock is returned to count its reads."""
+        local = ("198.18.0.1", CLEARTEXT.inspect_port)
+        out = io.StringIO()
+        listener = Listener([_listener_with(local)], out)
+        with unittest.mock.patch("os.getuid", return_value=self.OWN_UID), \
+                unittest.mock.patch.object(
+                    inspect_listener, "peer_caller",
+                    side_effect=answers) as lookup, \
+                unittest.mock.patch.object(inspect_listener, "peer_closed",
+                                           return_value=False):
+            listener._handle(_mock_conn(), ("192.0.2.1", 1024),
+                             _listener_with(local))
+        return listener, out.getvalue(), lookup
+
+    def test_a_caller_missed_once_is_named_by_a_later_read(self):
+        """A row lost to the table changing under one read is in the next,
+        so a foreign caller is refused, and the workload served by name,
+        rather than either being admitted unnamed."""
+        missed = (None, False)
+        listener, log, lookup = self._read_until(
+            [missed, (self.OWN_UID + 1, False)])
+        self.assertIn(DROP_FOREIGN_CALLER, log)
+        self.assertEqual(lookup.call_count, 2)
+        listener, log, _ = self._read_until([missed, missed,
+                                             (self.OWN_UID, False)])
         self.assertNotIn("rejected", log)
+        self.assertEqual(listener.status()["caller_unresolved"], 0)
+
+    def test_a_caller_is_refused_unnamed_only_after_every_read(self):
+        missed = (None, False)
+        listener, log, lookup = self._read_until(
+            [missed] * (inspect_listener.CALLER_READS - 1)
+            + [(self.OWN_UID, False)])
+        self.assertNotIn("rejected", log)
+        listener, log, lookup = self._read_until(
+            [missed] * inspect_listener.CALLER_READS)
+        self.assertEqual(lookup.call_count, inspect_listener.CALLER_READS)
+        self.assertIn(DROP_CALLER_UNRESOLVED, log)
+
+    def test_an_orphaned_caller_is_refused_without_reading_again(self):
+        listener, log, lookup = self._read_until([(None, True)])
+        self.assertIn(DROP_CALLER_CLOSED, log)
+        self.assertEqual(lookup.call_count, 1)
 
     def test_a_caller_that_closed_before_the_lookup_is_refused(self):
         """Its row is still in the table, owned by no socket, and its bytes
@@ -5720,16 +5782,24 @@ class TestCallerIdentity(unittest.TestCase):
         self.assertNotIn("suspect=yes", out.getvalue())
         self.assertEqual(client.recv(1), b"")
 
-    def test_a_raising_lookup_does_not_take_the_connection_path_down(self):
-        """A hardening check that can throw is worse than one that fails soft:
-        it would turn this layer into an outage for the traffic it protects."""
+    def test_a_raising_lookup_refuses_the_caller(self):
+        """A lookup that throws names no one, and one that always threw
+        would serve every uid that can reach the listener; the connection
+        is refused and the listener carries on."""
         local = ("198.18.0.1", CLEARTEXT.inspect_port)
-        listener = Listener([_listener_with(local)], io.StringIO())
+        out = io.StringIO()
+        listener = Listener([_listener_with(local)], out)
+        conn = _mock_conn()
         with unittest.mock.patch.object(inspect_listener, "peer_caller",
                                         side_effect=RuntimeError("boom")):
-            listener._handle(_mock_conn(), ("192.0.2.1", 1024),
+            listener._handle(conn, ("192.0.2.1", 1024),
                              _listener_with(local))
-        self.assertEqual(listener.status()["caller_unresolved"], 1)
+        self.assertIn(DROP_CALLER_UNRESOLVED, out.getvalue())
+        conn.close.assert_called()
+        conn.recv.assert_not_called()
+        snap = listener.status()
+        self.assertEqual(snap["caller_unresolved"], 1)
+        self.assertEqual(snap["drop_reasons"][DROP_CALLER_UNRESOLVED], 1)
 
     def test_the_accept_loop_does_not_wait_on_the_lookup(self):
         """The lookup reads the kernel's whole socket table. On the accept

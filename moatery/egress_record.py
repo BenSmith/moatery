@@ -57,6 +57,9 @@ DROP_FOREIGN_CALLER = "caller is not this workload"
 # The caller wrote and closed before it could be identified, which any local
 # uid can choose to do.
 DROP_CALLER_CLOSED = "caller closed before it was identified"
+# Every read of the socket tables missed the caller's row, its connection
+# still up: a row lost to the table changing is in the next read.
+DROP_CALLER_UNRESOLVED = "caller not found in the socket table"
 # None of the namespace's socket tables could be read, so no caller can be
 # named: the process they were read through has gone.
 DROP_NO_SOCKET_TABLE = "no socket table to identify the caller in"
@@ -113,6 +116,7 @@ DROP_REASONS = (
     DROP_CEILING,
     DROP_FOREIGN_CALLER,
     DROP_CALLER_CLOSED,
+    DROP_CALLER_UNRESOLVED,
     DROP_NO_SOCKET_TABLE,
     DROP_RELAY_FAILED,
     DROP_TIMED_OUT,
@@ -154,14 +158,16 @@ PER_HOST_REASONS = (
 # so each is worth a look whatever the policy says: something other than
 # TLS on the TLS port, a hello no TLS library writes, a connection to an
 # address rather than a name, a session reused for a name no rule names, a
-# caller that is not this workload. The journal marks each `suspect=yes`
-# and the status file sums them as `suspects`.
+# caller that is not this workload or that the socket tables never show.
+# The journal marks each `suspect=yes` and the status file sums them as
+# `suspects`.
 SUSPECT_REASONS = (
     DROP_NOT_TLS,
     DROP_HELLO_MALFORMED,
     DROP_NO_SNI,
     DROP_MISDIRECTED,
     DROP_FOREIGN_CALLER,
+    DROP_CALLER_UNRESOLVED,
 )
 
 # Where a drop whose reason is not in DROP_REASONS is counted, and shown

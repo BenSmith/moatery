@@ -32,8 +32,9 @@ from .egress_ca import ca_cert_path, ca_key_path
 from .http_framing import RequestUnreadable
 from .egress_mint import Minter
 from .egress_record import (
-    DROP_CALLER_CLOSED, DROP_CEILING, DROP_FOREIGN_CALLER,
-    DROP_NO_SOCKET_TABLE, LOG_ID_FIELD, Where, format_endpoint,
+    DROP_CALLER_CLOSED, DROP_CALLER_UNRESOLVED, DROP_CEILING,
+    DROP_FOREIGN_CALLER, DROP_NO_SOCKET_TABLE, LOG_ID_FIELD, Where,
+    format_endpoint,
 )
 from . import egress_relay
 from .egress_status import write_status
@@ -59,6 +60,10 @@ MAX_CONNECTIONS = 128
 # accepting, so a flood of foreign callers queues the workload's
 # connections in the kernel rather than having them refused.
 MAX_IDENTIFYING = 32
+
+# How many times the socket tables are read for a caller before it is
+# refused unnamed.
+CALLER_READS = 5
 
 
 # How often the accept loop wakes to look for a stop, in seconds: PEP 475
@@ -319,8 +324,14 @@ class Listener:
         rules exempt.
         """
         try:
-            caller, orphaned = peer_caller(local_endpoints(conn), peer[:2],
-                                           self._peer_tables)
+            # A live caller's row is missed only when the table changes
+            # under the read, so a few reads name it, and one that every
+            # read misses is refused.
+            for _ in range(CALLER_READS):
+                caller, orphaned = peer_caller(local_endpoints(conn),
+                                               peer[:2], self._peer_tables)
+                if caller is not None or orphaned:
+                    break
             if caller is None and not orphaned:
                 orphaned = peer_closed(conn)
         except NoSocketTable:
@@ -330,8 +341,9 @@ class Listener:
             conn.close()
             return False
         except Exception:
-            # A second layer that throws must not take the connection path
-            # down with it.
+            # Caught so it doesn't take the connection path down; refused
+            # below as unnamed, since a lookup that always throws would
+            # otherwise serve anyone.
             caller, orphaned = None, False
         if orphaned:
             # The caller wrote and closed or reset before it could be looked
@@ -344,11 +356,12 @@ class Listener:
                                  caller_uid=caller)
             conn.close()
             return False
-        # An owner the lookup could not name is admitted, since refusing
-        # would drop the workload's own traffic when the table churns, and
-        # counted rather than logged, since it is a routine race.
         if caller is None:
             self.inspection.counters.record_caller_unresolved()
+            self.inspection.drop(where, DROP_CALLER_UNRESOLVED,
+                                 verb="rejected")
+            conn.close()
+            return False
         return True
 
     def _serves(self, uid):
